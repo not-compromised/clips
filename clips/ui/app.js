@@ -354,9 +354,9 @@ function talkRow(it) {
   if (st === "sent") line = `<span class="long">Sent to T3 at ${esc(clock(t.sent_at))}: a thread named “Clip: …” opens there in a few minutes.</span><span class="short">Sent to T3 at ${esc(clock(t.sent_at))}.</span>`;
   else if (st === "working") line = `<span class="long">A T3 thread for this clip is open in T3, named “Clip: …” (since ${esc(clock(t.sent_at))}).</span><span class="short">T3 thread open since ${esc(clock(t.sent_at))}.</span>`;
   else if (st.startsWith("not sent")) line = `The T3 thread didn't open. ${esc(notSentWords(st).replace("press Send again", "press Try again").replace("Press Send again", "Press Try again"))}`;
-  const again = t && (st.startsWith("not sent") || t.stuck);
+  const again = t && (st.startsWith("not sent") || t.stuck), going = (st === "sent" || st === "working") && !again;
   return `<span class="grp talk ${t ? "said" : ""} ${st.startsWith("not sent") ? "bad" : ""}"><span class="hint grow">${line}</span>${again
-    ? `<button class="btn" data-act="resendTalk">Try again</button>`
+    ? `<button class="btn" data-act="resendTalk">Try again</button>` : going ? ""
     : `<button class="btn quiet" data-act="talk" title="Opens a new thread in T3 with this clip, its scores and notes, so you can tell an agent what to change">Work on it in T3</button>`}</span>`;
 }
 
@@ -383,7 +383,7 @@ function abBox(it) {
     ${noteBox(t.obj.note, `N: note on ${t.which}, what works, what still needs changing`)}
     <div class="row pick"><input class="grow" data-field="why" maxlength="200" placeholder="Why?" aria-label="Why that one, optional" value="${esc(whyDraft.key === it.key ? whyDraft.text : "")}">
       ${it.pair.map(p => { const keep = both && p.label === keepOf(it); return `<button class="btn ${keep ? "primary" : ""} ${both && isArmed(it, p.label) ? "armed" : ""}" data-pick="${p.label}" aria-disabled="${!both}">${p.label} is better${keep ? "  ⏎ ⏎" : ""}</button>`; }).join("")}</div>
-    <p class="need">${!both ? `Score both fully before picking: ${need.join(", ")}.` : armed && armed.key === it.key && Date.now() < armed.until ? `Press ${armed.label === keepOf(it) ? "Enter" : "it"} again to keep ${armed.label}, or click the one you want.` : `<span class="long">Both scored. Click the better one, or press Enter twice to keep ${keepOf(it)}, ${keepWhy(it)}. The why is optional.</span><span class="short">Click one, or Enter twice keeps ${keepOf(it)} (${it.pair.map(p => p.scores.Overall).join(" to ")}).</span>`}</p>
+    <p class="need">${!both ? `Score both fully before picking: ${need.join(", ")}.` : armed && armed.key === it.key && Date.now() < armed.until ? `<span class="long">Press ${armed.label === keepOf(it) ? "Enter" : "that button"} again within 5 seconds to keep ${armed.label}, or click the one you want.</span><span class="short">Again within 5 s keeps ${armed.label}.</span>` : `<span class="long">Both scored. Click the better one, or press Enter twice to keep ${keepOf(it)}, ${keepWhy(it)}. The why is optional.</span><span class="short">Click one, or Enter twice keeps ${keepOf(it)} (Overall ${it.pair.map(p => p.scores.Overall).join(" to ")}).</span>`}</p>
     <div class="row ends">${talkRow(it)}</div>
     ${errorIn(it, "judge")}</div>`;
 }
@@ -430,8 +430,8 @@ function finishedBox(it) {
     <h3>Finished scores<span class="saved">✓ Finished ${esc(day(it.sentAt))}</span></h3>
     ${open ? `<div class="scores">${scoreRows(it.finalScores, false)}</div><p class="need">Click a number to change it; it saves by itself. Number keys stay off for finished shorts.</p>` : summary(it.finalScores)}
     ${rounds}
-    <div class="row">${open ? `<button class="btn" data-act="closeScores">Done changing</button>` : `<button class="btn" data-act="openScores">Change scores</button>`}
-      <button class="btn quiet fin" data-act="unfinish"><span class="long">Not finished: back to judging</span><span class="short">Back to judging</span></button>
+    <div class="row">${open ? `<button class="btn primary" data-act="closeScores">Done changing</button>` : `<button class="btn" data-act="openScores">Change scores</button>`}
+      <button class="btn quiet fin" data-act="unfinish"><span class="long">Not finished: back to judging</span><span class="short">Not finished</span></button>
       <button class="btn quiet" data-act="aside" ${job(it.key) ? "disabled" : ""} title="Moves it to the 'set aside' folder. Nothing is deleted.">Set aside</button></div>
     ${errorIn(it, "judge")}</div>`;
 }
@@ -504,8 +504,10 @@ function nextLine(it) {
   }
   if (it.pair) {
     const open = it.pair.find(p => p.label === side) || it.pair[0], other = it.pair.find(p => p !== open);
-    if (it.pair.every(p => full(p.scores))) { const k = keepOf(it), o = it.pair.find(p => p.label !== k).label; return isArmed(it, k) ? `Press Enter again to keep ${k}, or click <b>${o} is better</b>.`
-      : `Click <b>${k} is better</b> or <b>${o} is better</b> <span class="long">(or Enter twice keeps ${k}, ${keepWhy(it)})</span><span class="short">(or Enter twice)</span>.`; }
+    const live = armed && armed.key === it.key && Date.now() < armed.until;
+    if (it.pair.every(p => full(p.scores)) && live) return `Press ${armed.label === keepOf(it) ? "Enter" : "that button"} again <span class="long">within 5 seconds </span>to keep ${armed.label}<span class="long">, or click <b>${it.pair.find(p => p.label !== armed.label).label} is better</b></span>.`;
+    if (it.pair.every(p => full(p.scores))) { const k = keepOf(it), o = it.pair.find(p => p.label !== k).label; return isArmed(it, k) ? `Press Enter again within 5 seconds to keep ${k}, or click <b>${o} is better</b>.`
+      : `Click <b>${k} is better</b> or <b>${o} is better</b> <span class="long">(or Enter twice keeps ${k}, ${keepWhy(it)})</span><span class="short">(or Enter twice keeps ${k})</span>.`; }
     if (!full(open.scores)) return full(other.scores) ? `Score ${open.label}: ${missing(open.scores).length} to go. Then pick the better one.`
       : `Score ${open.label}: ${missing(open.scores).length} to go. Then score ${other.label} (key ${other.label}), then pick.`;
     return `${open.label} is scored. Press <b>${other.label}</b> (key ${other.label}) and score it: ${missing(other.scores).length} to go.`;
@@ -586,7 +588,7 @@ function renderShort(force) {
       !it.pair && it.version > 1 && changesList(info).length ? `<details class="said" ${roomy() ? "open" : ""}><summary><span class="long">What T3 changed</span><span class="short">Changes</span> (${changesList(info).length})</summary><ul class="changes">${changesList(info).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>` : ""}</div>
     <p class="next"><b class="lead">Next:</b> ${nextLine(it)}</p></div>`;
   const main = it.sent || it.changes ? "" : it.pair ? " · <kbd>⏎</kbd><kbd>⏎</kbd> keep" : finishing === it.key ? " · <kbd>⏎</kbd> done" : ` · <kbd>Ctrl</kbd><kbd>⏎</kbd> send<span class="long"> from the note</span>`;
-  const keys = `<span class="hint keys"><span class="kall"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd><span class="long"> 3 s</span> · <kbd>J</kbd><kbd>K</kbd> next, back${it.sent ? "" : `<span class="long"> · <kbd>Esc</kbd> leaves a box</span>`}${main}</span><span class="escnote">${noteTip(it)}</span></span>`;
+  const keys = `<span class="hint keys"><span class="kall"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> 3 s · <kbd>J</kbd><kbd>K</kbd> next, back${it.sent ? "" : `<span class="long"> · <kbd>Esc</kbd> leaves a box</span>`}${main}</span><span class="escnote">${noteTip(it)}</span></span>`;
   const scroll = same ? $("panel").scrollTop : 0;
   const todo = it.pair ? abBox(it) : finishing === it.key ? finishBox(it) : it.changes ? changesBox(it) : judgeBox(it);
   $("panel").innerHTML = head + (it.sent ? (scoresOpen === it.key ? finishedBox(it) : postBox(it) + finishedBox(it)) : todo) + `<div class="tail">${keys}${fixBox(it)}</div>`;
@@ -698,6 +700,7 @@ async function setScore(it, category, value) {
   const t = target(it);
   const row = $("panel").querySelector(`.score[data-row="${S.categories.indexOf(category)}"]`);
   if (!row || !t) return;
+  const was = t.scores[category];
   if (value) t.scores[category] = value; else delete t.scores[category];
   row.querySelectorAll("button").forEach(b => {
     const n = +b.dataset.v;
@@ -714,7 +717,13 @@ async function setScore(it, category, value) {
   const done = $("panel").querySelector('[data-act="finish"]');
   if (done) { done.setAttribute("aria-disabled", !full(t.scores)); done.textContent = full(t.scores) ? "Done: ready to post  ⏎" : "Done: ready to post · score all six first"; }
   renderList(); updateNext();
-  await save(() => api().score(it.key, t.name, category, value, t.which));
+  const r = await save(() => api().score(it.key, t.name, category, value, t.which)).catch(() => null);
+  if (!r || r.ok === false) {  // not saved: show what is saved, and say so where he is looking
+    if (was) t.scores[category] = was; else delete t.scores[category];
+    cur = S.categories.indexOf(category);
+    boxError(it, "judge", `${shownAs(category)} didn't save. Click the number again.`);
+    return;
+  }
   if (it.pair) renderShort(true);  // the A and B tabs show how far each is scored
 }
 
@@ -947,7 +956,9 @@ $("panel").addEventListener("input", e => {
   }
   const call = {note: () => api().note(key, name, text, which), caption: () => api().set_caption(key, name, text),
     postTitle: () => api().set_post_title(key, name, text)}[field];
-  later(field + key + (field === "note" ? which : ""), () => save(call));
+  later(field + key + (field === "note" ? which : ""), () => save(call).then(r => {
+    if (!r || r.ok === false) showError(`The ${field === "note" ? "note" : field === "caption" ? "caption" : "title"} didn't save. Type a letter in it again to save it.`);
+  }, () => showError(`The ${field === "note" ? "note" : field === "caption" ? "caption" : "title"} didn't save. Type a letter in it again to save it.`)));
 });
 $("panel").addEventListener("keydown", e => {
   const it = selected();

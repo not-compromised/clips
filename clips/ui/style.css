@@ -222,7 +222,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .drow span { color: var(--muted); }
 
 .toast { display: flex; flex: none; gap: 8px; align-items: center; justify-content: space-between; flex: none; background: var(--text); color: var(--bg); border-radius: 8px; padding: 6px 6px 6px 10px; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
-.toast .btn { background: var(--bg); color: var(--text); border-color: var(--bg); min-height: 32px; padding: 2px 10px; }
+.toast .btn { background: transparent; color: var(--bg); border-color: var(--bg); min-height: 32px; padding: 2px 10px; }
 
 .dropveil { position: fixed; inset: 0; z-index: 40; background: #111214ee; display: flex; align-items: center; justify-content: center; text-align: center; border: 3px dashed var(--text); pointer-events: none; }
 .dropveil b { font-size: 24px; }
@@ -284,6 +284,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .box .ends .talk { border-top: 0; padding-top: 0; }
   .box .ends .talk.said { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 4px; }
   .post .row .btn { font-size: 13px; }
+  /* A message under the header takes a row: the box headings step back so the panel still fits. */
+  body:has(.note-row.error) .panel:has(.box.post) .box > h3 { display: none; }
   .score { padding-top: 0; padding-bottom: 0; }
   .scores { gap: 1px; }
   .finish { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
@@ -358,6 +360,6 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .drow span.bad, .job b.bad, .talk.bad .hint { color: var(--warn); }
 .nowrap { white-space: nowrap; }
 /* Enter pressed once on a pick: the button waits for the second, with a white ring. */
-.btn.primary.armed { outline: 3px solid var(--text); outline-offset: 2px; }
+.btn.armed { outline: 3px solid var(--text); outline-offset: 2px; }
 /* While he is making a short in the header, Make short is the one red button. */
 body.making .panel .btn.primary:not(:disabled):not([aria-disabled=true]) { background: var(--panel2); border-color: var(--line2); color: var(--text); }

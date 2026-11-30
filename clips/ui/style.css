@@ -248,7 +248,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .box { padding: 8px; gap: 6px; }
   .box .tip, .box h3 span.tip { display: none; }
   .keytip .long, .talk .long, .tail .long, .meta .long, .need .long, .fin .long, .chip .long, .head .next .long { display: none; }
-  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short, .chip .short { display: inline; }
+  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short, .chip .short, .head .next .short { display: inline; }
   .post .btn .short { display: inline; }
   .post .btn .long { display: none; }
   .item .len { display: none; }

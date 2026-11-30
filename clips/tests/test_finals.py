@@ -341,6 +341,31 @@ class Rounds(Window):
         self.api._send_due()
         self.assertEqual(self.edits()[0]["status"], "working")
 
+    def test_a_t3_run_that_takes_the_next_one_of_a_batch_keeps_it(self):
+        """Two re-edits due at once: the first wake-up starts a run that takes the second before the
+        app gets to it. The app must not wake T3 for it again or put it back to "sent"."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        edits = self.edits()
+        second = dict(edits[0], id="second", key="Other-1")
+        app.save_reedits(edits + [second])
+        data = app.load_scores()
+        data["Other-1"] = {"changes": "2026-11-30T00:00:00"}
+        app.save_scores(data)
+        self.due_now()
+
+        def t3_takes_the_second(service, body, what):
+            self.woken.append(body)
+            edits = self.edits()
+            for e in edits:
+                if e["id"] == "second":
+                    e["status"] = "working"
+            app.save_reedits(edits)
+        self.wake(t3_takes_the_second)
+        self.api._send_due()
+        self.assertEqual([e["status"] for e in self.edits()], ["sent", "working"])
+        self.assertEqual(len(self.woken), 1)
+
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()
         self.api.send_changes("Abc-123", "Clip one.mp4")

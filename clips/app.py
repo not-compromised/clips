@@ -1191,9 +1191,13 @@ class Api:
             save_reedits(edits)
         return self._send_reedit(edit["id"])
 
-    def _send_reedit(self, edit_id):
+    def _send_reedit(self, edit_id, expect=None):
+        """Wake T3 for one entry. `expect` is the (status, sent_at) the sender left it in; if the entry has
+        moved on since (a T3 run already took it), nothing is sent and nothing is written."""
         before = next(((e.get("kind"), e["status"], e.get("sent_at")) for e in load_reedits() if e["id"] == edit_id),
                       ("changes", None, None))
+        if expect is not None and before[1:] != tuple(expect):
+            return {"ok": True}
         kind = before[0]
         service, what = (TALK_SERVICE, "a clip to work on") if kind == "talk" else (REEDIT_SERVICE, "a short to re-edit")
         status = self._wake(service, {"talk" if kind == "talk" else "reedit": edit_id}, what) or "sent"
@@ -1244,13 +1248,13 @@ class Api:
                             # Claimed for T3 before it is woken: from here Undo is refused, never "taken
                             # back" while it still goes. A failed wake sets the "not sent" status after.
                             e["status"], e["sent_at"], changed = "sent", dt.datetime.now().isoformat(timespec="seconds"), True
-                            due.append(e["id"])
+                            due.append((e["id"], (e["status"], e["sent_at"])))
                         else:
                             e["status"], changed = "taken back", True
                 if changed:
                     save_reedits(edits)
-            for edit_id in due:
-                self._send_reedit(edit_id)
+            for edit_id, claimed in due:
+                self._send_reedit(edit_id, expect=claimed)
         finally:
             self._sending.release()
 

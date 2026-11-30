@@ -378,6 +378,16 @@ class Rounds(Window):
         self.assertEqual(app.load_scores(), before)
         self.assertFalse(self.api.score("Abc-123", "Clip one v2 B.mp4", "Hook", 3, "B")["ok"])
 
+    def test_a_late_note_for_an_older_version_is_refused(self):
+        """Version 2 is on screen and judged; a note for version 1, still in the folder, must not roll the
+        judging back to version 1."""
+        write_short(self.out, "Clip one v2", extra="Version: 2\n")
+        self.judge("Clip one v2.mp4", note="v2 note")
+        before = app.load_scores()
+        r = self.api.note("Abc-123", "Clip one.mp4", "late v1 note")
+        self.assertTrue(r.get("gone"))
+        self.assertEqual(app.load_scores(), before)
+
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()
         self.api.send_changes("Abc-123", "Clip one.mp4")

@@ -22,7 +22,7 @@ function sendLabel(it) {
 const inNote = () => !!document.activeElement && document.activeElement.matches("textarea.note");
 const errorIn = (it, box) => panelError && panelError.key === it.key && panelError.box === box
   ? `<div class="err"><span>${esc(panelError.text)}</span>${panelError.act ? `<button type="button" class="btn" data-act="${panelError.act}">${esc(panelError.label)}</button>` : ""}<button type="button" class="btn quiet" data-act="clearError">Dismiss</button></div>` : "";
-const noteBox = (note, hint) => `<textarea class="note" data-field="note" aria-label="Note" placeholder="${innerHeight < 640 ? "N: what to change" : hint || "N: what to change, what you liked"}">${esc(note)}</textarea>`;
+const noteBox = (note, hint) => `<textarea class="note" data-field="note" aria-label="Note" ${picking && picking === sel ? "readonly" : ""} placeholder="${innerHeight < 640 ? "N: what to change" : hint || "N: what to change, what you liked"}">${esc(note)}</textarea>`;
 const changesList = info => ((info || {}).changes || "").split("; ").filter(c => c && c !== "none listed");
 
 // What the T3 task names a thread: "Clip: <big text, else the short's name>", for the file the request was for.

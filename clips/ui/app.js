@@ -349,7 +349,7 @@ async function saveSlot(slot) {
     const r = await save(d.call).catch(() => null), ok = !!r && r.ok !== false;
     if (drafts.get(slot) !== d) continue;  // newer text came meanwhile: save that one too
     if (ok) drafts.delete(slot);
-    else if (r && /isn't in the folder any more/.test(r.error || "")) { drafts.delete(slot); orphans.push({...d, slot}); }  // its version has gone: offer to copy
+    else if (r && r.gone) { drafts.delete(slot); orphans.push({...d, slot, orphan: true}); }  // not the version on screen: offer to copy
     else d.failed = true;
     keepDrafts(); renderStrip();
     return ok;
@@ -360,10 +360,11 @@ const saveCall = d => d.field === "note" ? () => api().note(d.key, d.name, d.tex
   : d.field === "caption" ? () => api().set_caption(d.key, d.name, d.text) : () => api().set_post_title(d.key, d.name, d.text);
 function keepDrafts() {  // every draft not saved yet, from the moment it is typed
   const all = [...drafts.entries()].map(([slot, d]) => [slot, {key: d.key, field: d.field, which: d.which, name: d.name, text: d.text, what: d.what}]);
-  try { localStorage.setItem("unsaved", JSON.stringify(all.concat(orphans.map(o => [o.slot, o])))); } catch (e) { /* the box still has them */ }
+  try { localStorage.setItem("unsaved", JSON.stringify(all.concat(orphans.map(o => [o.slot, {...o, orphan: true}])))); } catch (e) { /* the box still has them */ }
 }
 // Words from last time whose short or version has changed since: never saved onto another version; offered to copy.
 let orphans = [], restored = false;
+let picking = null;        // the short whose A/B pick is on its way: its notes stay read-only, its side stays put
 function draftsBack() {  // at start, once the shorts are known: what didn't save goes back in its box and is saved again
   let kept = [];
   try { kept = JSON.parse(localStorage.getItem("unsaved") || "[]"); } catch (e) { kept = []; }
@@ -372,7 +373,7 @@ function draftsBack() {  // at start, once the shorts are known: what didn't sav
     const it = S.items.find(i => i.key === d.key);
     const current = it && (d.field === "note" ? (it.pair ? it.pair.some(p => p.name === d.name && p.label === d.which) : !it.sent && !it.changes && it.name === d.name && !d.which)
       : it.sent && it.name === d.name);
-    if (current) { if (!drafts.has(slot)) drafts.set(slot, {...d, call: saveCall(d), failed: true}); }
+    if (current && !d.orphan) { if (!drafts.has(slot)) drafts.set(slot, {...d, call: saveCall(d), failed: true}); }  // copy-only words stay copy-only
     else orphans.push({...d, slot});
   });
   keepDrafts(); renderStrip();
@@ -493,14 +494,14 @@ async function pickSide(it, label) {
   // Both notes saved first (the other version's file moves to "other versions"), with the note box
   // frozen meanwhile so what is kept is what he sees.
   // frozen until the pick has gone through, so what is kept is what he sees.
-  const freeze = on => $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; });
+  const freeze = on => { picking = on ? it.key : null; $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; }); };
   freeze(true);
   let r;
   try {
     await flush();
     const slots = it.pair.map(p => slotOf("note", it.key, p.label, p.name));
-    for (const slot of slots) {
-      if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${drafts.get(slot).which} didn't save yet. Press Retry save, then pick.`); return; }
+    for (const [i, slot] of slots.entries()) {
+      if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${it.pair[i].label} didn't save yet. Press Retry save, then pick.`); return; }
     }
     if (slots.some(slot => drafts.has(slot))) { boxError(it, "judge", "A note changed while it was saving. Pick again."); return; }
     const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
@@ -653,7 +654,7 @@ $("panel").addEventListener("click", e => {
     const v = +b.dataset.v;
     cur = S.categories.indexOf(b.dataset.cat);
     setScore(it, b.dataset.cat, (scoresOf(it) || {})[b.dataset.cat] === v && !it.sent ? null : v);  // the rows on screen, A, B or Finished
-  } else if (b.dataset.side) { side = b.dataset.side; armed = null; cur = firstUnscored(it); renderShort(true); }
+  } else if (b.dataset.side) { if (picking !== it.key) { side = b.dataset.side; armed = null; cur = firstUnscored(it); renderShort(true); } }
   else if (b.dataset.pick) {
     const label = b.dataset.pick;
     if (e.detail) { armed = null; pickSide(it, label); }
@@ -862,7 +863,7 @@ video.addEventListener("play", () => { $("bigplay").hidden = true; });
 video.addEventListener("click", () => { $("bigplay").hidden = true; });
 [["playerA", "A"], ["playerB", "B"]].forEach(([id, label]) => $(id).addEventListener("pointerdown", () => {
   const it = selected();
-  if (it && it.pair && side !== label) { side = label; armed = null; cur = firstUnscored(it); renderShort(true); }
+  if (it && it.pair && side !== label && picking !== it.key) { side = label; armed = null; cur = firstUnscored(it); renderShort(true); }
 }));
 
 // Drop area. The drop itself is handled in Python (it gets the files' full paths); this only shows it.
@@ -905,7 +906,7 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); (it.pair && side === "B" ? $("videoB") : video).currentTime += e.key === "ArrowRight" ? 3 : -3;
   } else if (e.key === " " && !e.target.matches("button, video, summary")) {
     e.preventDefault(); const v = it.pair && side === "B" ? $("videoB") : video; if (v.paused) v.play(); else v.pause();
-  } else if ((e.key === "a" || e.key === "A" || e.key === "b" || e.key === "B") && it.pair) {
+  } else if ((e.key === "a" || e.key === "A" || e.key === "b" || e.key === "B") && it.pair && picking !== it.key) {
     side = e.key.toUpperCase(); armed = null; cur = firstUnscored(it); renderShort(true);
   } else if (e.key === "Enter" && !e.target.matches("button, summary") && !it.sent && !it.changes) {
     e.preventDefault(); if (!e.repeat) mainAction(it);  // a held Enter is one press

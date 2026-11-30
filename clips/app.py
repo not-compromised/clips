@@ -1046,16 +1046,27 @@ class Api:
         entry.pop("note", None)
         entry["version"] = version
 
-    GONE = "That version isn't in the folder any more, so this wasn't saved."
+    GONE = {"ok": False, "gone": True, "error": "That version isn't the one on screen any more, so this wasn't saved."}
 
-    def _gone(self, name):
-        """A judging write for a file that has left the folder (picked away, set aside): refused, so it can
+    def _gone(self, key, name, which):
+        """A judging write for a version that isn't the one on screen: its file has left the folder (picked
+        away, set aside), a newer version has come, or it isn't that side of the pair. Refused, so it can
         never land on another version's judging."""
-        return not os.path.isfile(os.path.join(shorts.OUT_DIR, os.path.basename(name)))
+        if not os.path.isfile(os.path.join(shorts.OUT_DIR, os.path.basename(name))):
+            return True
+        version, label = shorts.version_of(self._txt(name))
+        if which in ("A", "B") and label != which:
+            return True
+        for other in os.listdir(shorts.OUT_DIR):
+            if other.lower().endswith(".mp4") and not other.endswith(".part.mp4"):
+                info = self._txt(other)
+                if short_key(other, info) == key and shorts.version_of(info)[0] > version:
+                    return True
+        return False
 
     def score(self, key, name, category, value, which=""):
-        if self._gone(name):
-            return {"ok": False, "error": self.GONE}
+        if self._gone(key, name, which):
+            return dict(self.GONE)
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
@@ -1074,8 +1085,8 @@ class Api:
         return {"ok": True}
 
     def note(self, key, name, text, which=""):
-        if self._gone(name):
-            return {"ok": False, "error": self.GONE}
+        if self._gone(key, name, which):
+            return dict(self.GONE)
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})

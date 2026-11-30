@@ -356,6 +356,7 @@ async function refresh(force) {
   try { next = await api().state(); } catch (e) { errorText = "The app stopped answering. Close the window and open Clips again."; renderStrip(); return; }
   if (writes !== before) return force === true ? refresh(true) : undefined;
   S = next;
+  if (!restored) { restored = true; draftsBack().then(() => refresh(true)); }  // once the shorts are known: last time's unsaved words
   if (errorText.startsWith("The app stopped answering")) errorText = "";
   const fresh = knownKeys ? S.items.filter(i => !knownKeys.has(i.key)) : [];
   const pairs = new Set(S.items.filter(i => i.pair).map(i => i.key));

@@ -1046,7 +1046,16 @@ class Api:
         entry.pop("note", None)
         entry["version"] = version
 
+    GONE = "That version isn't in the folder any more, so this wasn't saved."
+
+    def _gone(self, name):
+        """A judging write for a file that has left the folder (picked away, set aside): refused, so it can
+        never land on another version's judging."""
+        return not os.path.isfile(os.path.join(shorts.OUT_DIR, os.path.basename(name)))
+
     def score(self, key, name, category, value, which=""):
+        if self._gone(name):
+            return {"ok": False, "error": self.GONE}
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
@@ -1065,6 +1074,8 @@ class Api:
         return {"ok": True}
 
     def note(self, key, name, text, which=""):
+        if self._gone(name):
+            return {"ok": False, "error": self.GONE}
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})

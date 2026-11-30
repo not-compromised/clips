@@ -346,9 +346,11 @@ async function saveSlot(slot) {
   for (;;) {
     const d = drafts.get(slot);
     if (!d) return true;
-    const ok = await save(d.call).then(r => !!r && r.ok !== false, () => false);
+    const r = await save(d.call).catch(() => null), ok = !!r && r.ok !== false;
     if (drafts.get(slot) !== d) continue;  // newer text came meanwhile: save that one too
-    if (ok) drafts.delete(slot); else d.failed = true;
+    if (ok) drafts.delete(slot);
+    else if (r && /isn't in the folder any more/.test(r.error || "")) { drafts.delete(slot); orphans.push({...d, slot}); }  // its version has gone: offer to copy
+    else d.failed = true;
     keepDrafts(); renderStrip();
     return ok;
   }
@@ -361,7 +363,7 @@ function keepDrafts() {  // every draft not saved yet, from the moment it is typ
   try { localStorage.setItem("unsaved", JSON.stringify(all.concat(orphans.map(o => [o.slot, o])))); } catch (e) { /* the box still has them */ }
 }
 // Words from last time whose short or version has changed since: never saved onto another version; offered to copy.
-let orphans = [];
+let orphans = [], restored = false;
 function draftsBack() {  // at start, once the shorts are known: what didn't save goes back in its box and is saved again
   let kept = [];
   try { kept = JSON.parse(localStorage.getItem("unsaved") || "[]"); } catch (e) { kept = []; }
@@ -490,7 +492,10 @@ async function pickSide(it, label) {
   if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); side = p.label; renderShort(true); showMissing(p.scores); return; }
   // Both notes saved first (the other version's file moves to "other versions"), with the note box
   // frozen meanwhile so what is kept is what he sees.
-  $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = true; });
+  // frozen until the pick has gone through, so what is kept is what he sees.
+  const freeze = on => $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; });
+  freeze(true);
+  let r;
   try {
     await flush();
     const slots = it.pair.map(p => slotOf("note", it.key, p.label, p.name));
@@ -498,13 +503,13 @@ async function pickSide(it, label) {
       if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${drafts.get(slot).which} didn't save yet. Press Retry save, then pick.`); return; }
     }
     if (slots.some(slot => drafts.has(slot))) { boxError(it, "judge", "A note changed while it was saving. Pick again."); return; }
+    const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
+    [["video", "shownSrc"], ["videoB", "shownSrcB"]].forEach(([id]) => { const v = $(id); v.pause(); v.removeAttribute("src"); v.load(); });
+    shownSrc = shownSrcB = "";  // the other one moves to "other versions": the players let go of the files first
+    r = await save(() => api().pick(it.key, label, why));
   } finally {
-    $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = false; });
+    freeze(false);
   }
-  const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
-  [["video", "shownSrc"], ["videoB", "shownSrcB"]].forEach(([id]) => { const v = $(id); v.pause(); v.removeAttribute("src"); v.load(); });
-  shownSrc = shownSrcB = "";  // the other one moves to "other versions": the players let go of the files first
-  const r = await save(() => api().pick(it.key, label, why));
   if (!outcome(it, "judge", r)) { refresh(true); return; }
   side = "A"; cur = 0; whyDraft = {key: null, text: ""};
   await refresh(true);
@@ -924,4 +929,4 @@ setInterval(() => {
   document.querySelectorAll("[data-due]").forEach(el => { const n = left(el.dataset.due); el.textContent = mmss(n); ended = ended || !n; });
   if (ended) { listSig = ""; render(); }  // its minute is up: say it is going (the box he types in waits)
 }, 1000);
-window.addEventListener("pywebviewready", async () => { await refresh(true); await draftsBack(); refresh(true); setInterval(refresh, 2000); });
+window.addEventListener("pywebviewready", () => { refresh(true); setInterval(refresh, 2000); });

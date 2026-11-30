@@ -176,6 +176,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
         if self.path.startswith("/api/"):
             method = self.path[5:]
+            if method == "state" and method in CTL.get("failing", set()):  # the app not answering at all
+                self.send(b"", "text/plain", 500)
+                return
             result = ({"ok": False, "error": "could not save"} if method in CTL.get("failing", set())
                       else getattr(self.api, method)(*(body or [])))
         elif self.path.startswith("/ctl/"):

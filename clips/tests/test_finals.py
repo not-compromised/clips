@@ -366,6 +366,18 @@ class Rounds(Window):
         self.assertEqual([e["status"] for e in self.edits()], ["sent", "working"])
         self.assertEqual(len(self.woken), 1)
 
+    def test_a_note_for_a_version_that_moved_away_is_refused(self):
+        """B lost the pick and moved to "other versions": a late note for B must not land anywhere."""
+        self.ab()
+        for name in ("Clip one v2 A.mp4", "Clip one v2 B.mp4"):
+            self.judge(name, which=name[-5], value=7)
+        self.api.pick("Abc-123", "A")
+        before = app.load_scores()
+        r = self.api.note("Abc-123", "Clip one v2 B.mp4", "late B", "B")
+        self.assertFalse(r["ok"])
+        self.assertEqual(app.load_scores(), before)
+        self.assertFalse(self.api.score("Abc-123", "Clip one v2 B.mp4", "Hook", 3, "B")["ok"])
+
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()
         self.api.send_changes("Abc-123", "Clip one.mp4")

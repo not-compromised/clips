@@ -174,7 +174,35 @@ async function defaultOnly(browser, size) {
     ["Sniped-g7", "13-reedit-not-sent", "Re-edit not sent: T3 link missing"],
     ["Ace-h8", "14-reedit-skipped", "Re-edit skipped (you were live), no new versions"],
     ["Gap-j10", "15-picked-version-talk-open", "A picked version 2, with a 'Work on it in T3' thread open"],
+    ["ThirdParty-w1", "26-reedit-waiting-for-t3", "Re-edit: with T3, waiting its turn"],
+    ["OneTap-w2", "27-reedit-going-to-t3", "Re-edit: its Undo minute just ended, going to T3"],
+    ["Pinch-w3", "28-reedit-no-new-versions", "Re-edit: T3 finished with no new versions"],
   ]) { await pick(page, key); await shot(page, size, name, says); }
+  // The making-a-short panel, with the cursor in the link box.
+  await page.click("#mkLink"); await settle(page);
+  await shot(page, size, "29-make-hint", "The cursor in the clip link box: what making a short does");
+  await page.keyboard.press("Escape");
+  // Typing a note: the box grows over the row under it.
+  await pick(page, "CeilingShot-b2");
+  await page.keyboard.press("n"); await page.keyboard.type(" and keep the reaction at the end, it's the best part");
+  await settle(page);
+  await shot(page, size, "31-typing-a-note", "N pressed on a half-scored short, typing a two-line note");
+  await page.keyboard.press("Escape"); await settle(page);
+  // A/B: B scored to the end, then Enter once.
+  await pick(page, "Parachute-i9");
+  await page.keyboard.press("b"); await settle(page);
+  for (const k of ["7", "7", "6", "7"]) await page.keyboard.press(k);
+  await settle(page);
+  await shot(page, size, "32-ab-both-scored", "A/B with both versions fully scored, B on screen");
+  await page.keyboard.press("Enter"); await settle(page);
+  await shot(page, size, "33-ab-enter-once", "Same, after pressing Enter once");
+  await page.keyboard.press("Escape");
+  // Judged: Change scores open.
+  await tab(page, "judged");
+  await page.click('[data-act="openScores"]'); await settle(page);
+  await shot(page, size, "34-change-finished-scores", "Judged: Change scores opened on a finished short");
+  await page.click('[data-act="closeScores"]'); await settle(page);
+  await tab(page, "todo");
   // Finished: the six fresh scores, half given by keys.
   await page.click('[data-act="finishing"]'); await settle(page);
   for (const k of ["9", "8", "8"]) await page.keyboard.press(k);

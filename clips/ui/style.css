@@ -238,8 +238,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .panel { gap: 6px; }
   .box { padding: 8px; gap: 6px; }
   .box .tip, .box h3 span.tip { display: none; }
-  .keytip .long, .talk .long, .tail .long, .meta .long { display: none; }
-  .keytip .short, .talk .short, .tail .short, .meta .short { display: inline; }
+  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long { display: none; }
+  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short { display: inline; }
   .post .btn .short { display: inline; }
   .post .btn .long { display: none; }
   .item .len { display: none; }
@@ -267,7 +267,10 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .make .title { flex-basis: 50px; }
 }
 @media (max-height: 640px) {
-  .head h2 { line-height: 1.2; -webkit-line-clamp: 1; }
+  .head h2 { line-height: 1.2; }
+  /* The note shows two lines, and grows over the row under it while he types. */
+  .judge textarea.note { font-size: 12px; line-height: 14px; }
+  .box.judge textarea.note:focus, .box.judge .finish textarea.note:focus { height: 76px; margin-bottom: -42px; position: relative; z-index: 3; box-shadow: 0 6px 18px #000c; }
   .box .ends .grp { flex: 1 1 auto; }
   .box .ends .grp:not(.said) > .hint { display: none; }
   .box .ends .talk { border-top: 0; padding-top: 0; }
@@ -344,4 +347,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .ends .talk { border-top: 1px solid var(--line); padding-top: 6px; }
 .row.pick input.grow { flex: 1 1 80px; min-width: 80px; }
 .box h3 span.ttl { white-space: nowrap; }
-.drow span.bad { color: var(--warn); }
+.drow span.bad, .job b.bad, .talk.bad .hint { color: var(--warn); }
+.nowrap { white-space: nowrap; }
+/* While he is making a short in the header, Make short is the one red button. */
+body.making .panel .btn.primary:not(:disabled):not([aria-disabled=true]) { background: var(--panel2); border-color: var(--line2); color: var(--text); }

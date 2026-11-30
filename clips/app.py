@@ -474,7 +474,7 @@ def why_failed(last):
     if reason.startswith(OWN_REASONS):
         return reason
     if reason.endswith("is not installed"):
-        return f"a tool it needs is missing ({reason[:-len(' is not installed')]}). Ask your agent."
+        return f"a tool it needs is missing ({reason[:-len(' is not installed')]}). Ask an agent in T3 to fix it."
     if reason.startswith("could not read frames"):
         return "couldn't read that video. It may be damaged."
     if re.search(r"getaddrinfo|urlopen|timed out|connection", reason, re.I):
@@ -483,7 +483,7 @@ def why_failed(last):
         shorts.log(f"a job failed: {last}")
     except OSError:
         pass
-    return "something went wrong in the program. Try once more; if it happens again, ask your agent to look at the log."
+    return "something went wrong in the program. Try once more; if it happens again, ask an agent in T3 to look at the log."
 
 
 class Api:
@@ -591,7 +591,7 @@ class Api:
         if p is not None and p.returncode != 0:
             shorts.log(f"watcher switch failed: {(p.stderr or p.stdout).strip()}")
             return {"ok": False, "error": "Windows wouldn't switch the watcher. Try once more; "
-                                          "if it happens again, ask your agent to look."}
+                                          "if it happens again, ask an agent in T3 to look."}
         shorts.log(f"watcher switched {'on' if on else 'off'} in the app")
         return {"ok": True}
 
@@ -622,7 +622,10 @@ class Api:
             show(line="waiting for its turn")
             with _one_at_a_time:
                 show(line="Starting", started=time.time())
-                code, last, ready = follow(run())
+                try:
+                    code, last, ready = follow(run())
+                except OSError as e:  # the program couldn't even start: a failure he can try again
+                    code, last, ready = 1, f"{os.path.basename(str(args[0]))} is not installed", None
             finish(code, last, ready)
 
         def follow(p):
@@ -1202,7 +1205,7 @@ class Api:
         if status == "sent":
             return {"ok": True}
         return {"ok": False, "error": {"not sent: trial run": "This is a trial run: nothing goes to T3.",
-                                       "not sent: T3 link missing": "The link to T3 is missing on this PC. Ask your agent to put it back, then press Send again.",
+                                       "not sent: T3 link missing": "The link to T3 is missing on this PC. Ask an agent in T3 to put it back, then press Send again.",
                                        }.get(status, "Couldn't reach T3. Try Send again in a moment.")}
 
     def resend_reedit(self, edit_id):

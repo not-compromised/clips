@@ -145,6 +145,22 @@ def main(out):
     edits.append({"id": "e-skip", "kind": "changes", "key": "Ace-h8", "name": "Valorant 2026-11-27 Ace.mp4",
                   "version": 2, "added": iso(-90), "due": iso(-89), "sent_at": iso(-89), "status": "skipped",
                   "why": "you were live, so nothing was made"})
+    # 8b-8d. With T3 waiting its turn; its Undo minute just ended; back with no new versions.
+    for name, slug, game, ago, status, extra in (
+            ("Apex 2026-11-26 Third Party", "ThirdParty-w1", "Apex Legends", -10, "sent", {}),
+            ("ONE TAP", "OneTap-w2", "Valorant", -1, "waiting", {"due": (NOW - dt.timedelta(seconds=5)).isoformat(timespec="seconds")}),
+            ("Rocket League 2026-11-25 Pinch", "Pinch-w3", "Rocket League", -70, "done", {"why": "both versions came out the same as the first one"})):
+        short(name, title=name if name.isupper() else "", game=game, slug=slug, date=day(4),
+              said={"sent": "they third partied us again, every single fight", "done": "pinch off the post and it goes in"}.get(status, "one tap, one tap"))
+        scores[slug] = {"file": name + ".mp4", "v": 3, "version": 1, "changes": iso(ago),
+                        "rounds": [{"at": iso(ago), "file": name + ".mp4", "version": 1,
+                                    "scores": full(7, 6, 7, 7, 6, 7), "note": "shorter start"}]}
+        edit = {"id": "e-" + slug, "kind": "changes", "key": slug, "name": name + ".mp4", "version": 2,
+                "added": iso(ago), "due": iso(ago + 1), "status": status}
+        if status != "waiting":
+            edit["sent_at"] = iso(ago + 1)
+        edit.update(extra)
+        edits.append(edit)
     # 9. An A/B pair, A fully scored, B partly.
     short("PARACHUTE FAIL", title="PARACHUTE FAIL", slug="Parachute-i9", date=day(4),
           said="wait where's my parachute where's my parachute")

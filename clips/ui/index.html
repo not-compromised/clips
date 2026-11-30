@@ -14,7 +14,7 @@
     <input class="title" id="mkTitle" maxlength="60" placeholder="Big text (optional)" aria-label="Big text on the video for its first 3 seconds, optional" title="Optional. Big words shown on the video for its first 3 seconds.">
     <button class="btn" id="mkGo" type="submit">Make short</button>
     <button class="btn" id="choose" type="button">Add file…</button>
-    <div class="makehint" id="makehint" role="note"><b>Making a short</b> A Twitch clip link, or a video file you add or drop on the window. Up to 3 minutes: made into a short now, about a minute. Longer: sent to T3, where a thread picks the best moments and makes a short of each. Clips with Twitch's subtitles in them are skipped. Big text is optional: it shows on the video for the first 3 seconds.</div>
+    <div class="makehint" id="makehint" role="note"><b>Making a short</b> A Twitch clip link is made into a short now, in about a minute. A video file you add or drop: up to 3 minutes is made now; longer goes to T3, where a thread picks the best moments and makes a short of each. Clips with Twitch's subtitles in them are skipped. Big text is optional: it shows on the video for its first 3 seconds.</div>
   </form>
   <div class="watch" id="watch">
     <button class="switch" id="sw" role="switch" aria-checked="false" aria-label="Watcher"></button>
@@ -67,7 +67,7 @@
 <div class="dropveil" id="dropveil" hidden>
   <div>
     <b>Drop to make a short</b>
-    <p>Up to 3 minutes: made into a short now, with the big text from the box above if you typed some.<br>Longer: sent to T3, where a thread picks the best moments. Clips with Twitch's subtitles in them are skipped.</p>
+    <p>Up to 3 minutes: made into a short now, with the big text from the box above (it shows for the first 3 seconds) if you typed some.<br>Longer: sent to T3, where a thread picks the best moments. Clips with Twitch's subtitles in them are skipped.</p>
   </div>
 </div>
 <script src="app.js"></script>

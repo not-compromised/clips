@@ -515,20 +515,9 @@ class Api:
         found = {}
         for key, versions in files.items():
             s = scores.get(key, {})
-            top = max(v[0] for v in versions)
-            current = sorted((v for v in versions if v[0] == top), key=lambda v: (v[1], v[2]))
-            picked = ((s.get("ab") or {}).get(str(top)) or {}).get("picked")
-            if picked:
-                current = [v for v in current if v[1] == picked] or current[-1:]
-            pair, newest = None, {}
-            for v in current:  # a remade A sits beside the first try as "v2 A (2)": the newest of each counts
-                if v[1] in ("A", "B") and (v[1] not in newest or v[2] > newest[v[1]][2]):
-                    newest[v[1]] = v
-            if not picked and len(newest) == 2:
-                current = [newest["A"], newest["B"]]
-                pair = [self._shown(v, ((s.get("ab") or {}).get(str(top)) or {}).get(v[1]) or {}) for v in current]
-            else:
-                current = [max(current, key=lambda v: (v[2], v[1]))]  # one short per clip: the newest
+            current, paired = self._on_screen(versions, s)
+            top = current[0][0]
+            pair = [self._shown(v, ((s.get("ab") or {}).get(str(top)) or {}).get(v[1]) or {}) for v in current] if paired else None
             version, label, _, name, path, st, info = current[0]
             made = dt.datetime.fromtimestamp(st.st_mtime)
             # The judging on screen belongs to one version: a newer one (from a T3 thread, say) starts blank.
@@ -574,6 +563,24 @@ class Api:
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL,
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
+
+    @staticmethod
+    def _on_screen(versions, s):
+        """Which of a clip's files the window shows: the top version; of an A/B pair the newest A and the newest
+        B (a remade A sits beside the first try as "v2 A (2)") unless one was picked; else the newest file.
+        versions: (version, label, mtime, name, ...) tuples. Returns (those shown, whether they are a pair)."""
+        top = max(v[0] for v in versions)
+        current = sorted((v for v in versions if v[0] == top), key=lambda v: (v[1], v[2]))
+        picked = ((s.get("ab") or {}).get(str(top)) or {}).get("picked")
+        if picked:
+            current = [v for v in current if v[1] == picked] or current[-1:]
+        newest = {}
+        for v in current:
+            if v[1] in ("A", "B") and (v[1] not in newest or v[2] > newest[v[1]][2]):
+                newest[v[1]] = v
+        if not picked and len(newest) == 2:
+            return [newest["A"], newest["B"]], True
+        return [max(current, key=lambda v: (v[2], v[1]))], False
 
     @staticmethod
     def _shown(v, judging):
@@ -1048,28 +1055,37 @@ class Api:
 
     GONE = {"ok": False, "gone": True, "error": "That version isn't the one on screen any more, so this wasn't saved."}
 
-    def _gone(self, key, name, which):
-        """A judging write for a version that isn't the one on screen: its file has left the folder (picked
-        away, set aside), a newer version has come, or it isn't that side of the pair. Refused, so it can
-        never land on another version's judging."""
-        if not os.path.isfile(os.path.join(shorts.OUT_DIR, os.path.basename(name))):
-            return True
-        version, label = shorts.version_of(self._txt(name))
-        if which in ("A", "B") and label != which:
-            return True
+    def _gone(self, key, name, which, entry):
+        """A judging write for a file the window doesn't show for this clip any more (picked away, set aside, a
+        newer version or a newer render of it, the other side of the pair), or one that would take the judging
+        back to an older version. Refused, so it can never land on another version's judging. Called under
+        _lock with the clip's scores entry, by the same rule state() uses to choose what to show."""
+        name = os.path.basename(name)
+        versions = []
         for other in os.listdir(shorts.OUT_DIR):
             if other.lower().endswith(".mp4") and not other.endswith(".part.mp4"):
                 info = self._txt(other)
-                if short_key(other, info) == key and shorts.version_of(info)[0] > version:
-                    return True
-        return False
+                if short_key(other, info) == key:
+                    try:
+                        mtime = os.stat(os.path.join(shorts.OUT_DIR, other)).st_mtime_ns
+                    except OSError:
+                        continue
+                    version, label = shorts.version_of(info)
+                    versions.append((version, label, mtime, other))
+        if not versions:
+            return True
+        current, paired = self._on_screen(versions, entry)
+        mine = next((v for v in current if v[3] == name), None)
+        if not mine or paired != (which in ("A", "B")) or (paired and mine[1] != which):
+            return True
+        return which in ("", "final") and mine[0] < entry.get("version", 1)
 
     def score(self, key, name, category, value, which=""):
-        if self._gone(key, name, which):
-            return dict(self.GONE)
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
+            if self._gone(key, name, which, entry):
+                return dict(self.GONE)
             if which == "":
                 self._roll(entry, name)
             info = self._txt(name)
@@ -1085,11 +1101,11 @@ class Api:
         return {"ok": True}
 
     def note(self, key, name, text, which=""):
-        if self._gone(key, name, which):
-            return dict(self.GONE)
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
+            if self._gone(key, name, which, entry):
+                return dict(self.GONE)
             if which in ("", "final"):
                 self._roll(entry, name)
             entry.update({"file": os.path.basename(name), "updated": dt.datetime.now().isoformat(timespec="seconds")})

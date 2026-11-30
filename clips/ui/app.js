@@ -456,11 +456,18 @@ function showMissing(scores) {  // shake the rows still empty
   });
 }
 
+// A note of this short refused while saving because its version changed: what is on screen isn't what
+// he judged, so Send and Pick stop and he looks again (the words are offered to copy above).
+const refusedSince = (it, n) => orphans.slice(n).some(o => o.key === it.key && o.field === "note");
+const changedUnder = it => { boxError(it, "judge", "This short changed while you were typing: your note is offered to copy above. Look at it again first."); refresh(true); };
+
 async function sendChanges(it) {
   if (!allScored(it)) { showMissing(it.scores); return; }
+  const before = orphans.length;
   await flush();
   const noteSlot = slotOf("note", it.key, "", it.name);  // the note T3 gets is the one he sees
-  if (drafts.has(noteSlot) && !(await saveSlot(noteSlot))) return;
+  if (drafts.has(noteSlot) && !(await saveSlot(noteSlot)) && !refusedSince(it, before)) return;
+  if (refusedSince(it, before)) { changedUnder(it); return; }
   if (!(it.note || "").trim()) { const n = $("panel").querySelector(".note"); n.classList.add("ask"); n.placeholder = "Write what to change here, then Ctrl+Enter sends it"; n.focus(); return; }
   const items = list(), i = items.findIndex(x => x.key === it.key);
   const next = items[i + 1] || items[i - 1];
@@ -490,10 +497,11 @@ async function finish(it) {
 }
 
 async function pickSide(it, label) {
+  if (picking) return;  // one pick at a time
   if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); side = p.label; renderShort(true); showMissing(p.scores); return; }
-  // Both notes saved first (the other version's file moves to "other versions"), with the note box
-  // frozen meanwhile so what is kept is what he sees.
+  // Both notes saved first (the other version's file moves to "other versions"), with the note boxes
   // frozen until the pick has gone through, so what is kept is what he sees.
+  const before = orphans.length;
   const freeze = on => { picking = on ? it.key : null; $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; }); };
   freeze(true);
   let r;
@@ -501,8 +509,9 @@ async function pickSide(it, label) {
     await flush();
     const slots = it.pair.map(p => slotOf("note", it.key, p.label, p.name));
     for (const [i, slot] of slots.entries()) {
-      if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${it.pair[i].label} didn't save yet. Press Retry save, then pick.`); return; }
+      if (drafts.has(slot) && !(await saveSlot(slot)) && !refusedSince(it, before)) { boxError(it, "judge", `The note on ${it.pair[i].label} didn't save yet. Press Retry save, then pick.`); return; }
     }
+    if (refusedSince(it, before)) { changedUnder(it); return; }
     if (slots.some(slot => drafts.has(slot))) { boxError(it, "judge", "A note changed while it was saving. Pick again."); return; }
     const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
     [["video", "shownSrc"], ["videoB", "shownSrcB"]].forEach(([id]) => { const v = $(id); v.pause(); v.removeAttribute("src"); v.load(); });

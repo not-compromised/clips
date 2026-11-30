@@ -388,6 +388,23 @@ class Rounds(Window):
         self.assertTrue(r.get("gone"))
         self.assertEqual(app.load_scores(), before)
 
+    def test_a_late_note_for_an_older_render_of_a_side_is_refused(self):
+        """B was remade as "v2 B (2)": the window shows the newer one, so a note for the first B is refused."""
+        self.ab()
+        os.utime(os.path.join(self.out, "Clip one v2 B.mp4"), ns=(1, 1))
+        write_short(self.out, "Clip one v2 B (2)", extra="Version: 2 B\nStyle: Straight in\n")
+        self.assertTrue(self.api.note("Abc-123", "Clip one v2 B.mp4", "late", "B").get("gone"))
+        self.assertTrue(self.api.note("Abc-123", "Clip one v2 B (2).mp4", "on screen", "B")["ok"])
+
+    def test_a_note_never_takes_the_judging_back_a_version(self):
+        """Judging stands at version 2; a note for version 1 (its newer file not in the folder yet, say) is
+        refused rather than rolling the judging back."""
+        data = app.load_scores()
+        data["Abc-123"] = {"version": 2, "scores": {"Hook": 9}, "note": "v2 note"}
+        app.save_scores(data)
+        self.assertTrue(self.api.note("Abc-123", "Clip one.mp4", "late v1").get("gone"))
+        self.assertEqual(app.load_scores()["Abc-123"]["note"], "v2 note")
+
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()
         self.api.send_changes("Abc-123", "Clip one.mp4")

@@ -86,8 +86,11 @@ def ctl(name, body):
     elif name == "job":  # {"label", "state", "line", "step", "seconds", "key"}
         job_id = body.pop("id", "c" + uuid.uuid4().hex[:8])
         seconds = body.pop("seconds", 0)
+        again = body.pop("again", False)
         with app._lock:
             app._jobs[job_id] = dict({"key": None, "step": 0, "line": ""}, **body, started=time.time() - seconds)
+            if again:  # a failed make that "Try again" starts once more
+                app._retry[job_id] = (body["label"], ["make"], None, None)
     elif name == "clear_jobs":
         with app._lock:
             app._jobs.clear()

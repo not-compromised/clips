@@ -155,7 +155,7 @@ async function sizesPass(browser, size) {
   await shot(page, size, "07-judged-posted-one", "Judged: posted on YouTube only");
   // Activity with a long video sent, one not sent, and a make in progress and one failed.
   await ctl(page, "job", { label: "Short: HE DIDN'T SEE THE TRAIN", state: "running", line: "Writing captions", step: 2, seconds: 47, key: "x" });
-  await ctl(page, "job", { label: "stream clip.mov", state: "failed", line: "It didn't work: couldn't reach the internet. Try again in a moment." });
+  await ctl(page, "job", { label: "Short: COP CHASE 2", state: "failed", line: "It didn't work: couldn't reach the internet. Try again in a moment.", again: true });
   await tab(page, "todo");
   await page.waitForTimeout(2300);
   await page.click("#activityBtn"); await settle(page);
@@ -234,17 +234,18 @@ async function judgingRound(browser, size) {
   const log = ["click the short in the list (1 click)"];
   for (const k of ["7", "5", "8", "7", "6", "7"]) await page.keyboard.press(k);
   log.push("6 number keys: rows fill top to bottom");
-  // Reaching the note without the mouse.
-  let tabs = 0, inNote = false;
-  for (; tabs < 120 && !inNote; tabs++) { await page.keyboard.press("Tab"); inNote = await page.evaluate(() => document.activeElement && document.activeElement.matches("textarea.note")); }
-  log.push(inNote ? `${tabs} Tab presses to reach the note` : "the note can't be reached by Tab within 120 presses");
+  // Reaching the note without the mouse: the N key, as the window says.
+  await page.keyboard.press("n");
+  const inNote = await page.evaluate(() => document.activeElement && document.activeElement.matches("textarea.note"));
+  const tabs = 1;
+  log.push(inNote ? "N puts the cursor in the note (1 key)" : "N did NOT reach the note");
   await page.keyboard.type("start on the train");
   log.push("type the note");
   await page.keyboard.press("Control+Enter"); await settle(page);
   const after = await page.evaluate(() => ({ sel: document.querySelector('.item[aria-current="true"]')?.dataset.key, toast: [...document.querySelectorAll(".toast")].map(t => t.textContent.trim()) }));
   log.push(`Ctrl+Enter sends; then on screen: ${after.sel} (${after.toast.join(" | ")})`);
   await shot(page, size, "30-after-send", "Right after sending a short for changes with Ctrl+Enter");
-  const keys = 6 + tabs + 1;
+  const keys = 6 + tabs + 1;  // six scores, N, Ctrl+Enter
   results.push({ name: "judging-round", size, window: SIZES[size].says, keystrokes: keys, clicks: 1, steps: log, after });
   await context.close();
 }

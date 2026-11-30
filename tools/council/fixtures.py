@@ -13,8 +13,7 @@ import shutil
 import subprocess
 import sys
 
-NOW = dt.datetime.now().replace(microsecond=0)
-TODAY = NOW.date()
+NOW = TODAY = None  # set by main(), so every reset has fresh times
 
 
 def iso(delta_minutes=0):
@@ -74,6 +73,9 @@ def full(*values):
 
 
 def main(out):
+    global NOW, TODAY
+    NOW = dt.datetime.now().replace(microsecond=0)
+    TODAY = NOW.date()
     os.makedirs(out, exist_ok=True)
     aside = os.path.join(out, "set aside")
     os.makedirs(aside, exist_ok=True)

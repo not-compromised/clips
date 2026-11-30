@@ -50,6 +50,7 @@ _lock = threading.Lock()
 _one_at_a_time = threading.Lock()  # each make takes about 2 GB of memory; several dropped files wait in turn
 _asks = {}  # id -> a video file waiting for "remake it?"
 _jobs = {}  # id -> {"label", "state": running|done|failed|skipped, "line", "key", "step", "started"}
+_retry = {}  # job id -> what started it, so a failed one can be tried again from the window
 
 
 def _run(args):
@@ -199,9 +200,9 @@ PLAIN_LOG = (
     (r"ready: (.+)", lambda m: "Finished: " + os.path.splitext(re.split(r"[\\/]", m[1])[-1])[0]),
     (r"skipped: (.+)", lambda m: f"Skipped a clip: {m[1]}"),
     (r"(\d+) clips in the last \d+ days, (\d+) to make", lambda m: f"Checked Twitch: {m[1]} clips this week, {m[2]} new"),
-    (r"live on Twitch", lambda m: "You're live: working at lowest priority"),
-    (r"you went live", lambda m: "You went live: carrying on at lowest priority"),
-    (r"could not ask Twitch", lambda m: "Couldn't ask Twitch whether you're live: working at lowest priority"),
+    (r"live on Twitch", lambda m: "You're live: making shorts slowly in the background, so the game keeps its speed"),
+    (r"you went live", lambda m: "You went live: carrying on slowly in the background"),
+    (r"could not ask Twitch", lambda m: "Couldn't ask Twitch whether you're live: working slowly in the background"),
     (r"watcher switched (on|off)", lambda m: f"Watcher switched {m[1]}"),
     (r"failed \(try (\d+) of (\d+)\)", lambda m: f"A clip didn't work (try {m[1]} of {m[2]})"),
     (r"check failed", lambda m: "A check didn't work"),
@@ -541,13 +542,13 @@ class Api:
         for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
             if e["key"] in by_key:
                 by_key[e["key"]]["talk" if e.get("kind") == "talk" else "reedit"] = dict(
-                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "version")},
+                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "due", "version")},
                     stuck=e["status"] in ("sent", "working") and stuck(e))
         if not TRIAL:
             threading.Thread(target=self._send_due, daemon=True).start()
         now = time.time()
         with _lock:
-            jobs = [dict(v, id=k, seconds=int(now - v["started"]) if v["state"] == "running" else 0)
+            jobs = [dict(v, id=k, seconds=int(now - v["started"]) if v["state"] == "running" else 0, again=k in _retry)
                     for k, v in _jobs.items()]
             drops = list(reversed(load_drops()))[:8]
         for d in drops:  # only what the window shows
@@ -656,10 +657,31 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return job_id
 
+    def _start(self, label, args, after=None, key=None):
+        """A job that can be tried again from the window if it fails."""
+        job_id = self._job(label, args, after, key)
+        with _lock:
+            _retry[job_id] = (label, args, after, key)
+        return job_id
+
+    def retry_job(self, job_id):
+        """Try again: the same make, remake or check as the one that failed."""
+        with _lock:
+            job, again = _jobs.get(job_id), _retry.get(job_id)
+            if not job or not again or job.get("state") != "failed":
+                return {"ok": False, "error": "That one can't be tried again from here. Start it again above."}
+        if again[3] and self._busy(again[3]):
+            return {"ok": False, "error": "That short is already being made."}
+        with _lock:
+            _jobs.pop(job_id, None)
+            _retry.pop(job_id, None)
+        return {"ok": True, "job": self._start(*again)}
+
     def dismiss_job(self, job_id):
         with _lock:
             if _jobs.get(job_id, {}).get("state") != "running":
                 _jobs.pop(job_id, None)
+                _retry.pop(job_id, None)
 
     @staticmethod
     def _busy(key):
@@ -669,7 +691,7 @@ class Api:
     def check_now(self):
         if TRIAL:  # the watcher writes to the real shorts folder
             return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
-        return self._job("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
+        return self._start("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
 
     @staticmethod
     def _keep_only_new(key):
@@ -727,8 +749,8 @@ class Api:
         link = (link or "").strip()
         slug = shorts.clip_slug(link)
         if not slug:
-            return {"ok": False, "error": "That isn't a Twitch clip link. Paste a link to one clip "
-                                          "(it has /clip/ in it), not to the channel or a stream."}
+            return {"ok": False, "error": "That isn't a link to one Twitch clip. Copy the clip's own link "
+                                          "(clips.twitch.tv/… or twitch.tv/…/clip/…), not the channel or a stream."}
         title = (title or "").strip()
         if len(title) > MAX_TITLE:
             return {"ok": False, "error": f"Keep the big text to {MAX_TITLE} letters or fewer so it reads on a phone."}
@@ -747,7 +769,7 @@ class Api:
             args.append("--no-trim")  # he had put the trimmed part back
         named = title or (self._called(old["info"]) if old else "")
         label = f"Short: {named}" if named else f"Short from your clip link ({dt.datetime.now().strftime('%I:%M %p').lstrip('0')})"
-        return {"ok": True, "key": slug, "job": self._job(label, args, self._keep_only_new(slug), slug)}
+        return {"ok": True, "key": slug, "job": self._start(label, args, self._keep_only_new(slug), slug)}
 
     @staticmethod
     def _called(info, fallback=""):
@@ -773,8 +795,8 @@ class Api:
             card = " It keeps its big text."
         return f"You already have a short from this {what}: \u201c{name}\u201d.{card} Your scores stay."
 
-    FINAL_FIXED = ("This is a re-edited version: its big text and cuts come from its edit plan. "
-                   "Put what to change in your note and send it for changes.")
+    FINAL_FIXED = ("This version was made by T3 from your notes, so its big text and cuts can't be changed here. "
+                   "Write what to change in the note and send it for changes.")
 
     def _remake(self, name, label, title=None, whole=False):
         info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
@@ -788,7 +810,7 @@ class Api:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
         called = self._called(info, name)
         label = label.replace("{short}", called) if "{short}" in label else f"{label}: {called}"
-        return {"ok": True, "job": self._job(label, args, self._keep_only_new(key), key)}
+        return {"ok": True, "job": self._start(label, args, self._keep_only_new(key), key)}
 
     def retitle(self, name, title):
         title = (title or "").strip()
@@ -816,7 +838,7 @@ class Api:
         args = remake_args(info, info.get("title") or None)
         if not args:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
-        return {"ok": True, "job": self._job(f"Trimming: {self._called(info, name)}", args, self._keep_only_new(key), key)}
+        return {"ok": True, "job": self._start(f"Trimming: {self._called(info, name)}", args, self._keep_only_new(key), key)}
 
     def untrim(self, name):
         """Put back what the trim cut: remake the short from the whole clip, same title."""
@@ -886,7 +908,7 @@ class Api:
             args += ["--title", title]
         if whole:
             args.append("--no-trim")
-        self._job(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
+        self._start(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
 
     def answer_ask(self, ask_id, yes):
         ask = _asks.pop(ask_id, None)
@@ -1180,7 +1202,7 @@ class Api:
         if status == "sent":
             return {"ok": True}
         return {"ok": False, "error": {"not sent: trial run": "This is a trial run: nothing goes to T3.",
-                                       "not sent: T3 link missing": "The link to T3 is missing. Ask your agent.",
+                                       "not sent: T3 link missing": "The link to T3 is missing on this PC. Ask your agent to put it back, then press Send again.",
                                        }.get(status, "Couldn't reach T3. Try Send again in a moment.")}
 
     def resend_reedit(self, edit_id):
@@ -1252,7 +1274,8 @@ class Api:
         try:
             set_clipboard(str(text))
         except OSError as e:
-            return {"ok": False, "error": f"Could not copy: {e}."}
+            shorts.log(f"copy failed: {e}")
+            return {"ok": False, "error": "Couldn't copy: another program is holding the clipboard. Press the copy button again."}
         return {"ok": True}
 
     def set_post_title(self, key, name, text):

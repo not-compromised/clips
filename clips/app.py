@@ -1231,13 +1231,16 @@ class Api:
             return
         try:
             now = "9999" if all_waiting else dt.datetime.now().isoformat(timespec="seconds")
-            scores = load_scores()
             due = []
             with _lock:
+                scores = load_scores()  # read under the lock, so an Undo can't land between this and the claim
                 edits, changed = load_reedits(), False
                 for e in edits:
                     if e["status"] == "waiting" and e["due"] <= now:
                         if e.get("kind") == "talk" or scores.get(e["key"], {}).get("changes"):
+                            # Claimed for T3 before it is woken: from here Undo is refused, never "taken
+                            # back" while it still goes. A failed wake sets the "not sent" status after.
+                            e["status"], e["sent_at"], changed = "sent", dt.datetime.now().isoformat(timespec="seconds"), True
                             due.append(e["id"])
                         else:
                             e["status"], changed = "taken back", True

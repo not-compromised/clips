@@ -73,7 +73,8 @@ const secs = n => n ? `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padSta
 // Shortened at a whole word.
 const words = (s, n) => s.length <= n ? s : s.slice(0, n + 1).replace(/\s+\S*$/, "").replace(/[\s,.;:–-]+$/, "");
 const cut = (s, n) => s.length <= n ? s : words(s, n) + "…";
-const clock = iso => { const d = new Date(iso || ""); return isNaN(d) ? "" : d.toLocaleTimeString("en-US", {hour: "numeric", minute: "2-digit"}); };
+const clock = iso => { const d = new Date(iso || ""); return isNaN(d) ? "" : `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`; };
+const age = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000)); return isNaN(m) ? "" : m < 60 ? `${m} min` : m < 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`; };
 // "40 min ago", "3 h ago", "Nov 28"
 const ago = iso => {
   const d = new Date(iso || ""); if (isNaN(d)) return "";
@@ -93,14 +94,16 @@ const notSentWords = st => ({
 // A re-edit in one or two words for the list, and whether it went wrong (orange).
 function reeditChip(it) {
   const r = it.reedit, st = r ? r.status : "";
-  if (st === "waiting") return {text: due(r) ? `Undo · <span data-due="${esc(r.due)}">${mmss(left(r.due))}</span>` : "Going to T3", warn: false};
-  if (r && r.stuck) return {text: "No answer from T3", warn: true};
-  if (st === "sent") return {text: "Waiting for T3", warn: false};
-  if (st === "working") return {text: "T3 making A and B", warn: false};
-  if (st === "failed") return {text: "Re-edit didn't work", warn: true};
-  if (st.startsWith("not sent")) return {text: "Not sent", warn: true};
-  if (st === "skipped") return {text: "Skipped by T3", warn: false};  // the box heading says the same; not a fault
-  return {text: "No new versions", warn: false};
+  if (st === "waiting" && due(r)) return {text: `Undo · <span data-due="${esc(r.due)}">${mmss(left(r.due))}</span>`, warn: false};
+  const ago = r ? ` · ${age(r.sent_at || r.added)}` : "";
+  if (st === "waiting") return {text: `Going to T3${ago}`, warn: false};
+  if (r && r.stuck) return {text: `No answer from T3${ago}`, warn: true};
+  if (st === "sent") return {text: `Waiting for T3${ago}`, warn: false};
+  if (st === "working") return {text: `T3 making A and B${ago}`, warn: false};
+  if (st === "failed") return {text: `Re-edit didn't work${ago}`, warn: true};
+  if (st.startsWith("not sent")) return {text: `Not sent${ago}`, warn: true};
+  if (st === "skipped") return {text: `Skipped by T3${ago}`, warn: false};  // the box heading says the same; not a fault
+  return {text: `No new versions${ago}`, warn: false};
 }
 
 function matches(it) {
@@ -144,7 +147,10 @@ const spokenTitle = it => {
 const postTitle = it => it.postTitle ?? ((it.info || {}).title || spokenTitle(it));
 
 // ---------------------------------------------------------------- messages
-function showError(msg, action) { errorText = msg || ""; errorAct = msg ? action || null : null; renderStrip(); mkRed(); }
+function showError(msg, action) {
+  if (msg && !action && /isn't in the folder any more/.test(msg)) action = {act: "folder", label: "Open shorts folder"};
+  errorText = msg || ""; errorAct = msg ? action || null : null; renderStrip(); mkRed();
+}
 
 // Messages stack, newest at the bottom, so a later one never takes an earlier Undo away.
 function toast(text, action, run, more, ms) {  // "more" is left out where there is little room
@@ -215,7 +221,7 @@ function renderStrip() {
   if (!S) return;
   const rows = [];
   if (ask) rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(ask.text)}</span><button class="btn primary" data-confirm="yes">Remake it</button><button class="btn" data-confirm="no">Cancel</button></div>`);
-  (S.asks || []).forEach(a => rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(a.text)}</span><button class="btn primary" data-ask="${esc(a.id)}" data-yes="1">Remake it</button><button class="btn" data-ask="${esc(a.id)}">Cancel</button></div>`));
+  (S.asks || []).forEach((a, i) => rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(a.text)}</span><button class="btn ${i || ask ? "" : "primary"}" data-ask="${esc(a.id)}" data-yes="1">Remake it</button><button class="btn" data-ask="${esc(a.id)}">Cancel</button></div>`));
   if (errorText) rows.push(`<div class="note-row error"><b>Didn't work</b><span>${esc(errorText)}</span>${errorAct ? `<button class="btn" data-strip-act="${errorAct.act}">${esc(errorAct.label)}</button>` : ""}<button class="btn quiet" data-clear="1">Dismiss</button></div>`);
   put("strip", rows.join(""));
   mkRed();
@@ -231,11 +237,11 @@ function renderJobs() {
   }).reverse().map(j => {
     const word = j.state === "done" ? "✓ " : j.state === "skipped" ? "Skipped: " : "";
     const running = j.state === "running";
-    const line = running ? `${j.step ? `Step ${j.step} of 4: ` : ""}${esc(j.line)} · ${secs(j.seconds) || "0:00"} so far`
+    const line = running ? `${j.step ? `Step ${j.step} of 4: ` : ""}${esc(j.line)}`
       : j.state === "failed" ? `<b class="bad">Didn't work:</b> ${esc(j.line.replace(/^It didn't work: /, ""))}` : esc(j.line);
     const bar = running ? `<div class="bar"><i style="width:${Math.max(8, j.step * 25)}%"></i></div>` : "";
     const buttons = running ? "" : `<div class="row">${j.state === "failed" && j.again ? `<button class="btn" data-retry="${esc(j.id)}">Try again</button>` : ""}<button class="btn quiet" data-dismiss="${esc(j.id)}">Dismiss</button></div>`;
-    return `<div class="job ${j.state}"><b>${word}${esc(j.label)}</b><span>${line}</span>${bar}${buttons}</div>`;
+    return `<div class="job ${j.state}"><div class="top"><b>${word}${esc(j.label)}</b>${running ? `<span class="nowrap">${secs(j.seconds) || "0:00"}</span>` : ""}</div><span>${line}</span>${bar}${buttons}</div>`;
   }).join(""));
 }
 
@@ -304,7 +310,7 @@ function renderListAround(items) {
         option("youtube", "Not on YouTube", filter)}${option("tiktok", "Not on TikTok", filter)}</select>` : ""}</div>`;
   }
   const styles = Object.entries(S.stats.styles || {}).sort((a, b) => b[1].won - a[1].won);
-  if (tab === "todo" && styles.length) head += `<span>Picked in A or B: ${styles.map(([n, t]) => `${esc(n)} ${t.won} of ${t.won + t.lost}`).join(" · ")}</span>`;
+  if (tab === "todo" && styles.length) head += `<span>Picked in A or B: ${styles.map(([n, t]) => `<span class="nowrap">${esc(n)} ${t.won} of ${t.won + t.lost}</span>`).join(" · ")}</span>`;
   if (!$("listhead").contains(document.activeElement)) put("listhead", head);
   $("list").classList.toggle("compact", items.length > 7);
   const state = `Watcher ${S.watcher.on ? "on" : "off"}.`;
@@ -373,7 +379,7 @@ function abBox(it) {
     ${noteBox(t.obj.note, `N: note on ${t.which}, what works, what still needs changing`)}
     <div class="row pick"><input class="grow" data-field="why" maxlength="200" placeholder="Why?" aria-label="Why that one, optional" value="${esc(whyDraft.key === it.key ? whyDraft.text : "")}">
       ${it.pair.map(p => `<button class="btn ${both && p.label === t.which ? "primary" : ""} ${both && p.label === t.which && isArmed(it) ? "armed" : ""}" data-pick="${p.label}" aria-disabled="${!both}">${p.label} is better${both && p.label === t.which ? "  ⏎ ⏎" : ""}</button>`).join("")}</div>
-    <p class="need">${!both ? `Score both fully before picking: ${need.join(", ")}.` : isArmed(it) ? `Press Enter again to keep ${t.which}, or click the one you want.` : `<span class="long">Both scored. Click the better one, or press Enter twice to keep ${t.which}, the one you're on.</span><span class="short">Both scored: click one, or Enter twice keeps ${t.which}.</span>`}</p>
+    <p class="need">${!both ? `Score both fully before picking: ${need.join(", ")}.` : isArmed(it) ? `Press Enter again to keep ${t.which}, or click the one you want.` : `<span class="long">Both scored. Click the better one, or press Enter twice to keep ${t.which}, the one you're on. The why is optional.</span><span class="short">Both scored: click one, or Enter twice keeps ${t.which}.</span>`}</p>
     <div class="row ends">${talkRow(it)}</div>
     ${errorIn(it, "judge")}</div>`;
 }
@@ -399,7 +405,7 @@ function changesBox(it) {
   else if (st === "sent") { head = "With T3: waiting its turn"; line = `${when} A and B come back here when they're made.`; }
   else if (st === "working") { head = "With T3: making A and B"; line = `${when} They come back here when they're done.`; }
   else if (st.startsWith("not sent")) { head = "Not sent to T3"; warn = true; line = `${esc(notSentWords(st))} <span class="when">Tried at ${esc(clock(r.sent_at || r.added))}.</span>`; buttons = `<button class="btn" data-act="resendReedit">Send again</button>`; }
-  else if (st === "failed") { head = "The re-edit didn't work"; warn = true; line = `${r.why ? esc(r.why.charAt(0).toUpperCase() + r.why.slice(1)) + "." : "Something went wrong in T3."} ${when}`; buttons = `<button class="btn" data-act="resendReedit">Try again</button>`; }
+  else if (st === "failed") { head = "The re-edit didn't work"; warn = true; line = `${r.why ? esc(r.why.charAt(0).toUpperCase() + r.why.slice(1)) + "." : "Something went wrong in T3."} ${when}`; buttons = `<button class="btn" data-act="resendReedit">Send again</button>`; }
   else if (st === "skipped") { head = "Skipped by T3"; line = `${r.why ? esc(r.why.charAt(0).toUpperCase() + r.why.slice(1)) + "." : ""} ${when} Send it again, or judge it again yourself.`; buttons = `<button class="btn" data-act="resendReedit">Send again</button>`; }
   else { head = "No new versions"; line = `${r && r.why ? `T3 says ${esc(r.why)}.` : "The re-edit ended without new versions."} ${when}`; }
   return `<div class="box judge changing ${warn ? "warn" : ""}">
@@ -483,9 +489,9 @@ function nextLine(it) {
     if (scoresOpen === it.key) return "Click a number to change a Finished score, then press <b>Done changing</b>.";
     if (where(it) === "posted") return `Nothing to do: it's posted on YouTube and TikTok.${hasNext(it) ? " <b>J</b> for the next one." : ""}`;
     const not = PLATFORMS.filter(([p]) => !it.posted[p]);
-    const title = postTitle(it) ? "<b>Copy title</b> and " : said(it) ? "<b>Use opening words</b> or type a title, then <b>Copy title</b> and " : "Type a title, then <b>Copy title</b> and ";
-    if (not.length === 2) return `${title}<b>Copy caption</b> for YouTube, <b>Copy for TikTok</b> for TikTok; post it by hand, then press <b>Mark both posted</b>.`;
-    return not[0][0] === "youtube" ? `${title}<b>Copy caption</b>, post it on YouTube by hand, then press <b>Mark posted: YouTube</b>.`
+    const first = postTitle(it) ? "<b>Copy caption</b> and <b>Copy title</b>" : `<b>Copy caption</b>; for the title, ${said(it) ? "<b>Use opening words</b> or type one" : "type one"} and <b>Copy title</b>`;
+    if (not.length === 2) return `${first} for YouTube, <b>Copy for TikTok</b> for TikTok; post it by hand, then press <b>Mark both posted</b>.`;
+    return not[0][0] === "youtube" ? `${first}, post it on YouTube by hand, then press <b>Mark posted: YouTube</b>.`
       : "<b>Copy for TikTok</b>, post it on TikTok by hand, then press <b>Mark posted: TikTok</b>.";
   }
   if (finishing === it.key) {
@@ -506,8 +512,7 @@ function nextLine(it) {
     if (st === "waiting") return `Nothing to do until A and B come back.${hasNext(it) ? " <b>J</b> for the next short." : ""}`;
     if (r && r.stuck) return "Press <b>Send again</b>, or <b>Back to judging</b> to judge it yourself.";
     if (st === "sent" || st === "working") return `Nothing to do until A and B come back.${hasNext(it) ? " <b>J</b> for the next short." : ""}`;
-    if (st === "failed") return "Press <b>Try again</b>, or <b>Back to judging</b>.";
-    if (st.startsWith("not sent") || st === "skipped") return "Press <b>Send again</b>, or <b>Back to judging</b>.";
+    if (st.startsWith("not sent") || st === "skipped" || st === "failed") return "Press <b>Send again</b>, or <b>Back to judging</b>.";
     return "Press <b>Back to judging</b>.";
   }
   const m = missing(it.scores);
@@ -576,8 +581,8 @@ function renderShort(force) {
       more ? `<details class="said" ${saidOpen ? "open" : ""}><summary><span class="long">All that is said</span><span class="short">What's said</span></summary><p>“${esc(said(it))}”</p></details>` : ""}${
       !it.pair && it.version > 1 && changesList(info).length ? `<details class="said" ${roomy() ? "open" : ""}><summary><span class="long">What T3 changed</span><span class="short">Changes</span> (${changesList(info).length})</summary><ul class="changes">${changesList(info).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>` : ""}</div>
     <p class="next"><b class="lead">Next:</b> ${nextLine(it)}</p></div>`;
-  const main = it.sent || it.changes ? "" : it.pair ? " · <kbd>⏎</kbd><kbd>⏎</kbd> keep" : finishing === it.key ? " · <kbd>⏎</kbd> done" : " · <kbd>Ctrl</kbd><kbd>⏎</kbd> send from the note";
-  const keys = `<span class="hint keys"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> 3 s · <kbd>J</kbd><kbd>K</kbd> next, back${it.sent ? "" : ` · <kbd>Esc</kbd> <span class="long">leaves a box</span><span class="short">out</span>`}<span class="long">${main}</span></span>`;
+  const main = it.sent || it.changes ? "" : it.pair ? " · <kbd>⏎</kbd><kbd>⏎</kbd> keep" : finishing === it.key ? " · <kbd>⏎</kbd> done" : ` · <kbd>Ctrl</kbd><kbd>⏎</kbd> send<span class="long"> from the note</span>`;
+  const keys = `<span class="hint keys"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd><span class="long"> 3 s</span> · <kbd>J</kbd><kbd>K</kbd> next, back${it.sent ? "" : `<span class="long"> · <kbd>Esc</kbd> leaves a box</span>`}${main}</span>`;
   const scroll = same ? $("panel").scrollTop : 0;
   const todo = it.pair ? abBox(it) : finishing === it.key ? finishBox(it) : it.changes ? changesBox(it) : judgeBox(it);
   $("panel").innerHTML = head + (it.sent ? (scoresOpen === it.key ? finishedBox(it) : postBox(it) + finishedBox(it)) : todo) + `<div class="tail">${keys}${fixBox(it)}</div>`;
@@ -890,7 +895,12 @@ $("panel").addEventListener("click", e => {
     cur = S.categories.indexOf(b.dataset.cat);
     setScore(it, b.dataset.cat, (scoresOf(it) || {})[b.dataset.cat] === v && !it.sent ? null : v);  // the rows on screen, A, B or Finished
   } else if (b.dataset.side) { side = b.dataset.side; armed = null; cur = firstUnscored(it); renderShort(true); }
-  else if (b.dataset.pick) pickSide(it, b.dataset.pick);
+  else if (b.dataset.pick) {
+    const label = b.dataset.pick;
+    if (e.detail || (armed && armed.key === it.key && armed.label === label && Date.now() < armed.until)) { armed = null; pickSide(it, label); }
+    else if (it.pair.every(p => full(p.scores))) { side = label; mainAction(it); }  // Enter or Space on the button: once more to keep it
+    else pickSide(it, label);  // shows what is missing
+  }
   else if (b.dataset.posted) tick(it, b.dataset.posted, !it.posted[b.dataset.posted]);
   else if (b.dataset.act) ACTS[b.dataset.act](it);
 });
@@ -915,6 +925,7 @@ $("panel").addEventListener("input", e => {
   const key = it.key, name = field === "note" ? t.name : it.name, which = t.which, text = e.target.value;
   if (field === "note") { (t.obj || it)[field] = text; const send = $("panel").querySelector('[data-act="changes"]'); if (send) { send.setAttribute("aria-disabled", !allScored(it) || !text.trim()); send.textContent = sendLabel(it); } }
   else it[field] = text;
+  updateNext();
   if (field === "postTitle") {  // an empty title offers the opening words; a typed one offers to copy
     $("panel").querySelector('[data-act="copyTitle"]').setAttribute("aria-disabled", !e.target.value.trim());
     const use = $("panel").querySelector('[data-act="useWords"]');
@@ -960,7 +971,7 @@ $("blank").addEventListener("click", e => {
   else if (e.target.dataset.go) document.querySelector(`.tab[data-tab="${e.target.dataset.go}"]`).click();
 });
 document.querySelectorAll(".tab").forEach(b => b.onclick = async () => {
-  await flush(); tab = b.dataset.tab; sel = null; pinned = null; scoresOpen = null; fixOpen = null; finishing = null; side = "A"; filter = "all"; panelError = null; b.blur(); render(true);
+  await flush(); tab = b.dataset.tab; sel = null; pinned = null; scoresOpen = null; fixOpen = null; finishing = null; side = "A"; armed = null; whyDraft = {key: null, text: ""}; filter = "all"; panelError = null; b.blur(); render(true);
 });
 
 $("jobs").addEventListener("click", async e => {
@@ -1008,7 +1019,8 @@ $("activity").addEventListener("click", async e => {
     e.target.disabled = true;
     const said = await api().resend_drop(d.resend);
     if (!said.startsWith("not sent")) toast(said);  // else its row says why, with Send again
-    refresh();
+    $("activity").dataset.html = ""; e.target.disabled = false;
+    await refresh(); renderActivity();
   }
   else if (d.forget) {
     await api().forget_drop(d.forget); refresh();
@@ -1111,6 +1123,6 @@ matchMedia("(max-height: 640px)").addEventListener("change", () => render(true))
 setInterval(() => {
   let ended = false;
   document.querySelectorAll("[data-due]").forEach(el => { const n = left(el.dataset.due); el.textContent = mmss(n); ended = ended || !n; });
-  if (ended) { listSig = ""; render(true); }  // its minute is up: say it is going
+  if (ended) { listSig = ""; render(); }  // its minute is up: say it is going (the box he types in waits)
 }, 1000);
 window.addEventListener("pywebviewready", () => { refresh(true); setInterval(refresh, 2000); });

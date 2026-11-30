@@ -87,7 +87,8 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .job span { color: var(--muted); }
 .job .bar { height: 5px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
 .job .bar i { display: block; height: 100%; background: var(--text); transition: width .4s; }
-.job .top { display: flex; flex-wrap: wrap; gap: 0 6px; justify-content: space-between; align-items: flex-start; }
+.job .top { display: flex; gap: 0 6px; justify-content: space-between; align-items: baseline; }
+.job .top .nowrap { color: var(--text); font-variant-numeric: tabular-nums; }
 .job .row { gap: 6px; margin-top: 2px; }
 .job .btn { min-height: 32px; padding: 2px 10px; font-size: 12px; }
 .job.failed { border-color: var(--warn); } .job.failed b { color: var(--warn); } .job.failed span { color: var(--text); }
@@ -153,6 +154,10 @@ textarea.note.ask { border-color: var(--yellow); }
 .score::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 13px; border-radius: 4px; }
 .score.cur { background: var(--panel2); }
 .score.cur::before { content: "▶"; background: var(--yellow); color: #111; font-size: 9px; display: flex; align-items: center; justify-content: center; }
+/* While he types in a box the number keys type there, so no row is marked for them. */
+.panel:has(textarea:focus, input:focus) .score.cur { background: transparent; }
+.panel:has(textarea:focus, input:focus) .score.cur::before { content: ""; background: transparent; }
+.panel:has(textarea:focus, input:focus) .score.cur .lab { color: var(--muted); font-weight: 400; }
 .score.missing { background: #3a2a12; }
 .score.missing .lab::after { content: " •"; color: var(--warn); }
 .score .lab { font-size: 13px; color: var(--muted); }

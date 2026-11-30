@@ -241,7 +241,9 @@ class Rounds(Window):
 
     def setUp(self):
         super().setUp()
-        self.stub(app, REEDITS=os.path.join(self.tmp.name, "state", "reedits.json"))
+        # TRIAL keeps state() from starting its own send in the background, which could hold the
+        # sending lock when a test calls _send_due itself. The wake-up is stubbed below either way.
+        self.stub(app, REEDITS=os.path.join(self.tmp.name, "state", "reedits.json"), TRIAL=True)
         self.woken = []
         self.wake(lambda service, body, what: self.woken.append((service, body)) or None)
         self.short("Clip one", LINK)
@@ -310,6 +312,19 @@ class Rounds(Window):
         self.assertEqual(item["note"], "better hook please")
         self.assertFalse(item["changes"])
         self.assertEqual(item["rounds"], [])
+
+    def test_undo_pressed_while_it_goes_to_t3_is_refused(self):
+        """The minute is up and the app is waking T3: an Undo in that moment must not report the
+        scores and note back while the re-edit still goes."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        self.due_now()
+        undo = []
+        self.wake(lambda service, body, what: undo.append(self.api.take_back("Abc-123")) or None)
+        self.api._send_due()
+        self.assertFalse(undo[0]["ok"])
+        self.assertEqual(self.edits()[0]["status"], "sent")
+        self.assertTrue(self.item()["changes"])
 
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()

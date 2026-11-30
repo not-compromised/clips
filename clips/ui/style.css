@@ -98,7 +98,7 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .toasts:empty { display: none; }
 .listfoot { display: grid; gap: 2px; font-size: 12px; color: var(--muted); flex: none; }
 .listfoot p { margin: 0; }
-.listfoot .links { display: flex; gap: 12px; }
+.listfoot .links { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .listfoot summary { cursor: pointer; min-height: 32px; line-height: 32px; color: var(--text); }
 .listfoot .aside { max-height: 22vh; overflow-y: auto; display: grid; justify-items: start; }
 .listfoot .aside .linkbtn { text-align: left; overflow-wrap: anywhere; }
@@ -155,9 +155,13 @@ textarea.note.ask { border-color: var(--yellow); }
 .score.cur { background: var(--panel2); }
 .score.cur::before { content: "▶"; background: var(--yellow); color: #111; font-size: 9px; display: flex; align-items: center; justify-content: center; }
 /* While he types in a box the number keys type there, so no row is marked for them. */
-.panel:has(textarea:focus, input:focus) .score.cur { background: transparent; }
-.panel:has(textarea:focus, input:focus) .score.cur::before { content: ""; background: transparent; }
-.panel:has(textarea:focus, input:focus) .score.cur .lab { color: var(--muted); font-weight: 400; }
+body:has(textarea:focus, input:focus, select:focus) .score.cur { background: transparent; }
+body:has(textarea:focus, input:focus, select:focus) .score.cur::before { content: ""; background: transparent; }
+body:has(textarea:focus, input:focus, select:focus) .score.cur .lab { color: var(--muted); font-weight: 400; }
+/* In the note: the keys line shows only what works there. */
+.keys .escnote { display: none; }
+.panel:has(textarea.note:focus) .keys .escnote { display: inline; }
+.panel:has(textarea.note:focus) .keys .kall { display: none; }
 .score.missing { background: #3a2a12; }
 .score.missing .lab::after { content: " •"; color: var(--warn); }
 .score .lab { font-size: 13px; color: var(--muted); }
@@ -243,8 +247,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .panel { gap: 6px; }
   .box { padding: 8px; gap: 6px; }
   .box .tip, .box h3 span.tip { display: none; }
-  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long, .fin .long { display: none; }
-  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short { display: inline; }
+  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long, .fin .long, .chip .long, .head .next .long { display: none; }
+  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short, .chip .short { display: inline; }
   .post .btn .short { display: inline; }
   .post .btn .long { display: none; }
   .item .len { display: none; }
@@ -306,7 +310,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   aside:has(.failed) .list { min-height: 88px; }
   aside:has(.toast, .job) .listfoot p { display: none; }
   .toasts { max-height: 40%; }
-  .listfoot .links { flex-wrap: nowrap; justify-content: space-between; }
+  .listfoot .links { justify-content: space-between; }
   .job { gap: 0; padding: 3px 6px; }
   .job .bar { display: none; }
   .toast { flex-direction: row; font-size: 12px; padding: 3px 3px 3px 6px; gap: 3px; line-height: 1.2; }

@@ -59,7 +59,8 @@ async function measure(page) {
   return page.evaluate(() => {
     const vw = innerWidth, vh = innerHeight, de = document.documentElement;
     const r = el => el && el.getBoundingClientRect();
-    const shown = el => { if (!el) return false; const b = r(el), cs = getComputedStyle(el); return b.width > 0 && b.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
+    const folded = el => { const d = el.closest("details:not([open])"); return !!d && !el.closest("summary"); };
+    const shown = el => { if (!el || folded(el)) return false; const b = r(el), cs = getComputedStyle(el); return b.width > 0 && b.height > 0 && cs.visibility !== "hidden" && cs.display !== "none"; };
     const inView = (el, box) => { const b = r(el); const c = box ? r(box) : { top: 0, left: 0, bottom: vh, right: vw }; return b.top >= c.top - 0.5 && b.bottom <= Math.min(c.bottom, vh) + 0.5 && b.left >= c.left - 0.5 && b.right <= Math.min(c.right, vw) + 0.5; };
     const panel = document.getElementById("panel");
     const out = { window: `${vw}x${vh}`, page: { scrollWidth: de.scrollWidth, clientWidth: de.clientWidth, scrollHeight: de.scrollHeight, clientHeight: de.clientHeight, horizontalOverflow: de.scrollWidth > de.clientWidth || document.body.scrollWidth > document.body.clientWidth } };
@@ -99,6 +100,14 @@ async function measure(page) {
       if (!el.childNodes.length || ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return false;
       return (cs.overflow.includes("hidden") || cs.webkitLineClamp !== "none" || cs.textOverflow === "ellipsis") && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
     }).map(el => el.textContent.trim().replace(/\s+/g, " ").slice(0, 60));
+    // Also: a piece of text running past the box that clips it (a chip past its list card, say).
+    for (const el of [...document.querySelectorAll(".chip, .item .t, .item .m, .job b, .job span, .btn")].filter(shown)) {
+      let box = el.parentElement;
+      while (box && box !== document.body && getComputedStyle(box).overflow === "visible" && !box.classList.contains("item")) box = box.parentElement;
+      if (!box || box === document.body) continue;
+      const a = r(el), b = r(box);
+      if (a.right > b.right + 1 || a.left < b.left - 1) out.clippedText.push("past its box: " + el.textContent.trim().replace(/\s+/g, " ").slice(0, 50));
+    }
     // Contrast of every piece of text on screen against what is behind it.
     const parse = c => { const m = c.match(/rgba?\(([^)]+)\)/); if (!m) return null; const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
     const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };

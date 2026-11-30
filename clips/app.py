@@ -1192,13 +1192,16 @@ class Api:
         return self._send_reedit(edit["id"])
 
     def _send_reedit(self, edit_id):
-        kind = next((e.get("kind") for e in load_reedits() if e["id"] == edit_id), "changes")
+        before = next(((e.get("kind"), e["status"], e.get("sent_at")) for e in load_reedits() if e["id"] == edit_id),
+                      ("changes", None, None))
+        kind = before[0]
         service, what = (TALK_SERVICE, "a clip to work on") if kind == "talk" else (REEDIT_SERVICE, "a short to re-edit")
         status = self._wake(service, {"talk" if kind == "talk" else "reedit": edit_id}, what) or "sent"
         with _lock:
             edits = load_reedits()
             for e in edits:
-                if e["id"] == edit_id:
+                # Only if nothing moved it on meanwhile: a T3 run already at work may have taken it ("working").
+                if e["id"] == edit_id and (e["status"], e.get("sent_at")) == before[1:]:
                     e["status"] = status
                     e["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
             save_reedits(edits)

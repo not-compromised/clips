@@ -326,6 +326,21 @@ class Rounds(Window):
         self.assertEqual(self.edits()[0]["status"], "sent")
         self.assertTrue(self.item()["changes"])
 
+    def test_a_t3_run_that_takes_it_during_the_wake_up_keeps_it(self):
+        """A T3 run already going can claim the re-edit ("working") before the wake-up answers; the
+        answer must not put it back to "sent" for another run to take."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        self.due_now()
+
+        def t3_takes_it(service, body, what):
+            edits = self.edits()
+            edits[0]["status"] = "working"
+            app.save_reedits(edits)
+        self.wake(t3_takes_it)
+        self.api._send_due()
+        self.assertEqual(self.edits()[0]["status"], "working")
+
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()
         self.api.send_changes("Abc-123", "Clip one.mp4")

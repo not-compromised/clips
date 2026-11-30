@@ -216,16 +216,14 @@ def plain_log(lines):
         m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d\s+(.*)", line)
         if not m:
             continue
-        if m[2].strip().startswith("failed:"):  # a make from the window that failed: that one is over too
-            making = ""
         for pattern, words in PLAIN_LOG:
             found = re.match(pattern, m[2].strip())
             if found:
                 at = dt.datetime.fromisoformat(m[1])
                 day = "" if at.date() == dt.date.today() else f"{at:%b} {at.day}, "
                 said = words(found)
-                if said.startswith("Started a short"):
-                    making = said.split(": ", 1)[-1] if ": " in said else ""
+                if said.startswith("Started a short: "):  # the watcher's own start; a make from the window
+                    making = said.split(": ", 1)[-1]          # ("Started a short from …") is shown in its own card
                 elif said.startswith(("Finished:", "Skipped")):
                     making = ""  # that one is over: a later failure is another clip's
                 elif said.startswith("A clip didn't work"):
@@ -475,7 +473,7 @@ def start_video_server():
 
 # The sentences the program writes on purpose. Anything else stays in the log.
 OWN_REASONS = ("Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
-               "a moment must be", "the new short was made, but")
+               "a moment must be", "the new short was made, but", "Windows wouldn't start")
 
 
 def why_failed(last):
@@ -633,9 +631,13 @@ class Api:
             with _one_at_a_time:
                 show(line="Starting", started=time.time())
                 try:
-                    code, last, ready = follow(run())
+                    p = run()
                 except OSError as e:  # the program couldn't even start: a failure he can try again
-                    code, last, ready = 1, f"{os.path.basename(str(args[0]))} is not installed", None
+                    exe = os.path.basename(str(args[0]))
+                    code, last, ready = 1, (f"{exe} is not installed" if isinstance(e, FileNotFoundError)
+                                            else "failed: Windows wouldn't start the program that makes shorts. Try once more"), None
+                else:
+                    code, last, ready = follow(p)
             finish(code, last, ready)
 
         def follow(p):
@@ -679,13 +681,12 @@ class Api:
 
     def retry_job(self, job_id):
         """Try again: the same make, remake or check as the one that failed."""
-        with _lock:
+        with _lock:  # one look, one taking: two presses can't both start it
             job, again = _jobs.get(job_id), _retry.get(job_id)
             if not job or not again or job.get("state") != "failed":
                 return {"ok": False, "error": "That one can't be tried again from here. Start it again above."}
-        if again[3] and self._busy(again[3]):
-            return {"ok": False, "error": "That short is already being made."}
-        with _lock:
+            if again[3] and any(j["state"] == "running" and j["key"] == again[3] for j in _jobs.values()):
+                return {"ok": False, "error": "That short is already being made."}
             _jobs.pop(job_id, None)
             _retry.pop(job_id, None)
         return {"ok": True, "job": self._start(*again)}

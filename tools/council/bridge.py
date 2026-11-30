@@ -107,7 +107,7 @@ def ctl(name, body):
             shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
         fixtures.main(shorts.OUT_DIR)  # with fresh times; the videos come from fixtures' cache
     elif name == "remove":  # a short's video gone from the folder behind the window's back
-        os.remove(os.path.join(shorts.OUT_DIR, body["name"]))
+        os.remove(os.path.join(shorts.OUT_DIR, os.path.basename(body["name"])))  # a name in the folder, nothing else
     elif name == "pairback":  # T3 finished: versions 2 A and B of a short being re-edited
         key, name = body["key"], body["name"]
         stem = os.path.splitext(name)[0]
@@ -166,8 +166,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.startswith("/fonts/") and self.fonts:
             with open(os.path.join(self.fonts, os.path.basename(path)), "rb") as f:
                 self.send(f.read(), "font/ttf")
-        elif path in ("/app.js", "/style.css"):
-            with open(os.path.join(UI, path[1:]), "rb") as f:
+        elif path.endswith((".js", ".css")) and os.path.isfile(os.path.join(UI, os.path.basename(path))):
+            with open(os.path.join(UI, os.path.basename(path)), "rb") as f:
                 self.send(f.read(), "text/javascript" if path.endswith(".js") else "text/css")
         else:
             self.send(b"", "text/plain", 404)

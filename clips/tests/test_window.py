@@ -52,9 +52,38 @@ class Judging(Window):
         self.assertEqual((found["count"], found["overall"], found["weakest"]), (1, 8, ("Title", 3)))
 
 
+class FailedJobs(Window):
+    def test_a_failed_make_is_tried_again_once(self):
+        app._jobs["x"] = {"label": "Short: X", "state": "failed", "line": "It didn't work", "key": "k", "step": 0, "started": 0}
+        app._retry["x"] = ("Short: X", ["make"], None, "k")
+        self.addCleanup(app._retry.clear)
+        self.assertTrue(self.api.retry_job("x")["ok"])
+        self.assertFalse(self.api.retry_job("x")["ok"])  # a second press finds nothing to try again
+        self.assertEqual(len(self.made), 1)
+
+    def test_a_program_windows_wont_start_says_so_and_can_be_tried_again(self):
+        self.stub(app.Api, _job=self.saved[(app.Api, "_job")])  # the real one, not the stand-in setUp put in
+
+        def refuse(*a, **k):
+            raise PermissionError(13, "Access is denied")
+        self.stub(app.subprocess, Popen=refuse)
+        job = self.api._job("Short: X", ["C:\\py\\python.exe", "shorts.py"], None, "k")
+        for _ in range(100):
+            if app._jobs[job]["state"] != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(app._jobs[job]["state"], "failed")
+        self.assertIn("Windows wouldn't start the program that makes shorts", app._jobs[job]["line"])
+
+
 class Log(unittest.TestCase):
     def test_a_failed_clip_is_named_after_the_short_it_was_making(self):
         lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
+        self.assertTrue(app.plain_log(lines)[-1].endswith("COP CHASE didn't work (try 1 of 3)"))
+
+    def test_a_make_from_the_window_between_does_not_lose_the_watchers_name(self):
+        lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:05    making one: C:\\v\\a.mp4",
+                 "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
         self.assertTrue(app.plain_log(lines)[-1].endswith("COP CHASE didn't work (try 1 of 3)"))
 
     def test_a_title_with_an_apostrophe_is_named_too(self):

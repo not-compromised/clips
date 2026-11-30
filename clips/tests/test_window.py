@@ -52,6 +52,12 @@ class Judging(Window):
         self.assertEqual((found["count"], found["overall"], found["weakest"]), (1, 8, ("Title", 3)))
 
 
+class Log(unittest.TestCase):
+    def test_a_failed_clip_is_named_after_the_short_it_was_making(self):
+        lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
+        self.assertTrue(app.plain_log(lines)[-1].endswith("COP CHASE didn't work (try 1 of 3)"))
+
+
 class Posting(Window):
     def test_ticks_keep_their_day_when_an_untick_is_undone(self):
         self.short("one", LINK)

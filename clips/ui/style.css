@@ -213,7 +213,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .blank b { display: block; color: var(--text); font-size: 18px; margin-bottom: 8px; }
 .blank:empty { display: none; }
 
-.activity { position: fixed; right: 16px; top: 56px; width: min(520px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
+/* Over the list and the video, so the short's next step and its buttons stay in view. */
+.activity { position: fixed; left: 16px; top: 56px; width: min(520px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
 .activity h3 { margin: 0; font-size: 13px; }
 .activity p { margin: 0; font-size: 13px; color: var(--muted); }
 .activity ul { margin: 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
@@ -285,7 +286,9 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .box .ends .talk.said { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 4px; }
   .post .row .btn { font-size: 13px; }
   /* A message under the header takes a row: the box headings step back so the panel still fits. */
-  body:has(.note-row.error) .panel:has(.box.post) .box > h3 { display: none; }
+  body:has(.note-row.error) .panel .box.post > h3 { display: none; }
+  body:has(.note-row.error) .strip:not(:empty) { padding-top: 4px; }
+  body:has(.note-row.error) .panel:has(.box.post) .head .meta details.said { display: none; }
   .score { padding-top: 0; padding-bottom: 0; }
   .scores { gap: 1px; }
   .finish { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }

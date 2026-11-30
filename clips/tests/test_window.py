@@ -57,6 +57,10 @@ class Log(unittest.TestCase):
         lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
         self.assertTrue(app.plain_log(lines)[-1].endswith("COP CHASE didn't work (try 1 of 3)"))
 
+    def test_a_title_with_an_apostrophe_is_named_too(self):
+        lines = ['2026-11-30 01:00:00    making: "Kyle\'s clip" (GTA VI)', "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
+        self.assertTrue(app.plain_log(lines)[-1].endswith("Kyle's clip didn't work (try 1 of 3)"))
+
     def test_a_second_failure_is_not_given_the_first_ones_name(self):
         lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom",
                  "2026-11-30 01:01:00      failed (try 2 of 3): boom"]

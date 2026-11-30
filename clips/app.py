@@ -196,7 +196,7 @@ def task_state():
 PLAIN_LOG = (
     (r"making one: (.+)", lambda m: "Started a short from " + (
         "a clip link" if "twitch" in m[1] else os.path.basename(m[1].replace("\\", "/")))),
-    (r"making: '(.*)' \(", lambda m: f"Started a short: {m[1]}"),
+    (r"making: (['\"])(.*)\1 \(", lambda m: f"Started a short: {m[2]}"),  # repr() quotes: '...', or "..." when the title has an apostrophe
     (r"ready: (.+)", lambda m: "Finished: " + os.path.splitext(re.split(r"[\\/]", m[1])[-1])[0]),
     (r"skipped: (.+)", lambda m: f"Skipped a clip: {m[1]}"),
     (r"(\d+) clips in the last \d+ days, (\d+) to make", lambda m: f"Checked Twitch: {m[1]} clips this week, {m[2]} new"),
@@ -216,6 +216,8 @@ def plain_log(lines):
         m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d\s+(.*)", line)
         if not m:
             continue
+        if m[2].strip().startswith("failed:"):  # a make from the window that failed: that one is over too
+            making = ""
         for pattern, words in PLAIN_LOG:
             found = re.match(pattern, m[2].strip())
             if found:

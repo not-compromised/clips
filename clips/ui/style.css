@@ -214,7 +214,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .blank:empty { display: none; }
 
 /* Over the list and the video, so the short's next step and its buttons stay in view. */
-.activity { position: fixed; left: 304px; top: 56px; width: min(440px, calc(100vw - 304px - 410px)); max-height: 70vh; overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
+.activity { position: fixed; left: 304px; top: 56px; width: min(440px, calc(100vw - 304px - 410px)); max-height: calc(100vh - 70px); overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
 .activity h3 { margin: 0; font-size: 13px; }
 .activity p { margin: 0; font-size: 13px; color: var(--muted); }
 .activity ul { margin: 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
@@ -231,7 +231,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 /* Smaller windows: the queue and the video get slimmer so the score buttons keep their size. */
 @media (max-width: 1060px) {
   h1 { display: none; }
-  .activity { left: 194px; width: calc(100vw - 194px - 400px); }
+  .activity { left: 194px; width: calc(100vw - 194px - 412px); }
   header { gap: 8px; padding: 8px 10px; }
   .make .btn, #activityBtn { padding: 4px 8px; }
   .watchtext span, #activityCount .long, .post .btn .long { display: none; }
@@ -265,7 +265,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .post .row .btn { padding: 4px 6px; }
 }
 @media (max-width: 860px) {
-  .activity { left: 152px; width: calc(100vw - 152px - 396px); }
+  .activity { left: 152px; width: calc(100vw - 152px - 408px); }
   main { grid-template-columns: 134px auto minmax(356px, 1fr); gap: 6px; padding: 6px 8px; }
   .player { max-width: calc(100vw - 530px); }
   .score { grid-template-columns: 52px minmax(0, 1fr); gap: 2px; padding-left: 14px; }

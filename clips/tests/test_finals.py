@@ -188,11 +188,11 @@ class MakingAVersion(Stubbed):
         first = write_short(self.out, "Gta 2026-11-23 Jazzy")
         got = {}
 
-        def fake_render(src, ass, cam, out, start=0.0, end=None, level=False):
+        def fake_render(src, ass, cam, out, start=0.0, end=None, level=False, plan=None):
             got["level"] = level
             open(out, "w").close()
 
-        def fake_ass(words, duration, title):
+        def fake_ass(words, duration, title, big=(), bodies=()):
             got.update(words=words, duration=duration, title=title)
             return ""
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None, "face": None})

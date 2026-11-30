@@ -21,7 +21,7 @@ When they answer:
 - Make what they ask with the program, the same way the automatic re-edits do (the plan format and the four styles are in that notes section): write a plan in WORK, then
   APP_PYTHON APP\shorts.py reedit "<name>" --plan "<plan>" --version <entry's version> --out "SHORTS"
   for one version (no label), or with --label A and --label B for two to compare. Each new try in this thread is the next version number; check which versions of the clip are in SHORTS first. Look at what you made (contact sheet) before telling them it is ready. It shows up in the app's To judge list.
-- Anything the plan format can't do (a different crop, music, zooms, sound effects), say so plainly and offer what comes closest. Don't change the program here; say it needs a change to the program and suggest asking for it in the stream project.
+- Zooms and punch-ins on their big reactions are the plan's `emphasis` (in that notes section). Anything the plan format can't do (a different crop, music, sound effects), say so plainly and offer what comes closest. Don't change the program here; say it needs a change to the program and suggest asking for it in the stream project.
 - When they are done, set the entry's `status` to `done` and `result` to the file names made. Delete WORK files for this entry.
 
 Post nothing anywhere. Change nothing except LIST, WORK and the versions the program saves in SHORTS. Do not edit SCORES, the program, commit or release. Never move or delete a short you didn't make in this thread.

@@ -223,9 +223,13 @@ def plain_log(lines):
                 day = "" if at.date() == dt.date.today() else f"{at:%b} {at.day}, "
                 said = words(found)
                 if said.startswith("Started a short"):
-                    making = said.split(": ", 1)[-1] if ": " in said else said[len("Started a short from "):]
-                elif said.startswith("A clip didn't work") and making:  # say which one
-                    said = said.replace("A clip didn't work", f"{making[:1].upper()}{making[1:]} didn't work", 1)
+                    making = said.split(": ", 1)[-1] if ": " in said else ""
+                elif said.startswith(("Finished:", "Skipped")):
+                    making = ""  # that one is over: a later failure is another clip's
+                elif said.startswith("A clip didn't work"):
+                    if making:  # say which one: the clip started last, still unfinished
+                        said = said.replace("A clip didn't work", f"{making[:1].upper()}{making[1:]} didn't work", 1)
+                    making = ""
                 if said.startswith("Finished:"):  # its "Started" line has nothing more to say
                     started = next((i for i in range(len(out) - 1, -1, -1) if "  Started a short" in out[i]), None)
                     if started is not None:

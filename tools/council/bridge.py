@@ -101,6 +101,7 @@ def ctl(name, body):
             app._jobs.clear()
         app._asks.clear()
         CTL["watcher"] = {"exists": True, "on": False, "next": "", "last": ""}
+        CTL["failing"] = set()
         for entry in os.listdir(shorts.OUT_DIR):
             full = os.path.join(shorts.OUT_DIR, entry)
             shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
@@ -124,6 +125,9 @@ def ctl(name, body):
         data = app.load_scores()
         data[key].pop("changes", None)
         app.save_scores(data)
+    elif name == "fail":  # make one of the window's saves fail, or work again
+        CTL.setdefault("failing", set())
+        (CTL["failing"].add if body.get("on") else CTL["failing"].discard)(body["method"])
     elif name == "log":
         with open(shorts.LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "  " + body["line"] + "\n")
@@ -171,7 +175,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"null")
         if self.path.startswith("/api/"):
-            result = getattr(self.api, self.path[5:])(*(body or []))
+            method = self.path[5:]
+            result = ({"ok": False, "error": "could not save"} if method in CTL.get("failing", set())
+                      else getattr(self.api, method)(*(body or [])))
         elif self.path.startswith("/ctl/"):
             result = ctl(self.path[5:], body or {})
         else:

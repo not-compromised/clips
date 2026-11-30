@@ -247,6 +247,7 @@ def main(out):
         f"{stamp(-118)}  21 clips in the last 7 days, 2 to make",
         f"{stamp(-117)}  making one: https://clips.twitch.tv/FreshTrainClip-a1",
         f"{stamp(-116)}  ready: C:\\Users\\x\\Videos\\shorts to post\\HE DIDNT SEE THE TRAIN.mp4",
+        f"{stamp(-61)}  making: 'COP CHASE 2' (CopChase2-x9)",
         f"{stamp(-60)}  failed (try 1 of 3): Twitch gave no clip to download",
         f"{stamp(-30)}  skipped: it has Twitch's subtitles in it",
         f"{stamp(-2)}  21 clips in the last 7 days, 0 to make",

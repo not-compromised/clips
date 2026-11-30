@@ -198,6 +198,15 @@ async function defaultOnly(browser, size) {
   await settle(page);
   await shot(page, size, "31-typing-a-note", "N pressed on a half-scored short, typing a two-line note");
   await page.keyboard.press("Escape"); await settle(page);
+  // A note that doesn't save, then saves.
+  await ctl(page, "fail", { method: "note", on: true });
+  await pick(page, "FreshTrainClip-a1");
+  await page.keyboard.press("n"); await page.keyboard.type("start on the train"); await page.waitForTimeout(1200);
+  await shot(page, size, "39-note-not-saved", "A note typed while saving fails: the message, Retry save, and the words still in the box");
+  await ctl(page, "fail", { method: "note", on: false });
+  await page.click('[data-strip-act="retrysave"]'); await page.waitForTimeout(800);
+  await page.keyboard.press("Escape"); await settle(page);
+  await shot(page, size, "40-note-saved-on-retry", "Retry save pressed once saving works again: the message is gone, the note kept");
   // A/B: B scored to the end, then Enter once.
   await pick(page, "Parachute-i9");
   await page.keyboard.press("b"); await settle(page);
@@ -232,6 +241,9 @@ async function defaultOnly(browser, size) {
   await tab(page, "judged");
   await page.click('[data-act="copyTitle"]'); await page.waitForTimeout(250);
   await shot(page, size, "17-copied-title", "Judged: right after pressing Copy title");
+  await pick(page, "Demo-m13");  // nothing posted yet
+  await page.click('[data-act="copyCaption"]'); await page.waitForTimeout(1900);
+  await shot(page, size, "38-after-copy-caption", "Judged: Copy caption pressed; a moment later the red has moved to Copy title");
   await tab(page, "posted");
   await shot(page, size, "18-posted", "Posted: ticked on both");
   await tab(page, "todo");

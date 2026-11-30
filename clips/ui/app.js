@@ -21,8 +21,10 @@ let side = "A";            // which of an A/B pair the score rows, the note and 
 let armed = null;          // {key, label, until}: Enter pressed once to keep this version; a second Enter keeps it
 let whyDraft = {key: null, text: ""};  // the "Why?" of an A/B pick, kept while he switches between A and B
 let errorAct = null;       // a button to go with the message under the header
-let pairKeys = null;
-let unsaved = null;        // {key, field, attempt}: a note, caption or title that failed to save       // shorts that had A and B last time, to say when a new pair is back
+let pairKeys = null;       // shorts that had A and B last time, to say when a new pair is back
+// The newest text of each note, caption and title box until it is saved: slot -> {key, field, which, text, call, what, failed}.
+// A newer save of the same box decides; Retry always saves the newest text; it stays in the box across redraws.
+const drafts = new Map();
 // Shorts he has had on screen, so "New" means not looked at yet.
 let viewed = new Set();
 try { viewed = new Set(JSON.parse(localStorage.getItem("viewed") || "[]")); } catch (e) { /* nothing kept */ }
@@ -101,7 +103,7 @@ function reeditChip(it) {
   // The long words, and short ones for a narrow list.
   const say = (long, short) => `<span class="long">${long}</span><span class="short">${short}</span>${ago}`;
   if (st === "waiting") return {text: say("Going to T3", "To T3"), warn: false};
-  if (r && r.stuck) return {text: say("No answer from T3", "T3 silent"), warn: true};
+  if (r && r.stuck) return {text: say("No answer from T3", "No answer"), warn: true};
   if (st === "sent") return {text: say("Waiting for T3", "Waiting"), warn: false};
   if (st === "working") return {text: say("T3 making A and B", "T3 working"), warn: false};
   if (st === "failed") return {text: say("Re-edit didn't work", "Re-edit failed"), warn: true};
@@ -175,11 +177,17 @@ const short = it => `“${cut(nameOf(it).replace(/^“|”$/g, ""), 26)}”${num
 async function copy(text, what, act, message) {
   const r = await api().copy(text);
   if (!r.ok) { showError(r.error); return; }
-  toast(message || `${what} copied`);
+  if (message) toast(message);  // otherwise the button itself says "Copied ✓"
   const button = act && $("panel").querySelector(`[data-act="${act}"]`);
+  const it = selected();
+  if (it && act) { if (copied.key !== it.key) copied = {key: it.key, done: new Set()}; copied.done.add(act); }
   if (button && !button.dataset.was) {
     button.dataset.was = button.innerHTML; button.textContent = "Copied ✓";
-    setTimeout(() => { button.innerHTML = button.dataset.was; delete button.dataset.was; }, 1500);
+    setTimeout(() => {  // then the red moves to the next step (not while he is typing in a box)
+      const was = button.dataset.was; delete button.dataset.was;
+      const typing = document.activeElement && document.activeElement.matches("input, textarea") && $("panel").contains(document.activeElement);
+      if (typing) button.innerHTML = was; else renderShort(true);
+    }, 1500);
   }
 }
 
@@ -314,7 +322,7 @@ function renderListAround(items) {
         option("youtube", "Not on YouTube", filter)}${option("tiktok", "Not on TikTok", filter)}</select>` : ""}</div>`;
   }
   const styles = Object.entries(S.stats.styles || {}).sort((a, b) => b[1].won - a[1].won);
-  if (tab === "todo" && styles.length) head += `<span>Styles you kept: ${styles.map(([n, t]) => `<span class="nowrap">${esc(n)} ${t.won} of ${t.won + t.lost}</span>`).join(" · ")}</span>`;
+  if (tab === "todo" && styles.length) head += `<span>Your A/B picks: ${styles.map(([n, t]) => `<span class="nowrap">${esc(n)} ${t.won} of ${t.won + t.lost}</span>`).join(" · ")}</span>`;
   if (!$("listhead").contains(document.activeElement)) put("listhead", head);
   $("list").classList.toggle("compact", items.length > 7);
   const state = `Watcher ${S.watcher.on ? "on" : "off"}.`;
@@ -352,7 +360,7 @@ const changesList = info => ((info || {}).changes || "").split("; ").filter(c =>
 function talkRow(it) {
   const t = it.talk, st = t ? t.status : "";
   let line = `<span class="long">Want to change it yourself, with an agent?</span><span class="short">With an agent:</span>`;
-  const named = `Clip: ${esc(((it.info || {}).title || nameOf(it)).replace(/^“|”$/g, ""))}`;  // as the T3 task names it
+  const named = `Clip: ${esc((it.info || {}).title || it.name.replace(/\.mp4$/i, ""))}`;  // as the T3 task names it: big text, else its name
   if (st === "sent") line = `<span class="long">Sent to T3 at ${esc(clock(t.sent_at))}: a thread named “${named}” opens there in a few minutes.</span><span class="short">Sent to T3 at ${esc(clock(t.sent_at))}.</span>`;
   else if (st === "working") line = `<span class="long">A T3 thread for this clip is open in T3, named “${named}” (since ${esc(clock(t.sent_at))}).</span><span class="short">T3 thread open since ${esc(clock(t.sent_at))}.</span>`;
   else if (st.startsWith("not sent")) line = `The T3 thread didn't open. ${esc(notSentWords(st).replace("press Send again", "press Try again").replace("Press Send again", "Press Try again"))}`;
@@ -439,11 +447,15 @@ function finishedBox(it) {
 }
 
 // The copy button to press next: the caption while YouTube is left to post, TikTok's once only TikTok is.
-const redCopy = it => !it.posted.youtube ? "caption" : !it.posted.tiktok ? "tiktok" : "";
+let copied = {key: null, done: new Set()};  // what he has copied for the short on screen, so the red can move on
+const didCopy = (it, act) => copied.key === it.key && copied.done.has(act);
+const redCopy = it => !it.posted.youtube
+  ? (!didCopy(it, "copyCaption") ? "caption" : (postTitle(it) || "").trim() && !didCopy(it, "copyTitle") ? "title" : "markyoutube")
+  : !it.posted.tiktok ? (!didCopy(it, "copyTikTok") ? "tiktok" : "marktiktok") : "";
 function postBox(it) {
   const toggles = PLATFORMS.map(([p, label]) => {
     const at = it.posted[p];
-    return `<button type="button" class="btn ${at ? "done" : ""}" data-posted="${p}" aria-pressed="${!!at}" title="${at ? "Click to take the tick off" : "Tick it once you have posted it"}">${
+    return `<button type="button" class="btn ${at ? "done" : redCopy(it) === "mark" + p ? "primary" : ""}" data-posted="${p}" aria-pressed="${!!at}" title="${at ? "Click to take the tick off" : "Tick it once you have posted it"}">${
       at ? `✓ <span class="long">Posted on</span><span class="short">On</span> ${label} · ${esc(day(at))}` : `Mark posted: ${label}`}</button>`;
   }).join("");
   const both = PLATFORMS.every(([p]) => !it.posted[p]) ? `<button type="button" class="btn quiet" data-act="both">Mark both posted</button>` : "";
@@ -451,7 +463,7 @@ function postBox(it) {
     <h3>${where(it) === "posted" ? "3 · Posted" : "2 · Post it"}<span class="tip">you post by hand; nothing is uploaded from here</span></h3>
     <div class="pf"><div class="flabel">YouTube title</div>
     <div class="row field"><textarea class="grow posttitle" data-field="postTitle" aria-label="YouTube title to paste" maxlength="100" placeholder="Type a YouTube title">${esc(postTitle(it))}</textarea>
-      <button class="btn" data-act="copyTitle" ${!(postTitle(it) || "").trim() && said(it) ? "hidden" : ""} aria-disabled="${!(postTitle(it) || "").trim()}">Copy title</button>${
+      <button class="btn ${redCopy(it) === "title" ? "primary" : ""}" data-act="copyTitle" ${!(postTitle(it) || "").trim() && said(it) ? "hidden" : ""} aria-disabled="${!(postTitle(it) || "").trim()}">Copy title</button>${
       said(it) ? `<button type="button" class="btn" data-act="useWords" ${(postTitle(it) || "").trim() ? "hidden" : ""} title="Puts these words in the title: ${esc(words(said(it), 70))}">Use <span class="long">opening </span>words</button>` : ""}</div></div>
     <div class="pf"><div class="flabel">Caption</div>
     <textarea class="caption" data-field="caption" aria-label="Caption to paste">${esc(it.caption)}</textarea></div>
@@ -507,7 +519,7 @@ function nextLine(it) {
   if (it.pair) {
     const open = it.pair.find(p => p.label === side) || it.pair[0], other = it.pair.find(p => p !== open);
     const live = armed && armed.key === it.key && Date.now() < armed.until;
-    if (it.pair.every(p => full(p.scores)) && live) return `Press Enter again <span class="long">within 5 seconds </span>to keep ${armed.label}, or click <b>${it.pair.find(p => p.label !== armed.label).label} is better</b>.`;
+    if (it.pair.every(p => full(p.scores)) && live) return `Press Enter again within 5 <span class="long">seconds</span><span class="short">s</span> to keep ${armed.label}, or click <b>${it.pair.find(p => p.label !== armed.label).label} is better</b>.`;
     if (it.pair.every(p => full(p.scores))) { const k = keepOf(it), o = it.pair.find(p => p.label !== k).label; return isArmed(it, k) ? `Press Enter again within 5 seconds to keep ${k}, or click <b>${o} is better</b>.`
       : `Click <b>${k} is better</b> or <b>${o} is better</b> <span class="long">(or Enter twice keeps ${k}, ${keepWhy(it)})</span><span class="short">(or Enter twice keeps ${k})</span>.`; }
     if (!full(open.scores)) return full(other.scores) ? `Score ${open.label}: ${missing(open.scores).length} to go. Then pick the better one.`
@@ -520,6 +532,7 @@ function nextLine(it) {
     if (st === "waiting") return `Nothing to do until A and B come back.${hasNext(it) ? " <b>J</b> for the next short." : ""}`;
     if (r && r.stuck) return "Press <b>Send again</b>, or <b>Back to judging</b> to judge it yourself.";
     if (st === "sent" || st === "working") return `Nothing to do until A and B come back.${hasNext(it) ? " <b>J</b> for the next short." : ""}`;
+    if (st === "not sent: T3 link missing") return "Ask an agent in T3 to put the link back, then press <b>Send again</b>. Or <b>Back to judging</b> meanwhile.";
     if (st.startsWith("not sent") || st === "skipped" || st === "failed") return "Press <b>Send again</b>, or <b>Back to judging</b>.";
     return "Press <b>Back to judging</b>.";
   }
@@ -595,6 +608,10 @@ function renderShort(force) {
   const todo = it.pair ? abBox(it) : finishing === it.key ? finishBox(it) : it.changes ? changesBox(it) : judgeBox(it);
   $("panel").innerHTML = head + (it.sent ? (scoresOpen === it.key ? finishedBox(it) : postBox(it) + finishedBox(it)) : todo) + `<div class="tail">${keys}${fixBox(it)}</div>`;
   $("panel").dataset.key = it.key;
+  $("panel").querySelectorAll("textarea[data-field]").forEach(box => {
+    const d = drafts.get(slotOf(box.dataset.field, it.key, box.dataset.field === "note" ? (target(it) || {}).which : ""));
+    if (d) box.value = d.text;
+  });
   // Unfolded by itself only where it fits: the judging never needs a scroll.
   const fold = $("panel").querySelector("details.fix[open]");
   if (fold && fixOpen !== it.key && $("panel").scrollHeight > $("panel").clientHeight) fold.open = false;
@@ -663,6 +680,25 @@ async function refresh(force) {
   }
 }
 
+// ---------------------------------------------------------------- saving what he types
+const slotOf = (field, key, which) => field + "|" + key + "|" + (field === "note" ? which || "" : "");
+function saveSlot(slot) {
+  const d = drafts.get(slot);
+  if (!d) return Promise.resolve(true);
+  return save(d.call).then(r => !!r && r.ok !== false, () => false).then(ok => {
+    if (drafts.get(slot) !== d) return ok;  // newer text came meanwhile: its own save decides
+    if (ok) {
+      drafts.delete(slot);
+      if (errorAct && errorAct.act === "retrysave" && ![...drafts.values()].some(x => x.failed)) showError("");
+    } else {
+      d.failed = true;
+      showError(`The ${d.what} didn't save. Your words are still in the box.`, {act: "retrysave", label: "Retry save"});
+    }
+    return ok;
+  });
+}
+const retrySaves = () => Promise.all([...drafts.entries()].filter(([, d]) => d.failed).map(([slot]) => saveSlot(slot)));
+
 // ---------------------------------------------------------------- doing things
 const firstUnscored = it => { if (!it || !S) return 0; const sc = scoresOf(it) || {}; const i = S.categories.findIndex(c => !sc[c]); return i < 0 ? 0 : i; };
 
@@ -724,7 +760,7 @@ async function setScore(it, category, value) {
     if (was) t.scores[category] = was; else delete t.scores[category];
     await refresh(true);
     const now = selected();
-    if (now && now.key === it.key) { cur = S.categories.indexOf(category); boxError(now, "judge", `${shownAs(category)} didn't save. Click the number again.`); }
+    if (now && now.key === it.key) { cur = S.categories.indexOf(category); boxError(now, "judge", `${shownAs(category)} didn't save. Press or click the number again.`); }
     else showError(`A score on ${short(it)} didn't save. Open it and click the number again.`);
     return;
   }
@@ -741,7 +777,8 @@ function showMissing(scores) {  // shake the rows still empty
 async function sendChanges(it) {
   if (!allScored(it)) { showMissing(it.scores); return; }
   await flush();
-  if (unsaved && unsaved.key === it.key) { await unsaved.attempt(); if (unsaved) return; }  // the note T3 gets is the one he sees
+  const noteSlot = slotOf("note", it.key, "");  // the note T3 gets is the one he sees
+  if (drafts.has(noteSlot) && !(await saveSlot(noteSlot))) return;
   if (!(it.note || "").trim()) { const n = $("panel").querySelector(".note"); n.classList.add("ask"); n.placeholder = "Write what to change here, then Ctrl+Enter sends it"; n.focus(); return; }
   const items = list(), i = items.findIndex(x => x.key === it.key);
   const next = items[i + 1] || items[i - 1];
@@ -853,7 +890,7 @@ const ACTS = {
     const r = await save(() => api().talk(it.key, (target(it) || it).name || it.name));
     await refresh(true);
     const now = selected();
-    if (r.ok) toast("A T3 thread for this clip is opening.", null, null, `Find it in T3, named “Clip: ${((it.info || {}).title || nameOf(it)).replace(/^“|”$/g, "")}”.`);
+    if (r.ok) toast("A T3 thread for this clip is opening.", null, null, `Find it in T3, named “Clip: ${(it.info || {}).title || it.name.replace(/\.mp4$/i, "")}”.`);
     else if (!(now && now.talk && now.talk.status.startsWith("not sent"))) boxError(it, "judge", r.error);  // else the T3 row says it
   },
   folder: () => api().open_folder(),
@@ -964,12 +1001,9 @@ $("panel").addEventListener("input", e => {
   const call = {note: () => api().note(key, name, text, which), caption: () => api().set_caption(key, name, text),
     postTitle: () => api().set_post_title(key, name, text)}[field];
   const what = field === "note" ? "note" : field === "caption" ? "caption" : "title";
-  const attempt = () => save(call).then(r => r && r.ok !== false, () => false).then(ok => {
-    if (ok) { if (unsaved && unsaved.attempt === attempt) { unsaved = null; showError(""); } return; }
-    unsaved = {key, field, attempt};
-    showError(`The ${what} didn't save. Your words are still in the box.`, {act: "retrysave", label: "Retry save"});
-  });
-  later(field + key + (field === "note" ? which : ""), attempt);
+  const slot = slotOf(field, key, which);
+  drafts.set(slot, {key, field, which, text, call, what, failed: false});
+  later(slot, () => saveSlot(slot));
 });
 $("panel").addEventListener("keydown", e => {
   const it = selected();
@@ -977,7 +1011,7 @@ $("panel").addEventListener("keydown", e => {
     e.preventDefault(); e.stopPropagation();  // not the button's own click: that one can't tell a held key
     if (e.repeat || !it.pair.every(p => full(p.scores))) { if (!e.repeat) pickSide(it, e.target.dataset.pick); return; }
     const label = e.target.dataset.pick;
-    if (armed && armed.key === it.key && armed.label === label && Date.now() < armed.until) { armed = null; pickSide(it, label); return; }
+    if (armed && armed.key === it.key && Date.now() < armed.until) { const keep = armed.label; armed = null; pickSide(it, keep); return; }  // the second Enter keeps what the first armed
     arm(it, label);
     const again = $("panel").querySelector(`[data-pick="${label}"]`); if (again) again.focus();
     return;
@@ -1047,7 +1081,7 @@ $("strip").addEventListener("click", async e => {
   }
   else if (d.clear) showError("");
   else if (d.stripAct === "folder") api().open_folder();
-  else if (d.stripAct === "retrysave" && unsaved) unsaved.attempt();
+  else if (d.stripAct === "retrysave") retrySaves();
   else if (d.stripAct === "link") { showError(""); $("mkLink").focus(); $("mkLink").select(); }
   else if (d.stripAct === "addfile") { showError(""); $("choose").click(); }
 });

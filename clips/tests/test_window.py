@@ -57,6 +57,16 @@ class Log(unittest.TestCase):
         lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom"]
         self.assertTrue(app.plain_log(lines)[-1].endswith("COP CHASE didn't work (try 1 of 3)"))
 
+    def test_a_second_failure_is_not_given_the_first_ones_name(self):
+        lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:30      failed (try 1 of 3): boom",
+                 "2026-11-30 01:01:00      failed (try 2 of 3): boom"]
+        self.assertTrue(app.plain_log(lines)[-1].endswith("A clip didn't work (try 2 of 3)"))
+
+    def test_a_failure_after_a_finished_short_is_not_given_its_name(self):
+        lines = ["2026-11-30 01:00:00    making: 'COP CHASE' (GTA VI)", "2026-11-30 01:00:20      ready: C:\\x\\COP CHASE.mp4",
+                 "2026-11-30 01:01:00      failed (try 1 of 3): boom"]
+        self.assertTrue(app.plain_log(lines)[-1].endswith("A clip didn't work (try 1 of 3)"))
+
 
 class Posting(Window):
     def test_ticks_keep_their_day_when_an_untick_is_undone(self):

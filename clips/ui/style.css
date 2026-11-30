@@ -29,7 +29,7 @@ header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; bord
 h1 { margin: 0 4px 0 0; font-size: 20px; letter-spacing: .5px; }
 .make { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; position: relative; }
 /* What making a short does, in view while the link box, the big-text box or Add file… is in use. */
-.makehint { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: min(620px, 100%); padding: 10px 12px; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 10px 30px #000a; font-size: 13px; line-height: 1.45; pointer-events: none; }
+.makehint { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: min(620px, 100%, calc(100vw - 440px)); padding: 10px 12px; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 10px 30px #000a; font-size: 13px; line-height: 1.45; pointer-events: none; }
 .makehint b { display: block; margin-bottom: 2px; }
 .make:focus-within .makehint, .make:has(#choose:hover) .makehint, .make:has(input:hover) .makehint { display: block; }
 .make .link { flex: 2 1 80px; } .make .title { flex: 1 1 70px; }
@@ -238,8 +238,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .panel { gap: 6px; }
   .box { padding: 8px; gap: 6px; }
   .box .tip, .box h3 span.tip { display: none; }
-  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long { display: none; }
-  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short { display: inline; }
+  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long, .fin .long { display: none; }
+  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short { display: inline; }
   .post .btn .short { display: inline; }
   .post .btn .long { display: none; }
   .item .len { display: none; }
@@ -268,9 +268,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 }
 @media (max-height: 640px) {
   .head h2 { line-height: 1.2; }
-  /* The note shows two lines, and grows over the row under it while he types. */
+  /* The note shows two lines; a longer note scrolls inside its box, so nothing around it is covered. */
   .judge textarea.note { font-size: 12px; line-height: 14px; }
-  .box.judge textarea.note:focus, .box.judge .finish textarea.note:focus { height: 76px; margin-bottom: -42px; position: relative; z-index: 3; box-shadow: 0 6px 18px #000c; }
   .box .ends .grp { flex: 1 1 auto; }
   .box .ends .grp:not(.said) > .hint { display: none; }
   .box .ends .talk { border-top: 0; padding-top: 0; }
@@ -295,11 +294,11 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .list { min-height: 88px; }
   .list.compact .item .t { -webkit-line-clamp: 2; }
   .list.compact .thumb, .item .thumb { display: block; width: 18px; height: 32px; }
-  .jobs { max-height: 44%; }
-  .jobs:has(.job) { min-height: 84px; }
+  .jobs { max-height: 30%; }
+  .jobs:has(.job) { min-height: 64px; }
   /* With a failure and messages up, the list and the jobs give way; the links at the bottom stay. */
-  .jobs:has(.failed) { min-height: 72px; flex: 1 1 128px; }
-  aside:has(.failed) .list { min-height: 40px; }
+  .jobs:has(.failed) { min-height: 72px; max-height: 34%; }
+  aside:has(.failed) .list { min-height: 88px; }
   aside:has(.toast, .job) .listfoot p { display: none; }
   .toasts { max-height: 40%; }
   .listfoot .links { flex-wrap: nowrap; justify-content: space-between; }
@@ -349,5 +348,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .box h3 span.ttl { white-space: nowrap; }
 .drow span.bad, .job b.bad, .talk.bad .hint { color: var(--warn); }
 .nowrap { white-space: nowrap; }
+/* Enter pressed once on a pick: the button waits for the second, with a white ring. */
+.btn.primary.armed { outline: 3px solid var(--text); outline-offset: 2px; }
 /* While he is making a short in the header, Make short is the one red button. */
 body.making .panel .btn.primary:not(:disabled):not([aria-disabled=true]) { background: var(--panel2); border-color: var(--line2); color: var(--text); }

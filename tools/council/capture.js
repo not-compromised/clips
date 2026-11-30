@@ -46,6 +46,7 @@ async function open(browser, size) {
 
 async function pick(page, key) {
   await page.click(`.item[data-key="${key}"]`);
+  await page.mouse.move(2, page.viewportSize().height - 2);  // off the list, so no hover outline is left behind
   await settle(page);
 }
 async function tab(page, name) {
@@ -202,7 +203,16 @@ async function defaultOnly(browser, size) {
   await page.click('[data-act="openScores"]'); await settle(page);
   await shot(page, size, "34-change-finished-scores", "Judged: Change scores opened on a finished short");
   await page.click('[data-act="closeScores"]'); await settle(page);
+  // Its video gone from the folder, then Show file.
+  await ctl(page, "remove", { name: "TOP 1 WITH A PISTOL.mp4" });
+  await page.click('.post [data-act="reveal"]'); await page.waitForTimeout(400);
+  await shot(page, size, "36-file-gone", "Show file pressed after the short's video was taken out of the folder");
+  await page.click('[data-clear="1"]').catch(() => {});
   await tab(page, "todo");
+  // T3 finishes A and B for a short being re-edited.
+  await ctl(page, "pairback", { key: "BoxFight-d4", name: "Fortnite 2026-11-29 BoxFight.mp4" });
+  await page.waitForTimeout(2600);
+  await shot(page, size, "37-a-and-b-back", "A and B arrive for a short that was being re-edited");
   // Finished: the six fresh scores, half given by keys.
   await page.click('[data-act="finishing"]'); await settle(page);
   for (const k of ["9", "8", "8"]) await page.keyboard.press(k);
@@ -269,6 +279,7 @@ async function judgingRound(browser, size) {
   log.push(inNote ? "N puts the cursor in the note (1 key)" : "N did NOT reach the note");
   await page.keyboard.type("start on the train");
   log.push("type the note");
+  await shot(page, size, "35-ready-to-send-in-note", "All six scored, a note typed, the cursor still in the note");
   await page.keyboard.press("Control+Enter"); await settle(page);
   const after = await page.evaluate(() => ({ sel: document.querySelector('.item[aria-current="true"]')?.dataset.key, toast: [...document.querySelectorAll(".toast")].map(t => t.textContent.trim()) }));
   log.push(`Ctrl+Enter sends; then on screen: ${after.sel} (${after.toast.join(" | ")})`);

@@ -105,6 +105,25 @@ def ctl(name, body):
             full = os.path.join(shorts.OUT_DIR, entry)
             shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
         fixtures.main(shorts.OUT_DIR)  # with fresh times; the videos come from fixtures' cache
+    elif name == "remove":  # a short's video gone from the folder behind the window's back
+        os.remove(os.path.join(shorts.OUT_DIR, body["name"]))
+    elif name == "pairback":  # T3 finished: versions 2 A and B of a short being re-edited
+        key, name = body["key"], body["name"]
+        stem = os.path.splitext(name)[0]
+        for label, style in (("A", "Straight in"), ("B", "Tight")):
+            shutil.copyfile(os.path.join(shorts.OUT_DIR, name), os.path.join(shorts.OUT_DIR, f"{stem} v2 {label}.mp4"))
+            with open(os.path.join(shorts.OUT_DIR, stem + ".txt"), encoding="utf-8") as f:
+                txt = f.read().replace("Trimmed:", f"Version: 2 {label}\nStyle: {style}\nChanges: Cut to the last fight; Sound evened out\nTrimmed:")
+            with open(os.path.join(shorts.OUT_DIR, f"{stem} v2 {label}.txt"), "w", encoding="utf-8") as f:
+                f.write(txt)
+        edits = app.load_reedits()
+        for e in edits:
+            if e["key"] == key:
+                e["status"] = "done"
+        app.save_reedits(edits)
+        data = app.load_scores()
+        data[key].pop("changes", None)
+        app.save_scores(data)
     elif name == "log":
         with open(shorts.LOG, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "  " + body["line"] + "\n")

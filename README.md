@@ -1,0 +1,49 @@
+# Clips
+
+A Windows app that turns a streamer's Twitch clips into vertical shorts, ready to post by hand.
+
+It watches the channel for new clips, every minute while live. Each clip becomes a 9:16 short: the cam on top, the game below, a title card and yellow captions made by speech-to-text on the PC. The Clips window lists every short to watch, score and send back for changes. Nothing is ever posted automatically.
+
+The app was built for the Twitch channel inviserlive and copied here from that stream's own folder on 2026-11-30. The channel name is `CHANNEL` in `clips/shorts.py`.
+
+## What it needs
+
+- Windows 10 or 11, and Python 3.12.
+- FFmpeg and yt-dlp: `winget install Gyan.FFmpeg yt-dlp.yt-dlp`.
+- About 2 GB of free memory while it makes a short. The speech model (Whisper large-v3-turbo) downloads into `clips/models` the first time.
+
+## Running it
+
+From this folder in PowerShell:
+
+```
+py -3.12 -m venv clips\.venv
+clips\.venv\Scripts\python.exe -m pip install -r clips\requirements.txt
+clips\.venv\Scripts\pythonw.exe clips\app.py
+```
+
+To make one short without the window: `clips\.venv\Scripts\python.exe clips\shorts.py make <clip link> --title "..."`. Finished shorts go to `Videos\shorts to post`, each with a text file of what to paste.
+
+For everyday use, `tools\release-clips.ps1` installs a separate copy in `%USERPROFILE%\apps\clips`. It tests the newest commit first, then points the Start menu's "Clips" at that copy. The copy keeps its own data in `state\`, so editing this folder never touches the copy in use. It expects this folder to sit directly in your user folder, such as `%USERPROFILE%\clips`.
+
+## Tests
+
+```
+clips\.venv\Scripts\python.exe -m pip install -r clips\requirements-test.txt
+clips\.venv\Scripts\python.exe -B -m unittest discover -s clips/tests
+```
+
+They need no internet, FFmpeg or speech model. GitHub runs them on Windows on every push.
+
+## Optional parts
+
+- **T3 Code.** Long videos, A/B re-edits and "Work on it in T3" wake a T3 Code task through a webhook link. Each link is kept in Windows Credential Manager (`stream-clips-t3-drop`, `stream-clips-t3-reedit`, `stream-clips-t3-talk`), never in a file. Without them, those buttons say the link is missing and everything else works. The task prompts are in `tools/`.
+- **Backup.** `clips/backup.py` copies the app's data and shorts to a second PC over SSH (`ssh stream`, into `D:\Backups\clips`).
+
+## More
+
+- `notes/clips.md` is how everything works, with dates. It calls this folder "the stream folder", because the app lived inside one.
+- `decisions/` says why it is built the way it is.
+- Branch `your-notes` holds unfinished work: hook first, punch-ins, evened sound and a second caption pass. It has not been compared or tested on screen.
+
+The fonts in `clips/assets` are under the SIL Open Font License (the two `-OFL.txt` files). The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.

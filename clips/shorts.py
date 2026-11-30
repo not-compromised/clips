@@ -1,0 +1,1344 @@
+"""Turn Twitch clips into vertical shorts in Inviser's look.
+
+    shorts.py watch          check for new clips of the last 7 days and make shorts from them; while live,
+                             check again every minute until the stream ends (--once: one check only)
+    shorts.py make <clip>    make one short from a Twitch clip link or a video file
+                             (--title "..." puts a title on it, --out <folder> to save elsewhere)
+    shorts.py reedit <short> --plan <plan.json> --version N [--label A]
+                             a new version of a judged short, from an edit plan (an A/B pair is two runs)
+    shorts.py source <short> <out.mp4>    the clip or moment a short was made from
+    shorts.py words <video> <out.json>    the caption words the program would use, with times
+
+Finished shorts go to Videos\\shorts to post, each with a .txt beside it.
+Nothing is posted anywhere. See ..\\notes\\clips.md.
+"""
+import argparse
+import collections
+import ctypes
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+import urllib.request
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import camfind  # noqa: E402
+import gametext  # noqa: E402
+
+CHANNEL = "inviserlive"
+OUT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "shorts to post")
+WORK = os.path.join(HERE, "work")
+STATE = os.path.join(HERE, "state")
+ASSETS = os.path.join(HERE, "assets")
+MODELS = os.path.join(HERE, "models")
+SEEN = os.path.join(STATE, "seen.json")
+LOG = os.path.join(STATE, "log.txt")
+LOCK = os.path.join(STATE, "running.lock")
+WHISPER_MODEL = "large-v3-turbo"
+MAX_TRIES = 3
+LIVE_EVERY = 60  # seconds between checks while live: "if you're live, check for clips every one minute"
+RETRY_AFTER = dt.timedelta(minutes=10)  # a clip that failed waits this long before its next try, so the
+                                        # minute checks don't spend its three tries on one short hiccup
+TASK = "Inviser clip watcher"  # the Windows scheduled task the app's switch turns on and off
+MAX_CLIP_SECONDS = 180
+
+# Twitch's own public web client id, the one twitch.tv and yt-dlp use. No login involved.
+GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+
+# Layout of the 1080x1920 short: cam on top, game below. Positions copied from Inviser's CapCut edits.
+W, H = 1080, 1920
+CAM_H = 608
+GAME_H = H - CAM_H
+# Clips carrying the stream's live captions (Twitch's subtitles) are skipped (the person's rule,
+# decisions/0009), so the game part uses the picture's full height.
+GAME_SRC_ROWS = 1.0
+TAG_TEXT = "TWITCH @INVISERLIVE"
+TAG_X, TAG_Y = 390, 608
+TITLE_Y = 820
+TITLE_SECONDS = 3.0
+TITLE_WIDEN = 130   # Bangers is narrow; widened to look like CapCut's SpeedLines
+TITLE_PITCH = 150   # distance between title lines, in pixels
+CAPTION_Y = 1500
+YELLOW = "&H0000EBF0&"  # CapCut's caption yellow, #F0EB00
+WHITE = "&H00FFFFFF&"
+
+NO_WINDOW = 0x08000000      # CREATE_NO_WINDOW: never flash a console window (MON2 may be on stream)
+BELOW_NORMAL = 0x00004000   # BELOW_NORMAL_PRIORITY_CLASS
+LOWEST = 0x00000040         # IDLE_PRIORITY_CLASS: only what the game and everything else leave over
+
+
+# ---------------------------------------------------------------- helpers
+
+def log(msg):
+    os.makedirs(STATE, exist_ok=True)
+    line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
+    print(line, flush=True)
+    if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
+        os.replace(LOG, LOG + ".old")
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def tool(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    # Scheduled tasks may start without the winget folders on PATH.
+    pkgs = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages")
+    for root, _dirs, files in os.walk(pkgs):
+        if name + ".exe" in files:
+            return os.path.join(root, name + ".exe")
+    raise RuntimeError(f"{name} is not installed")
+
+
+def run(args, **kw):
+    kw.setdefault("capture_output", True)
+    p = subprocess.run(args, creationflags=NO_WINDOW, **kw)
+    if p.returncode != 0:
+        err = p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
+        raise RuntimeError(f"{os.path.basename(args[0])} failed: {err.strip()[-800:]}")
+    return p
+
+
+def set_priority(level):
+    """This process's priority; the tools it starts (yt-dlp, FFmpeg) start with the same one."""
+    try:
+        # The handle is pointer-sized. Left to ctypes' defaults it was cut short and the call failed
+        # without a word, so nothing ever ran at lower priority (found 2026-11-28 by measuring).
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        if not k.SetPriorityClass(k.GetCurrentProcess(), level):
+            log(f"could not set the priority (Windows error {ctypes.get_last_error()})")
+    except Exception as e:
+        log(f"could not set the priority ({e})")
+
+
+def lower_priority():
+    set_priority(BELOW_NORMAL)
+
+
+def match_priority_to_stream():
+    """The watcher works while live too, at the lowest priority, so the game keeps the PC (decision
+    2026-11-28-clip-watcher-works-while-live). If Twitch can't be asked, it is treated as live."""
+    try:
+        live = "live" if is_live() else "offline"
+    except Exception:
+        live = "unknown"
+    set_priority(BELOW_NORMAL if live == "offline" else LOWEST)
+    return live
+
+
+def safe_name(text, limit=80):
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip().rstrip(".")
+    return text[:limit].strip() or "short"
+
+
+ASIDE = "set aside"  # folder inside the shorts folder, for shorts the person put away in the app
+
+
+def name_taken(folder, name):
+    """True when anything belongs to this video name here: the video, its text, or a half-made one."""
+    stem = os.path.splitext(name)[0]
+    return any(os.path.exists(os.path.join(folder, x)) for x in (name, stem + ".txt", name + ".part.mp4"))
+
+
+def unique_path(folder, base, ext):
+    """A file name for a new short that nothing else has, the set-aside ones included, so a new short
+    can never land on top of one that might be brought back."""
+    name = base + ext
+    n = 2
+    while name_taken(folder, name) or name_taken(os.path.join(folder, ASIDE), name):
+        name = f"{base} ({n}){ext}"
+        n += 1
+    return os.path.join(folder, name)
+
+
+def read_txt(path):
+    """What the .txt beside a short says about it."""
+    info = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return info
+    for key, field in (("Title", "title"), ("Game", "game"), ("Twitch clip", "url"), ("Said in it", "said"),
+                       ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
+                       ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
+                       ("Changes", "changes")):
+        m = re.search(rf"^{key}: (.*)$", text, re.M)
+        if m:
+            info[field] = m.group(1).strip()
+    m = re.search(r"^Clipped by: (\S+) on (\S*)$", text, re.M)
+    if m:
+        info["clipped_by"], info["date"] = m.group(1), m.group(2)
+    if info.get("title", "").startswith("none yet"):
+        info["title"] = ""
+    if info.get("game") == "not known":  # a moment from a long video has no game
+        info["game"] = ""
+    m = re.search(r"^Caption to paste:\n(.*)", text, re.M | re.S)
+    if m:
+        info["caption"] = m.group(1).strip()
+    return info
+
+
+# ---------------------------------------------------------------- Twitch
+
+def gql(query):
+    req = urllib.request.Request(
+        "https://gql.twitch.tv/gql",
+        data=json.dumps({"query": query}).encode(),
+        headers={"Client-Id": GQL_CLIENT_ID, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)["data"]
+
+
+def is_live():
+    return gql('query{ user(login:"%s"){ stream{ id } } }' % CHANNEL)["user"]["stream"] is not None
+
+
+def last_stream_title():
+    d = gql('query{ user(login:"%s"){ lastBroadcast{ title } } }' % CHANNEL)
+    return ((d["user"] or {}).get("lastBroadcast") or {}).get("title") or ""
+
+
+def clip_details(slug):
+    q = ('query{ clip(slug:"%s"){ title createdAt durationSeconds curator{ login } game{ name } } }'
+         % slug.replace('"', ""))
+    return gql(q)["clip"] or {}
+
+
+def recent_clips(days=7):
+    """The channel's clips from the last `days` days.
+
+    Twitch's clip lists are unreliable: each of its two lists (the one twitch.tv's clip page uses,
+    read here through yt-dlp, and the plain one) leaves out a few clips on any given ask, and the
+    page-by-page one can repeat a clip. Both are read and merged, and every check reads them again,
+    so a clip missed once is found on a later check.
+    """
+    clips, errors = {}, []
+    period = {1: "LAST_DAY", 7: "LAST_WEEK", 30: "LAST_MONTH"}.get(days, "LAST_WEEK")
+    try:
+        d = gql('query{ user(login:"%s"){ clips(first:100, criteria:{period:%s}){ edges{ node{ slug title createdAt } } } } }'
+                % (CHANNEL, period))
+        for e in ((d["user"] or {}).get("clips") or {}).get("edges") or []:
+            n = e["node"]
+            ts = int(dt.datetime.fromisoformat(n["createdAt"].replace("Z", "+00:00")).timestamp())
+            clips[n["slug"]] = {"url": f"https://www.twitch.tv/{CHANNEL}/clip/{n['slug']}",
+                                "slug": n["slug"], "title": n["title"], "ts": ts}
+    except Exception as e:
+        errors.append(f"Twitch list: {e}")
+    rng = {1: "24hr", 7: "7d", 30: "30d"}.get(days, "7d")
+    try:
+        p = run([tool("yt-dlp"), "--flat-playlist", "--no-warnings", "--print",
+                 "%(url)s\t%(title)s\t%(timestamp)s",
+                 f"https://www.twitch.tv/{CHANNEL}/clips?filter=clips&range={rng}"])
+        for line in p.stdout.decode("utf-8", "replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and "/clip/" in parts[0]:
+                slug = parts[0].rsplit("/", 1)[-1]
+                ts = int(parts[2]) if parts[2].isdigit() else 0
+                clips.setdefault(slug, {"url": parts[0], "slug": slug, "title": parts[1], "ts": ts})
+    except Exception as e:
+        errors.append(f"yt-dlp list: {e}")
+    if errors and not clips:
+        raise RuntimeError("; ".join(errors))
+    for err in errors:
+        log(f"  one clip list failed ({err[:200]}); using the other")
+    return sorted(clips.values(), key=lambda c: c["ts"])
+
+
+def clip_is_named(title, all_titles, stream_title):
+    """Twitch gives an unnamed clip the stream's title. Those don't make good on-screen titles."""
+    t = (title or "").strip()
+    if not t or t == stream_title.strip():
+        return False
+    if all_titles.get(t, 0) > 1:      # several clips sharing one title: it's the stream title
+        return False
+    if len(t) > 40 and " - " in t:    # stream titles here look like "GAME - thing - chatting with viewers"
+        return False
+    return True
+
+
+def download(url, slug):
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, f"{slug}.{os.getpid()}.mp4")  # per process: the app and the watcher never share one
+    if os.path.exists(out):
+        os.remove(out)
+    # The horizontal clip, best quality. Twitch's "portrait" copies use a crop that is often wrong.
+    # Never a live stream or anything long: only clips (Twitch clips are at most 60 seconds).
+    run([tool("yt-dlp"), "--no-warnings", "--no-part", "--match-filter", f"!is_live & duration <= {MAX_CLIP_SECONDS}",
+         "-f", "b[format_id!^=portrait]", "-S", "res,fps", "-o", out, url])
+    if not os.path.exists(out):
+        raise RuntimeError("Twitch gave no clip to download (not a clip, live, or longer than a clip)")
+    return out
+
+
+# twitch.tv/<channel>/clip/<id>, m.twitch.tv/clip/<id>, clips.twitch.tv/<id>; with or without https://
+CLIP_LINK = re.compile(r"^(?:https?://)?(?:(?:www\.|m\.)?twitch\.tv/(?:[^/?#]+/)?clip/|clips\.twitch\.tv/(?!embed\b))([\w-]+)",
+                       re.I)
+
+
+def clip_slug(link):
+    """The clip's id from a Twitch clip link, or None if the link isn't a clip."""
+    m = CLIP_LINK.match((link or "").strip())
+    return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------- captions
+
+SWEARS = [
+    (re.compile(r"fuck", re.I), lambda m: m.group(0)[0] + "**" + m.group(0)[-1]),
+    (re.compile(r"shit", re.I), lambda m: m.group(0)[0] + "**" + m.group(0)[-1]),
+    (re.compile(r"bitch", re.I), lambda m: m.group(0)[0] + "***" + m.group(0)[-1]),
+    (re.compile(r"nigg\w*", re.I), lambda m: m.group(0)[0] + "*" * (len(m.group(0)) - 1)),
+    (re.compile(r"fag\w*", re.I), lambda m: m.group(0)[0] + "*" * (len(m.group(0)) - 1)),
+    (re.compile(r"retard\w*", re.I), lambda m: m.group(0)[0] + "*" * (len(m.group(0)) - 1)),
+]
+
+
+def censor(word):
+    for rx, fn in SWEARS:
+        word = rx.sub(fn, word)
+    return word
+
+
+def decode_audio(video):
+    """The video's sound as 16 kHz mono samples."""
+    raw = run([tool("ffmpeg"), "-v", "error", "-i", video, "-vn", "-ac", "1", "-ar", "16000",
+               "-f", "f32le", "-"]).stdout
+    return np.frombuffer(raw, np.float32)
+
+
+def transcribe(video, audio=None):
+    from faster_whisper import WhisperModel
+    if audio is None:
+        audio = decode_audio(video)
+    if audio.size == 0:
+        return []
+    model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
+                         download_root=MODELS)
+
+    def words_from(vad):
+        segments, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=vad,
+                                       condition_on_previous_text=False)
+        out = []
+        for s in segments:
+            for w in s.words or []:
+                if w.probability >= 0.2:
+                    out.append({"start": float(w.start), "end": float(w.end), "raw": w.word.strip()})
+        return out
+
+    def words_spread():
+        # Last resort: segment timings only, words spread evenly across each segment.
+        segments, _ = model.transcribe(audio, language="en", vad_filter=True,
+                                       condition_on_previous_text=False)
+        out = []
+        for s in segments:
+            parts = s.text.split()
+            step = (s.end - s.start) / max(len(parts), 1)
+            for i, p in enumerate(parts):
+                out.append({"start": s.start + i * step, "end": s.start + (i + 1) * step, "raw": p})
+        return out
+
+    # faster-whisper sometimes fails to time words in one stretch of audio (IndexError in
+    # find_alignment); trying again without the voice filter, then with plain segments, gets past it.
+    for attempt in (lambda: words_from(True), lambda: words_from(False), words_spread):
+        try:
+            return attempt()
+        except IndexError as e:
+            log(f"  speech-to-text hiccup ({e.__class__.__name__}), trying another way")
+    return []
+
+
+# ---------------------------------------------------------------- trimming slow starts
+# The person's first judging note: "we need a better hook at the beginning ... too much time where
+# nothing happened", and "some clips there is context with no audio cues ... keep an eye on what
+# parts are still relevant". A silent event (a car through barrels) can look no different from quiet
+# driving, so the program cannot be trusted with big cuts: only the start is trimmed, never the end,
+# and never by more than a few seconds.
+STEP = 0.25            # seconds per measurement
+TRIM_LEAD = 3.0        # kept before the first thing that happens
+TRIM_MIN = 2.0         # a start shorter than this isn't worth cutting
+TRIM_MAX_SECONDS = 5.0  # never cut more than this
+MIN_LEFT = 10          # and always leave at least this much
+
+
+def motion_profile(video):
+    """How much the whole picture (game and cam) changes, every STEP seconds."""
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 60
+    every = max(1, round(fps * STEP))
+    out, prev, i = [], None, 0
+    while cap.grab():
+        if i % every == 0:
+            ok, fr = cap.retrieve()
+            if not ok:
+                break
+            small = cv2.cvtColor(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA),
+                                 cv2.COLOR_BGR2GRAY).astype(np.int16)
+            out.append(0.0 if prev is None else float(np.abs(small - prev).mean()))
+            prev = small
+        i += 1
+    cap.release()
+    return out
+
+
+def plan_trim(audio, words, motion, duration):
+    """(start, end) of the part to keep. The end is always the clip's own end."""
+    n = int(np.ceil(duration / STEP))
+    if n < 4:
+        return 0.0, duration
+    active = np.zeros(n, bool)
+    for w in words:  # someone talking
+        active[max(0, int(w["start"] / STEP)):min(n, int(w["end"] / STEP) + 1)] = True
+    win = int(16000 * STEP)
+    if audio.size >= win:  # a louder moment: a shot, a shout, a crash
+        db = np.array([20 * np.log10(np.sqrt(np.mean(audio[k * win:(k + 1) * win] ** 2)) + 1e-9)
+                       if k * win < audio.size else -120.0 for k in range(n)])
+        active |= (db > np.median(db) + 6) & (db > -40)
+    if len(motion) > 4:  # something happening on screen: clearly more change than usual
+        m = np.array(motion[:n] + [0.0] * max(0, n - len(motion)))
+        base = float(np.median(m[1:]))
+        active |= m > max(2 * base, base + 6)
+    if not active.any():
+        return 0.0, duration
+    start = min(max(0.0, int(np.argmax(active)) * STEP - TRIM_LEAD), TRIM_MAX_SECONDS, duration - MIN_LEFT)
+    if start < TRIM_MIN:
+        return 0.0, duration
+    return round(start, 2), duration
+
+
+def clean_word(raw):
+    w = re.sub(r"[^\w'*]", "", raw.replace("’", "'"))
+    return censor(w).upper()
+
+
+def chunk_words(words):
+    """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them."""
+    chunks, cur = [], []
+    for w in words:
+        text = clean_word(w["raw"])
+        if not text:
+            continue
+        item = dict(w, text=text)
+        if cur:
+            gap = w["start"] - cur[-1]["end"]
+            ended = cur[-1]["raw"].endswith((".", "?", "!"))
+            chars = sum(len(x["text"]) + 1 for x in cur) + len(text)
+            if len(cur) >= 3 or gap > 0.6 or ended or w["end"] - cur[0]["start"] > 1.8 or chars > 18:
+                chunks.append(cur)
+                cur = []
+        cur.append(item)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def ass_time(t):
+    t = max(0.0, t)
+    cs = int(round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def ass_escape(text):
+    return text.replace("\\", "").replace("{", "(").replace("}", ")")
+
+
+def wrap_title(title, width=12):
+    """Split a title into at most 3 lines, never dropping a word: long titles get wider lines
+    (and are drawn smaller to fit)."""
+    words = title.upper().split()
+    while True:
+        lines, cur = [], ""
+        for w in words:
+            if cur and len(cur) + 1 + len(w) > width:
+                lines.append(cur)
+                cur = w
+            else:
+                cur = f"{cur} {w}".strip()
+        if cur:
+            lines.append(cur)
+        if len(lines) <= 3:
+            return lines
+        width += 2
+
+
+def build_ass(words, duration, title):
+    styles = [
+        # name, font, size, primary, outline colour, back colour, outline, shadow, alignment
+        ("Cap", "Montserrat Black", 128, "&H00FFFFFF", "&H00000000", "&H96000000", 8, 4, 5),
+        ("Title", "Bangers", 220, "&H00FFFFFF", "&H000A0A8C", "&H00000000", 4, 0, 5),
+        ("Glow", "Bangers", 220, "&H001E1EFF", "&H000000E6", "&H00000000", 18, 0, 5),
+        ("Tag", "Bangers", 118, "&H00FFFFFF", "&H000A0A8C", "&H00000000", 3, 0, 5),
+        ("TagGlow", "Bangers", 118, "&H001E1EFF", "&H000000E6", "&H00000000", 12, 0, 5),
+        ("Bar", "Arial", 20, "&H00000060", "&H00000000", "&H00000000", 0, 0, 7),
+    ]
+    out = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
+        "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding",
+    ]
+    for n, font, size, prim, outl, back, o, s, al in styles:
+        out.append(f"Style: {n},{font},{size},{prim},{prim},{outl},{back},0,0,0,0,100,100,1,0,1,{o},{s},{al},60,60,0,1")
+    out += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+
+    def ev(layer, a, b, style, text):
+        out.append(f"Dialogue: {layer},{ass_time(a)},{ass_time(b)},{style},,0,0,0,,{text}")
+
+    end = duration + 1
+    tag_from = TITLE_SECONDS if title else 0.0
+    # Dark red band across the join of cam and game, under the Twitch tag.
+    ev(0, tag_from, end, "Bar",
+       r"{\pos(0,%d)\p1\alpha&H50&\blur8}m 0 0 l %d 0 l %d 56 l 0 56{\p0}" % (TAG_Y - 28, W, W))
+    ev(1, tag_from, end, "TagGlow", r"{\pos(%d,%d)\blur10\alpha&H30&}%s" % (TAG_X, TAG_Y, TAG_TEXT))
+    ev(2, tag_from, end, "Tag", r"{\pos(%d,%d)}%s" % (TAG_X, TAG_Y, TAG_TEXT))
+    if title:
+        lines = wrap_title(ass_escape(title))
+        longest = max(len(l) for l in lines)
+        # About 12 letters fit across at full size; longer lines are drawn smaller.
+        scale = min(100, int(100 * 12 / max(longest, 1)))
+        sx, sy = int(TITLE_WIDEN * scale / 100), scale
+        pitch = TITLE_PITCH * scale / 100
+        for i, line in enumerate(lines):
+            y = TITLE_Y + (i - (len(lines) - 1) / 2) * pitch
+            # \q2: never let the renderer wrap a line itself, or it would land on the next one.
+            ev(3, 0, TITLE_SECONDS, "Glow", r"{\q2\pos(540,%d)\fscx%d\fscy%d\blur14\alpha&H20&}%s" % (y, sx, sy, line))
+            ev(4, 0, TITLE_SECONDS, "Title", r"{\q2\pos(540,%d)\fscx%d\fscy%d}%s" % (y, sx, sy, line))
+
+    chunks = chunk_words(words)
+    spans = []  # (from, to, chunk, which word is lit)
+    for ci, chunk in enumerate(chunks):
+        nxt = chunks[ci + 1][0]["start"] if ci + 1 < len(chunks) else duration
+        chunk_end = chunk[-1]["end"]
+        if nxt - chunk_end < 0.4:
+            chunk_end = nxt
+        chunk_end = min(max(chunk_end, chunk[-1]["start"] + 0.3), duration)
+        for wi, w in enumerate(chunk):
+            spans.append((w["start"], chunk[wi + 1]["start"] if wi + 1 < len(chunk) else chunk_end, chunk, wi))
+    # Only one caption on screen at a time: each ends no later than the next one begins. (Speech-to-text
+    # times overlap now and then, and the last word's minimum time could run into the next line.)
+    for i, (a, b, chunk, wi) in enumerate(spans):
+        if i + 1 < len(spans):
+            b = min(b, spans[i + 1][0])
+        if b - a < 0.02:
+            continue
+        parts = []
+        for wj, other in enumerate(chunk):
+            text = ass_escape(other["text"])
+            if wj == wi:
+                parts.append(r"{\c%s\fscx112\fscy112\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" % (YELLOW, text, WHITE))
+            else:
+                parts.append(text)
+        ev(5, a, b, "Cap", r"{\pos(540,%d)}" % CAPTION_Y + " ".join(parts))
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- rendering
+
+def probe(video):
+    p = run([tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height:format=duration", "-of", "json", video])
+    j = json.loads(p.stdout)
+    s = j["streams"][0]
+    return int(s["width"]), int(s["height"]), float(j["format"]["duration"])
+
+
+def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False):
+    sw, sh, duration = probe(src)
+    end = duration if end is None else end
+    cut = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"] if (start > 0 or end < duration) else []
+    if cam:
+        cx, cy, cw, ch = cam
+        gh = int(sh * GAME_SRC_ROWS) // 2 * 2
+        gw = int(round(gh * W / GAME_H / 2)) * 2
+        graph = (
+            f"[0:v]split=2[a][b];"
+            f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[cam];"
+            f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{GAME_H}:flags=lanczos,setsar=1[game];"
+            f"[cam][game]vstack=2,"
+        )
+    else:
+        # No face found: the whole picture in the middle, a blurred copy behind it.
+        graph = (
+            f"[0:v]split=2[a][b];"
+            f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=20:2,"
+            f"eq=brightness=-0.08,setsar=1[bg];"
+            f"[b]scale={W}:-2:flags=lanczos,setsar=1[fg];"
+            f"[bg][fg]overlay=0:(H-h)/2,"
+        )
+    rel_ass = os.path.relpath(ass_file, WORK).replace("\\", "/")
+    rel_fonts = os.path.relpath(ASSETS, WORK).replace("\\", "/")
+    graph += f"ass={rel_ass}:fontsdir={rel_fonts},format=yuv420p[v]"
+    common = ["-filter_complex", graph, "-map", "[v]", "-map", "0:a?", "-r", "60",
+              "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
+    if level:
+        common += ["-af", LEVEL_AUDIO]
+    encoders = [
+        ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+         "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
+        ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
+    ]
+    tmp = out_file + ".part.mp4"
+    last = None
+    for enc in encoders:
+        try:
+            run([tool("ffmpeg"), "-v", "error", "-y"] + cut + ["-i", src] + common + enc + [tmp], cwd=WORK)
+            os.replace(tmp, out_file)
+            return
+        except RuntimeError as e:
+            last = e
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    raise last
+
+
+def without_game_voices(video, words):
+    """Captions carry only the person and people in their Discord or game chat (decision 0010).
+    Returns (people's words, the game's words)."""
+    if not words:
+        return words, []
+    try:
+        screen = gametext.read_screen_text(video)
+    except Exception as e:  # without the reader, caption everything and say so
+        log(f"  could not read the game's subtitles ({e.__class__.__name__}): game voices not left out")
+        return words, []
+    return gametext.drop_game_lines(words, screen)
+
+
+class SkipClip(Exception):
+    """A clip the person doesn't want made into a short."""
+
+
+def make_short(src, title=None, info=None, out_dir=None, trim=True):
+    """Make one short from a horizontal video file. Returns the finished file's path."""
+    info = info or {}
+    out_dir = out_dir or OUT_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(WORK, exist_ok=True)
+    width, height, duration = probe(src)
+    if height > width:
+        raise SkipClip("it's a vertical (portrait) copy. Use the normal wide clip, or paste the clip's link")
+    if camfind.has_live_captions(src):
+        raise SkipClip("it has Twitch's subtitles in it")
+    found = camfind.find_cam(src)
+    cam = found["crop"]
+    log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
+    audio = decode_audio(src)
+    heard = transcribe(src, audio)
+    words, game_words = without_game_voices(src, heard)
+    log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
+    # The game talking still counts as something happening, so the trim looks at everything heard.
+    start, end = plan_trim(audio, heard, motion_profile(src), duration) if trim else (0.0, duration)
+    if start > 0 or end < duration:
+        log(f"  trimmed: {start:.1f} s off the start, {max(0.0, duration - end):.1f} s off the end")
+    # Captions follow the cut: times from the start of the short, words outside it dropped.
+    kept = [dict(w, start=w["start"] - start, end=min(w["end"], end) - start)
+            for w in words if w["end"] > start + 0.05 and w["start"] < end - 0.05]
+    for w in kept:
+        w["start"] = max(0.0, w["start"])
+    stem = os.path.basename(src).split(".")[0]
+    # This name goes inside FFmpeg's filter text, so nothing from the video's own name may be in it.
+    ass_file = os.path.join(WORK, f"captions.{os.getpid()}.{uuid.uuid4().hex[:8]}.ass")
+    with open(ass_file, "w", encoding="utf-8") as f:
+        f.write(build_ass(kept, end - start, title))
+    words = kept
+
+    if title:
+        base = safe_name(title)
+    elif info.get("source"):
+        # A dropped file: its own name, and where in it the moment is.
+        src_stem = os.path.splitext(os.path.basename(info["source"]))[0]
+        at = f" at {int(info['from'] // 60)}m{int(info['from'] % 60):02d}s" if "from" in info else ""
+        base = safe_name(f"{src_stem}{at}")
+    else:
+        game = info.get("game") or "clip"
+        when = info.get("date") or dt.date.today().isoformat()
+        base = safe_name(f"{game} {when} {stem[:12]}")
+    out_file = unique_path(out_dir, base, ".mp4")
+
+    said = " ".join(censor(w["raw"]) for w in words).strip()
+    tags = " ".join(["#" + re.sub(r"[^a-z0-9]", "", (info.get("game") or "").lower())] if info.get("game") else [])
+    lines = [
+        f"Title: {title}" if title else "Title: none yet. The clip had no name of its own, so the short has no title card.",
+        f"Game: {info.get('game', 'not known')}",
+    ]
+    if info.get("url"):
+        lines.append(f"Twitch clip: {info['url']}")
+    if info.get("curator"):
+        lines.append(f"Clipped by: {info['curator']} on {info.get('date', '')}")
+    if info.get("source"):
+        lines.append(f"Source file: {info['source']}")
+    if "from" in info:
+        lines.append(f"Moment: {info['from']:.1f} s to {info['to']:.1f} s")
+    cut = [f"{start:.1f} s off the start" if start > 0 else "", f"{duration - end:.1f} s off the end" if end < duration else ""]
+    cut = " and ".join(c for c in cut if c)
+    if not trim:
+        lines.append("Trimmed: off (the whole clip is kept).")
+    else:
+        lines.append(f"Trimmed: {cut} (nothing said, no loud sound, little moving there). "
+                     "The app can put it back." if cut else "Trimmed: nothing.")
+    if game_words:
+        lines.append(f"Game voices left out of the captions: {len(game_words)} words")
+    lines += [f"Said in it: {said or '(no speech found)'}", "",
+              "Caption to paste:", f"{title or ''} {tags} #twitch #gaming".strip()]
+    # The .txt goes in first, so the app never sees the short without its clip link.
+    txt_file = os.path.splitext(out_file)[0] + ".txt"
+    with open(txt_file, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        render(src, ass_file, cam, out_file, start, end)
+    except Exception:
+        os.remove(txt_file)
+        raise
+    os.remove(ass_file)
+    return out_file
+
+
+# ---------------------------------------------------------------- watching
+
+def load_seen():
+    try:
+        with open(SEEN, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_seen(seen):
+    os.makedirs(STATE, exist_ok=True)
+    tmp = f"{SEEN}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(seen, f, indent=1)
+    os.replace(tmp, SEEN)
+
+
+def mark_seen(slug, entry):
+    """Record one clip, re-reading the list first so the watcher and the app don't undo each other."""
+    seen = load_seen()
+    seen[slug] = entry
+    save_seen(seen)
+
+
+def take_lock():
+    os.makedirs(STATE, exist_ok=True)
+    if os.path.exists(LOCK):
+        try:
+            with open(LOCK) as f:
+                pid = int(f.read().strip() or 0)
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # still running?
+            if h:
+                code = ctypes.c_ulong()
+                ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                ctypes.windll.kernel32.CloseHandle(h)
+                if code.value == 259:  # STILL_ACTIVE
+                    return False
+        except (ValueError, OSError):
+            pass
+    with open(LOCK, "w") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def last_check(text):
+    """One plain line about the last check, which the app shows."""
+    os.makedirs(STATE, exist_ok=True)
+    tmp = os.path.join(STATE, f"last.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"at": dt.datetime.now().isoformat(timespec="seconds"), "text": text}, f)
+    os.replace(tmp, os.path.join(STATE, "last.json"))
+
+
+def watch_once(days=7, quiet=False):
+    """One check. `quiet`: the every-minute checks while live write to the log only when there is a
+    clip to make, so the app's list of what happened isn't filled with "nothing new"."""
+    if not take_lock():
+        if not quiet:
+            log("another check is still running; skipped")
+        return
+    try:
+        stream = match_priority_to_stream()
+        if stream != "offline" and not quiet:
+            why = "live on Twitch" if stream == "live" else "could not ask Twitch whether you're live"
+            log(f"{why}: working at lowest priority")
+        clips = recent_clips(days)
+
+        def wanted(c, seen):
+            e = seen.get(c["slug"])
+            if e is None:
+                return True
+            if e.get("making"):  # the app is making it; if that was over 30 minutes ago, it died
+                return dt.datetime.now() - dt.datetime.fromisoformat(e["at"]) > dt.timedelta(minutes=30)
+            if not e.get("failed") or e.get("tries", 0) >= MAX_TRIES:
+                return False
+            try:
+                return dt.datetime.now() - dt.datetime.fromisoformat(e["at"]) >= RETRY_AFTER
+            except (KeyError, ValueError):
+                return True
+
+        todo = [c for c in clips if wanted(c, load_seen())]
+        if todo or not quiet:
+            log(f"{len(clips)} clips in the last {days} days, {len(todo)} to make")
+        while_live = " (you were live: lowest priority)" if stream == "live" else ""
+        if not todo:
+            last_check("no new clips" + (" (you're live: checking every minute)" if stream == "live" else ""))
+            return
+        made = skipped = failed = 0
+        titles = collections.Counter(c["title"].strip() for c in clips)
+        try:
+            stream_title = last_stream_title()
+        except Exception:
+            stream_title = ""
+        for c in todo:
+            now = match_priority_to_stream()
+            if now == "live" and stream == "offline":
+                log("you went live: carrying on at lowest priority")
+            stream = now
+            # Read the list again: the app may have made this clip meanwhile.
+            seen = load_seen()
+            if not wanted(c, seen):
+                continue
+            entry = seen.get(c["slug"], {})
+            try:
+                details = clip_details(c["slug"])
+                info = {
+                    "url": c["url"],
+                    "game": (details.get("game") or {}).get("name") or "",
+                    "curator": (details.get("curator") or {}).get("login") or "",
+                    "date": (details.get("createdAt") or "")[:10],
+                }
+                title = c["title"] if clip_is_named(c["title"], titles, stream_title) else None
+                log(f"making: {c['title']!r} ({c['slug']})")
+                src = download(c["url"], c["slug"])
+                try:
+                    out = make_short(src, title, info)
+                finally:
+                    os.remove(src)
+                mark_seen(c["slug"], {"done": out, "at": dt.datetime.now().isoformat(timespec="seconds")})
+                log(f"  ready: {out}")
+                made += 1
+            except SkipClip as e:
+                skipped += 1
+                mark_seen(c["slug"], {"skipped": str(e), "at": dt.datetime.now().isoformat(timespec="seconds")})
+                log(f"  skipped: {e}")
+            except Exception as e:
+                failed += 1
+                tries = entry.get("tries", 0) + 1
+                mark_seen(c["slug"], {"failed": str(e)[:500], "tries": tries,
+                                      "at": dt.datetime.now().isoformat(timespec="seconds")})
+                log(f"  failed (try {tries} of {MAX_TRIES}): {e}")
+                log(traceback.format_exc().strip().splitlines()[-1])
+        parts = [f"{made} new short{'' if made == 1 else 's'}"]
+        parts += [f"{skipped} skipped (Twitch's subtitles)"] if skipped else []
+        parts += [f"{failed} failed"] if failed else []
+        last_check(", ".join(parts) + while_live)
+    finally:
+        try:
+            os.remove(LOCK)
+        except OSError:
+            pass
+
+
+def switched_off():
+    """True when the app's watcher switch is off (its scheduled task disabled). The minute checks
+    stop then, the same as the 15-minute ones."""
+    try:
+        p = subprocess.run(["schtasks", "/query", "/tn", TASK, "/fo", "csv", "/nh"], capture_output=True,
+                           text=True, creationflags=NO_WINDOW)
+    except OSError:
+        return False
+    return p.returncode == 0 and '"Disabled"' in p.stdout
+
+
+def watch(days=7, sleep=time.sleep):
+    """What the scheduled run does every 15 minutes: one check, then, while live, another every
+    minute until the stream ends, so a clip made on stream is a short within a few minutes. Only one
+    of these runs at a time (the task starts no second copy while one is running)."""
+    first, failed = True, False
+    while True:
+        try:
+            watch_once(days, quiet=not first)
+            failed = False
+        except Exception as e:
+            log(f"check failed: {e}")
+            failed = True
+        try:
+            live = is_live()
+        except Exception:
+            live = False  # can't tell: the next scheduled run, at most 15 minutes away, tries again
+        if not live:
+            return not failed
+        if switched_off():
+            log("watcher switched off: no more checks every minute")
+            return not failed
+        if first:
+            log("live: checking for new clips every minute until the stream ends")
+        first = False
+        sleep(LIVE_EVERY)
+
+
+def cut_segment(video, start, end):
+    """A frame-exact copy of part of a long video, to work on like a clip."""
+    os.makedirs(WORK, exist_ok=True)
+    stem = re.sub(r"[^\w-]", "_", os.path.splitext(os.path.basename(video))[0])[:40]
+    out = os.path.join(WORK, f"{stem}-{int(start)}-{int(end)}.{os.getpid()}.mp4")
+    run([tool("ffmpeg"), "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", video,
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-c:a", "aac", "-b:a", "192k", out])
+    return out
+
+
+def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
+    out_dir = out_dir or OUT_DIR
+    if start is not None or end is not None:
+        # A moment from a long video, picked by hand or by an agent: cut it out, make it as it is.
+        video = os.path.abspath(target)
+        _, _, duration = probe(video)
+        s, e = max(0.0, start or 0.0), min(duration, end if end is not None else duration)
+        if e - s < 3 or e - s > MAX_CLIP_SECONDS:
+            raise RuntimeError(f"a moment must be 3 s to {MAX_CLIP_SECONDS} s long (asked for {e - s:.1f} s)")
+        piece = cut_segment(video, s, e)
+        try:
+            return make_short(piece, title, {"source": video, "from": s, "to": e}, out_dir, trim=False)
+        finally:
+            os.remove(piece)
+    slug = clip_slug(target)
+    if slug or re.match(r"https?://|(www\.)?[\w.-]+\.(tv|com)/", target, re.I):
+        if not slug:
+            raise RuntimeError("only Twitch clip links can be made into shorts")
+        details = clip_details(slug)
+        if not details:
+            raise RuntimeError("Twitch has no clip at that link")
+        target = f"https://clips.twitch.tv/{slug}"
+        info = {"url": target, "game": (details.get("game") or {}).get("name") or "",
+                "curator": (details.get("curator") or {}).get("login") or "",
+                "date": (details.get("createdAt") or "")[:10]}
+        # Into the real folder: mark the clip first, so the watcher doesn't start the same clip meanwhile
+        # or make it again later. A failure is marked as one, so the watcher retries it.
+        real = os.path.normcase(os.path.abspath(out_dir)) == os.path.normcase(os.path.abspath(OUT_DIR))
+        now = lambda: dt.datetime.now().isoformat(timespec="seconds")  # noqa: E731
+        if real:
+            mark_seen(slug, {"making": True, "at": now(), "by": "make"})
+        try:
+            src = download(target, slug)
+            try:
+                out = make_short(src, title, info, out_dir, trim)
+            finally:
+                os.remove(src)
+        except SkipClip as e:
+            if real:
+                mark_seen(slug, {"skipped": str(e), "at": now(), "by": "make"})
+            raise
+        except Exception as e:
+            if real:
+                mark_seen(slug, {"failed": str(e)[:500], "tries": 0, "at": now(), "by": "make"})
+            raise
+        if real:
+            mark_seen(slug, {"done": out, "at": now(), "by": "make"})
+        return out
+    return make_short(os.path.abspath(target), title, {"source": os.path.abspath(target)}, out_dir, trim)
+
+
+# ---------------------------------------------------------------- re-editing: new versions of a judged short
+# The person judges a short and sends it for changes; an agent reads the scores and the note and
+# writes two edit plans in two styles, and this makes each version from its plan, in the same look
+# (decisions/2026-11-29-judging-rounds-ab-versions-and-finished). Version 1 is the first short; a
+# re-edit makes "<name> v2 A" and "<name> v2 B", and so on, until the person presses Finished.
+# A plan, in seconds of the clip the short was made from (`shorts.py source` gives that clip):
+#   keep    [[start, end], ...]  the parts to keep, in order: a later start, a cut end, dead parts cut out
+#   hook    [start, end]         at most 4 s shown first, before the clip: the best moment as a teaser
+#   title   "..."                the big text for the first 3 s; "" for none; left out: the short's own
+#   words   [{start, end, text}] the captions, when they needed fixing (`shorts.py words` gives the
+#                                program's own); left out: heard again
+#   level_audio  true            even out the voices (a loud mic, a quiet friend); on unless false
+#   changes ["...", ...]         one plain sentence for each change, shown to the person
+#   style   "Teaser first"       which of STYLES this version is, so the app can count which style wins
+HOOK_MAX = 4.0
+PIECE_MIN = 0.5
+FINAL_MIN = 5.0
+# The editing styles an A/B pair is made in, two different ones a pair. The app counts which wins.
+STYLES = {
+    "Teaser first": "opens on the best moment for 1.5-3 s, then plays from the build-up",
+    "Straight in": "no teaser: starts right where the action starts",
+    "Tight": "every pause and dead stretch cut out, quick jump cuts",
+    "Full story": "keeps the build-up and context; only dead air at the start and end goes",
+}
+FADE = 0.02  # seconds of sound faded at each join, so a cut never clicks
+# Quiet voices up, loud ones down, then the whole short to the loudness YouTube and TikTok play at.
+LEVEL_AUDIO = "dynaudnorm=f=200:g=11:p=0.9:m=8,loudnorm=I=-14:TP=-1.5:LRA=11"
+
+
+def short_files(target, folder=None):
+    """(video, its .txt) for a short given by name or path."""
+    folder = folder or OUT_DIR
+    path = target if os.path.isabs(target) else os.path.join(folder, target)
+    txt = os.path.splitext(path)[0] + ".txt"
+    if not os.path.isfile(path) or not os.path.isfile(txt):
+        raise RuntimeError(f"no short called {os.path.basename(target)!r} with its .txt in {folder}")
+    return path, txt
+
+
+def source_of(info, out=None):
+    """The clip or moment a short was made from, as a file in WORK (the caller removes it)."""
+    slug = clip_slug(info.get("url", ""))
+    if slug:
+        src = download(f"https://clips.twitch.tv/{slug}", slug)
+    elif info.get("source") and os.path.isfile(info["source"]):
+        m = re.match(r"([\d.]+) s to ([\d.]+) s", info.get("moment", ""))
+        if m:
+            src = cut_segment(info["source"], float(m.group(1)), float(m.group(2)))
+        else:  # a whole short video
+            os.makedirs(WORK, exist_ok=True)
+            src = os.path.join(WORK, f"source.{os.getpid()}.{uuid.uuid4().hex[:6]}{os.path.splitext(info['source'])[1]}")
+            shutil.copyfile(info["source"], src)
+    else:
+        raise RuntimeError("this short has no Twitch link or source file left to make it from")
+    if out:
+        os.replace(src, out)
+        return out
+    return src
+
+
+def plan_pieces(plan, duration):
+    """The parts of the clip in the order they are shown: the hook, then what is kept. Checked, so a
+    plan that would make something broken is refused before anything is made."""
+    def piece(p, what):
+        try:
+            a, b = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            raise ValueError(f"{what} must be [start, end] in seconds")
+        a, b = max(0.0, a), min(duration, b)
+        if b - a < PIECE_MIN:
+            raise ValueError(f"{what} is too short or outside the clip ({p[0]}-{p[1]} s of {duration:.1f} s)")
+        return [round(a, 3), round(b, 3)]
+    keep = [piece(p, "a kept part") for p in (plan.get("keep") or [[0, duration]])]
+    for x, y in zip(keep, keep[1:]):
+        if y[0] < x[1] - 0.01:
+            raise ValueError("the kept parts must be in order and must not overlap")
+    pieces = keep
+    if plan.get("hook"):
+        hook = piece(plan["hook"], "the hook")
+        if hook[1] - hook[0] > HOOK_MAX + 0.01:
+            raise ValueError(f"the hook is at most {HOOK_MAX:.0f} s")
+        pieces = [hook] + keep
+    total = sum(b - a for a, b in pieces)
+    if total < FINAL_MIN or total > MAX_CLIP_SECONDS:
+        raise ValueError(f"the new version would be {total:.1f} s; it must be {FINAL_MIN:.0f} s to {MAX_CLIP_SECONDS} s")
+    return pieces
+
+
+def words_through(words, pieces):
+    """Caption words moved to where their part lands in the new version. A word in the hook shows there
+    and again later in the clip; a word in a cut part is gone."""
+    out, at = [], 0.0
+    for a, b in pieces:
+        for w in words:
+            if w["end"] > a + 0.05 and w["start"] < b - 0.05:
+                out.append(dict(w, start=max(a, w["start"]) - a + at, end=min(b, w["end"]) - a + at))
+        at += b - a
+    return sorted(out, key=lambda w: w["start"])
+
+
+def has_sound(video):
+    p = run([tool("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+             "-of", "csv=p=0", video])
+    return bool(p.stdout.strip())
+
+
+def join_pieces(src, pieces):
+    """The parts of the clip, one after another, as one video in WORK, in its own size and frame rate."""
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, f"joined.{os.getpid()}.{uuid.uuid4().hex[:6]}.mp4")
+    sound = has_sound(src)
+    graph, ins = [], []
+    for i, (a, b) in enumerate(pieces):
+        graph.append(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS[v{i}]")
+        ins.append(f"[v{i}]")
+        if sound:
+            fade_out = max(0.0, b - a - FADE)
+            graph.append(f"[0:a]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS,"
+                         f"afade=t=in:d={FADE},afade=t=out:st={fade_out:.3f}:d={FADE}[a{i}]")
+            ins.append(f"[a{i}]")
+    graph.append("".join(ins) + f"concat=n={len(pieces)}:v=1:a={1 if sound else 0}[v]" + ("[a]" if sound else ""))
+    run([tool("ffmpeg"), "-v", "error", "-y", "-i", src, "-filter_complex", ";".join(graph), "-map", "[v]"]
+        + (["-map", "[a]", "-c:a", "aac", "-b:a", "256k"] if sound else [])
+        + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "14", out])
+    return out
+
+
+def plan_words(plan):
+    words = []
+    for w in plan.get("words") or []:
+        text = str(w.get("text", w.get("raw", ""))).strip()
+        if text:
+            words.append({"start": float(w["start"]), "end": float(w["end"]), "raw": text})
+    return words
+
+
+def caption_words(src):
+    """The words the program captions: everything heard, less what the game says (decision 0010)."""
+    return without_game_voices(src, transcribe(src))[0]
+
+
+def write_words(video, out_path):
+    """For an agent fixing captions: the program's own caption words, with times, as JSON."""
+    words = caption_words(video)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump([{"start": round(w["start"], 2), "end": round(w["end"], 2), "text": w["raw"]} for w in words],
+                  f, indent=1, ensure_ascii=False)
+    return out_path
+
+
+def plan_title(plan, info):
+    if "title" not in plan:
+        return info.get("title") or None
+    title = str(plan["title"] or "").strip()
+    if len(title) > 60:
+        raise ValueError("the big text is at most 60 letters, so it reads on a phone")
+    return title or None
+
+
+def version_caption(info, title):
+    """The caption it was made from, with the new version's big text at the front in place of the old one."""
+    caption = info.get("caption") or "#twitch #gaming"
+    old = info.get("title") or ""
+    if old and caption.startswith(old):
+        caption = caption[len(old):].strip()
+    return f"{title} {caption}".strip() if title else caption
+
+
+VERSION_TAIL = re.compile(r"( v\d+( [AB])?)?( \(final\))?( \(\d+\))?$")
+
+
+def base_name(name):
+    """A short's name without its version, A/B label or number: "GTA v2 A (2).mp4" -> "GTA"."""
+    return VERSION_TAIL.sub("", os.path.splitext(os.path.basename(name))[0]) or "short"
+
+
+def version_of(info):
+    """(version number, "A"/"B"/"") from what a short's .txt says. The first short is version 1."""
+    m = re.match(r"(\d+)\s*([AB]?)", info.get("version", ""))
+    return (int(m.group(1)), m.group(2)) if m else (1, "")
+
+
+def check_plan(plan, info, version, label):
+    if version < 2:
+        raise ValueError("a re-edit is version 2 or later (the first short is version 1)")
+    if label not in ("", "A", "B"):
+        raise ValueError("the label is A, B or nothing")
+    style = str(plan.get("style") or "").strip()
+    if style and style not in STYLES:
+        raise ValueError(f"the style is one of: {', '.join(STYLES)}")
+    plan_title(plan, info)
+
+
+def make_version(src, plan, info, made_from, version, label="", out_dir=None):
+    """A new version of a judged short: `src` is the clip it was made from, `plan` the edit plan, `info`
+    what its .txt says, `made_from` its file name. Saved beside it as "<name> v<version> <label>.mp4";
+    nothing else is moved or changed. Returns the new file's path."""
+    out_dir = out_dir or OUT_DIR
+    os.makedirs(out_dir, exist_ok=True)
+    check_plan(plan, info, version, label)
+    width, height, duration = probe(src)
+    if height > width:
+        raise SkipClip("it's a vertical (portrait) copy")
+    if camfind.has_live_captions(src):
+        raise SkipClip("it has Twitch's subtitles in it")
+    pieces = plan_pieces(plan, duration)
+    title = plan_title(plan, info)
+    cam = camfind.find_cam(src)["crop"]
+    log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
+    words = plan_words(plan) if plan.get("words") is not None else caption_words(src)
+    shown = words_through(words, pieces)
+    total = sum(b - a for a, b in pieces)
+    log(f"  captions: version {version}{label} of {len(pieces)} part{'s' if len(pieces) != 1 else ''}, "
+        f"{total:.1f} s, {len(shown)} words")
+    joined = join_pieces(src, pieces)
+    ass_file = os.path.join(WORK, f"captions.{os.getpid()}.{uuid.uuid4().hex[:8]}.ass")
+    try:
+        with open(ass_file, "w", encoding="utf-8") as f:
+            f.write(build_ass(shown, total, title))
+        out_file = unique_path(out_dir, f"{base_name(made_from)} v{version}{' ' + label if label else ''}", ".mp4")
+        changes = [str(c).strip().rstrip(".") for c in plan.get("changes") or [] if str(c).strip()]
+        said = " ".join(censor(w["raw"]) for w in shown).strip()
+        kept = pieces[1:] if plan.get("hook") else pieces
+        lines = [
+            f"Title: {title}" if title else "Title: none yet. This version has no big text.",
+            f"Game: {info.get('game') or 'not known'}",
+        ]
+        if info.get("url"):
+            lines.append(f"Twitch clip: {info['url']}")
+        if info.get("clipped_by"):
+            lines.append(f"Clipped by: {info['clipped_by']} on {info.get('date', '')}")
+        if info.get("source"):
+            lines.append(f"Source file: {info['source']}")
+        if info.get("moment"):
+            lines.append(f"Moment: {info['moment']}")
+        lines += [
+            "Trimmed: off (this version keeps the parts its edit plan chose).",
+            f"Version: {version} {label}".rstrip(),
+        ]
+        if plan.get("style"):
+            lines.append(f"Style: {plan['style']}")
+        lines += [
+            f"Made from: {os.path.basename(made_from)} on {dt.date.today().isoformat()}",
+            "Changes: " + ("; ".join(changes) if changes else "none listed"),
+            "Kept: " + ", ".join(f"{a:.1f}-{b:.1f} s" for a, b in kept)
+            + (f"; hook {pieces[0][0]:.1f}-{pieces[0][1]:.1f} s first" if plan.get("hook") else ""),
+            f"Said in it: {said or '(no speech found)'}", "",
+            "Caption to paste:", version_caption(info, title),
+        ]
+        txt_file = os.path.splitext(out_file)[0] + ".txt"
+        with open(txt_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        try:
+            render(joined, ass_file, cam, out_file, level=plan.get("level_audio", True) is not False)
+        except Exception:
+            os.remove(txt_file)
+            raise
+    finally:
+        for path in (joined, ass_file):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return out_file
+
+
+def make_version_of(target, plan_path, version, label="", out_dir=None):
+    """`shorts.py reedit`: the short's .txt says where its clip is; the plan says what to change."""
+    out_dir = out_dir or OUT_DIR
+    path, txt = short_files(target, out_dir)
+    info = read_txt(txt)
+    with open(plan_path, encoding="utf-8") as f:
+        plan = json.load(f)
+    plan_pieces(plan, MAX_CLIP_SECONDS)  # a plan with a mistake in it is refused before any download
+    check_plan(plan, info, version, label)
+    src = source_of(info)
+    try:
+        return make_version(src, plan, info, os.path.basename(path), version, label, out_dir)
+    finally:
+        try:
+            os.remove(src)
+        except OSError:
+            pass
+
+
+def write_transcript(video, out_path):
+    """For picking moments in a long video: what was said, with times, and the loudest moments."""
+    audio = decode_audio(video)
+    words = transcribe(video, audio)
+    lines, cur, cur_start = [], [], None
+    for w in words:
+        if cur and (w["start"] - cur[-1]["end"] > 1.2 or len(cur) >= 14):
+            lines.append(f"[{cur_start:8.1f}] {' '.join(x['raw'] for x in cur)}")
+            cur = []
+        if not cur:
+            cur_start = w["start"]
+        cur.append(w)
+    if cur:
+        lines.append(f"[{cur_start:8.1f}] {' '.join(x['raw'] for x in cur)}")
+    win = 16000
+    db = [20 * np.log10(np.sqrt(np.mean(audio[k:k + win] ** 2)) + 1e-9) for k in range(0, audio.size - win, win)]
+    loud = sorted(range(len(db)), key=lambda k: db[k], reverse=True)[:40]
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(f"# {os.path.basename(video)}: {probe(video)[2]:.0f} s. Times are seconds from the start.\n\n")
+        f.write("## Said\n" + "\n".join(lines) + "\n\n## Loudest seconds\n")
+        f.write(", ".join(f"{k}s" for k in sorted(loud)) + "\n")
+    return out_path
+
+
+def main():
+    # Started by the scheduled task with pythonw there is no console; send output nowhere.
+    if sys.stdout is None or sys.stderr is None:
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    import warnings
+    warnings.filterwarnings("ignore")  # library notices would only clutter the app's progress line
+    lower_priority()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("watch")
+    w.add_argument("--days", type=int, default=7, choices=[1, 7, 30])
+    w.add_argument("--once", action="store_true", help="one check, even while live (the app's Check now)")
+    m = sub.add_parser("make")
+    m.add_argument("target", help="a Twitch clip link or a video file")
+    m.add_argument("--title")
+    m.add_argument("--out", default=OUT_DIR)
+    m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
+    m.add_argument("--start", type=float, help="seconds: make the moment from here in a long video")
+    m.add_argument("--end", type=float, help="seconds: ...to here")
+    t = sub.add_parser("transcript")
+    t.add_argument("video")
+    t.add_argument("out")
+    f = sub.add_parser("reedit")
+    f.add_argument("short", help="the judged short's file name in the shorts folder, or its path")
+    f.add_argument("--plan", required=True, help="the edit plan, a .json file")
+    f.add_argument("--version", type=int, required=True, help="the new version's number: 2 for the first re-edit")
+    f.add_argument("--label", default="", choices=["", "A", "B"], help="A or B for one of an A/B pair")
+    f.add_argument("--out", default=OUT_DIR, help="the shorts folder the short is in; the new version goes there too")
+    so = sub.add_parser("source")
+    so.add_argument("short")
+    so.add_argument("out")
+    so.add_argument("--out-dir", default=OUT_DIR, help="the shorts folder the short is in")
+    wd = sub.add_parser("words")
+    wd.add_argument("video")
+    wd.add_argument("out")
+    a = ap.parse_args()
+    if a.cmd == "watch":
+        if a.once:
+            try:
+                watch_once(a.days)
+            except Exception as e:
+                log(f"check failed: {e}")
+                sys.exit(1)
+        elif not watch(a.days):
+            sys.exit(1)
+    elif a.cmd == "transcript":
+        log(f"transcript of {a.video}")
+        log(f"  ready: {write_transcript(a.video, a.out)}")
+    elif a.cmd == "source":
+        _, txt = short_files(a.short, a.out_dir)
+        print(source_of(read_txt(txt), os.path.abspath(a.out)))
+    elif a.cmd == "words":
+        print(write_words(a.video, a.out))
+    elif a.cmd == "reedit":
+        log(f"making version {a.version}{a.label}: {a.short}")
+        try:
+            out = make_version_of(a.short, a.plan, a.version, a.label, a.out)
+        except SkipClip as e:
+            log(f"  skipped: {e}")
+            sys.exit(3)
+        except Exception as e:
+            log(f"  failed: {e}")
+            sys.exit(1)
+        log(f"  ready: {out}")
+    else:
+        log(f"making one: {a.target}")
+        try:
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end)
+        except SkipClip as e:
+            log(f"  skipped: {e}")
+            sys.exit(3)
+        except Exception as e:
+            log(f"  failed: {e}")
+            sys.exit(1)
+        log(f"  ready: {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+# The clip program's own Python, downloaded speech model, work files and run state.
+clips/.venv/
+clips/models/
+clips/work/
+clips/state/
+# Judging saved by old versions inside the code folder: personal data, kept off GitHub.
+clips/scores.json
+__pycache__/

@@ -1,0 +1,117 @@
+# Clips and shorts
+
+How Twitch clips become vertical shorts. Facts dated when found. The program is in `clips/`; why it is built the way it is: `decisions/0003-shorts-made-by-a-program.md` to `decisions/0006-shorts-are-not-posted-automatically.md`, `decisions/2026-11-28-clip-watcher-works-while-live.md`, `decisions/0009-no-shorts-from-clips-with-twitch-subtitles.md`, `decisions/0010-captions-only-the-person-and-their-chat.md` and `decisions/2026-11-29-judging-rounds-ab-versions-and-finished.md`.
+
+## What the program does
+
+`clips/shorts.py watch` makes one check (about 25 seconds a clip, found 2026-11-28), and while inviserlive is live another every minute until the stream ends (asked for 2026-11-29: "if you're live, check for clips every one minute so it catches clips way faster"). The minute checks write to the log only when there is a clip to make. `watch --once` is one check only; the app's "Check now" uses it.
+
+1. Asks Twitch whether inviserlive is live, and again before each clip. Live, or Twitch can't be asked: it works on at Windows' lowest priority. Offline: just below normal. Priority was silently not applied before 2026-11-28 (a ctypes handle cut short).
+2. Reads the channel's clips from the last 7 days. Clips already made are listed in `clips/state/seen.json` and skipped. A clip that fails gets three tries, at least 10 minutes apart (so the minute checks while live don't spend them on one short hiccup, 2026-11-29).
+3. For each new clip: downloads the 1080p horizontal clip. A clip with Twitch's subtitles in it is skipped (`camfind.has_live_captions`: a purple box with white letters near the bottom, in 2 of 40 frames). A vertical (portrait) copy is refused. Otherwise it finds the face and the edges of the cam box, writes captions with speech-to-text on this PC, leaves the game's voices out of them (decision 0010), trims a quiet start, and renders a 1080x1920 short.
+4. Saves the short and a `.txt` (title, game, link, who clipped it, what was said, a caption to paste) into `%USERPROFILE%\Videos\shorts to post`. Nothing is posted.
+
+`clips/shorts.py make <clip link or video file> --title "..."` makes one short. Without `--title` there is no title card. `--no-trim` keeps the whole clip; `--start` and `--end` (seconds) make one moment of a long video. `clips/shorts.py transcript <video> <out.txt>` writes what was said, with times, and the loudest seconds. The log is `state/log.txt` in the copy that runs.
+
+Auto-run: the app's switch. On makes and enables the Windows scheduled task "Inviser clip watcher", which runs `watch` every 15 minutes with no window while the person is logged on, live or not. A run that finds the stream live stays running and checks every minute; the task starts no second copy meanwhile ("do not start a new instance"), so the 15-minute starts are skipped until the stream ends. Going live mid-way, the first minute check comes at the next 15-minute start. Off disables it; a check already running finishes. The switch was left off on 2026-11-28, then switched on that day (`~/kit/changes/2026-11-28-clip-watcher-on.md`); on as of 2026-11-29. Switching it off also ends a run that is checking every minute, at its next minute.
+
+## The app
+
+"Clips" in the Start menu opens the released copy of `clips/app.py` (a window built with pywebview; see "Two copies" below). Redesigned 2026-11-28 after a panel of judges (`council/`).
+
+One short is on screen at a time: its video, and what can be done with it beside it. The list on the left has the three steps a short goes through.
+
+1. **To judge**: 1-10 in Moment, Hook, Framing, Captions, Title (the big text on the video), Overall, plus a note. Keys: 1-9 and 0 (= 10) score the marked row, Space plays, Enter sends for changes, J and K change short. Scores save on every click to `state/scores.json` in the copy that runs, keyed by the Twitch clip. A short stays here, round after round, until Finished (see "Judging rounds" below).
+2. **Judged** (finished, ready to post), best Finished Overall first: an editable YouTube title and caption with copy buttons, "Copy for TikTok", copy the file's path, show the file, and ticks for YouTube and TikTok that the person sets by hand. Nothing is uploaded.
+3. **Posted**: ticked on both.
+
+Also in the window:
+
+- a box for a Twitch clip link with optional "big text" (the words on the video for its first 3 seconds; the person did not know the name "title card", 2026-11-28, so the window does not use it), "Add file…" and drop anywhere. A clip or video that already has a short is asked about first, and keeps its big text;
+- add, change or remove the big text, and put a trimmed start back or trim it again (each remakes the short; scores stay);
+- "Set aside" moves a short and its `.txt` into `shorts to post\set aside`. Nothing is deleted; Undo or "Bring back";
+- the watcher switch, the last check in one line, "Check now", and "Activity" for long videos and what happened lately.
+
+Kept in `state/scores.json` beside the scores: `posted` (platform: date), `post_title`, `caption` (only once edited).
+
+`clips/app.py --out <folder>` runs the window on another folder for trying it out: its scores and drops live in that folder, and the watcher, Twitch checks and sending to T3 are off. `council/check_app.py --from <folder with shorts>` drives the real window on copies and checks what lands on disk.
+
+The window plays the videos through a small server on this PC only (127.0.0.1).
+
+## Judging rounds, A/B versions and Finished (2026-11-29)
+
+Why: `decisions/2026-11-29-judging-rounds-ab-versions-and-finished.md`. Replaced the earlier flow of the same day, where Send moved a short to Judged and a re-edit made one "(final)".
+
+- **A round**: score all six and write in the note what to change, then **Send for changes** (or Enter). The scores and note move into the clip's `rounds` in `scores.json`, the next version starts blank, and the clip shows "Being re-edited…" in To judge. An entry goes into `state\reedits.json` as `waiting`; a minute later (Undo stops it), or at once when Clips is closed, the app wakes the T3 task "Clips: re-edit a judged short" (stream project) with only the entry's id. Its link is in Windows Credential Manager under `stream-clips-t3-reedit`.
+- **T3 facts (2026-11-29)**: a wake-up can take about 3 minutes to start a run. Wake-ups within 30 seconds of each other (a burst, as when Clips is closed) now merge into one run (the task's dedupe key is the app's client name), because three at once each took all three clips and ran the same speech-to-text five times over; a run claims one clip at a time.
+- **The thread** (prompt `tools/t3-reedit-prompt.md`; the T3 task holds a copy, so change both): live check first and nothing while live; reads the last round's scores and note, earlier rounds and A/B picks; makes **two versions in two styles** with `shorts.py reedit ... --version N --label A|B`; looks at both; records `done` with the plans.
+- **A or B?**: the pair shows side by side (two players; clicking one, the A/B buttons, or keys A and B choose which the rows score). Score both fully with a note each, then "A is better" or "B is better", with an optional why. The winner's scores and note become the clip's; the other version and any older one move to `shorts to post\other versions` (nothing is deleted). Then send it for more changes, or press Finished.
+- **Finished…**: six fresh rows, the finished short's own scores (`final_scores`); "Done: ready to post" (or Enter) moves it to step 2. "Back to To judge" in step 2 undoes it and keeps the Finished scores.
+- **Styles** (`STYLES` in `shorts.py`; the program refuses others): Teaser first, Straight in, Tight, Full story. Each version's `.txt` has `Style:`. The To judge list shows the A/B wins per style; the thread leans towards winners and tries an untried one now and then.
+- **Work on it in T3** (in the judge box): wakes the T3 task "Clips: work on a clip in T3" (prompt `tools/t3-talk-prompt.md`, link under `stream-clips-t3-talk`), which starts a new thread on that clip, names it "Clip: ...", sums up its scores and notes, and asks what to change. What it makes comes back to To judge as the next version. Nothing is made while live.
+- Statuses in `reedits.json` (`kind` `changes` or `talk`): `waiting`, `sent`, `working`, `done`, `skipped`, `failed`, `taken back`, `not sent: ...`. "Send again" for one not sent, failed, or with T3 three hours or more; "Back to judging" when a re-edit ended without new versions.
+- **The program**: `shorts.py source <short> <out.mp4> [--out-dir <shorts folder>]` fetches the clip or moment a short was made from. `shorts.py words <video> <out.json>` writes the caption words the program would use (game voices already out). `shorts.py reedit <short> --plan <plan.json> --version N [--label A|B] [--out <shorts folder>]` makes `<name> vN A.mp4` beside it. The plan, in seconds of the source clip: `style`, `keep` (parts in order), `hook` (at most 4 s shown first as a teaser), `title` (big text; "" for none; left out keeps the short's own), `words` (fixed captions; left out: heard again), `level_audio` (on unless false: `dynaudnorm` then `loudnorm` to about -14 LUFS, what YouTube and TikTok play at; measured -13.7 to -15.5), `changes` (plain sentences the window lists above each version). A plan that would break something is refused with the reason before anything is downloaded.
+- A version's `.txt` has `Version: N A`, `Style:`, `Made from:`, `Changes:` and `Kept:` lines and the same clip link, so all versions share one judging. The window shows the highest version of a clip; big text and trim can't be remade on a re-edited version (the note and Send for changes do that).
+- Judging from before the rounds (sent under the old Send) counts as finished, its scores as its Finished scores (`migrate_scores`, at start-up).
+- First re-edit on 2026-11-29, from the person's GTA short scored Hook 1 ("no hook or hype"): it opened on the crash as a 2.4 s teaser, cut 8 s of plain driving, added big text, and the sound went from -29 to -14 LUFS. About 40 s for the program to make one version, after the agent's few minutes of looking.
+
+## Trimming (2026-11-28)
+
+The person's first judging note asked for a better hook, and said some clips have context with no sound that matters. A silent event can look no different from quiet driving (2026-11-28: a car through barrels), so only the start is trimmed, never the end: at most 5 s, keeping 3 s before the first speech, louder sound or clearly bigger movement, and at least 10 s left (`plan_trim` in `clips/shorts.py`). The first version cut up to 12 s from both ends and cut off a clip's payoff.
+
+## Long videos from the drop area (2026-11-28)
+
+- Dropped videos are made one at a time (each make takes about 2 GB of memory); closing the app forgets the ones still waiting. A dropped video of 3 minutes or less is made into a short at once. A longer one is added to `state\drops.json` of the copy that runs (`%USERPROFILE%\apps\clips\state\drops.json`) with status `sent`, and the app wakes the T3 scheduled task "Clips: pick moments from a dropped long video" (stream project).
+- The task's thread writes a transcript, picks up to 8 moments of 15-60 s, makes each with the released `shorts.py make --start --end --title`, and records them in the drop's `moments`. Statuses: `sent`, `working`, `done`, `failed`, `not sent: ...`. The app offers "Send again" for a not sent or failed one, and for one stuck for three hours. The thread runs the live check first and does nothing while the person is live. Proven end to end on 2026-11-28: a 20-minute recording gave 4 shorts in about 13 minutes. T3 gives each run its own git worktree, so the task works by full paths.
+- The task is woken by a webhook. Its link is in Windows Credential Manager under `stream-clips-t3-drop`, never in a file. Only the drop's id is sent, not the path. The relay refuses Python's default client name with 403 (2026-11-28), so the app names itself. Any request to the link starts the task, a plain read too.
+
+## Two copies: the one agents edit and the one the person runs (2026-11-28)
+
+- Agents work on `clips/` here. The person's Start menu "Clips" and the watcher task run a separate copy, `%USERPROFILE%\apps\clips`, with its own `.venv`, `models` and `state` (seen clips, log, scores, drops). Why: `decisions/2026-11-28-clips-runs-from-its-own-copy.md`.
+- **Tests**: `clips\.venv\Scripts\python.exe -B -m unittest discover -s clips/tests`, from the stream folder. No internet, no FFmpeg, no speech model. Every bug a review or the person finds gets a test that fails without the fix. GitHub runs the same tests on Windows on every push (`.github/workflows/clips.yml`).
+- **Switching a new version in**: commit, then `powershell -NoProfile -ExecutionPolicy Bypass -File tools\release-clips.ps1`. It takes the newest commit (never uncommitted edits), runs the tests on exactly that version, builds a new Python beside the old one when `clips/requirements.txt` changed (close Clips first then), copies the code across, and points the Start menu and the watcher task at the copy. A failure before the copy says NOT RELEASED and leaves the running version as it was; if the copy itself stops partway, run the release again to finish it. One release runs at a time. Each release is a line in the copy's `RELEASED.txt`. An open Clips window keeps the old version until it is closed and opened again.
+- **Packages**: `clips/requirements.txt` pins what the copy installs; `clips/requirements-test.txt` is the little the tests need.
+
+## Backup to the stream PC (2026-11-28)
+
+- Once a day the scheduled task "Inviser clips backup" (on the gaming PC, as the person, every hour, no window) runs `backup.py` in the released copy. It copies the copy's `state` (as `state\<date>.zip`, the newest 30 kept) and every file in `Videos\shorts to post` and `Videos\uploaded shorts` to `D:\Backups\clips` on the stream PC, through the person's `ssh stream`. Every file there is read back by SHA-256 each run, and one that is missing or not the same is sent again. A short deleted here stays there. Why: `decisions/2026-11-28-clips-backed-up-to-the-stream-pc.md`.
+- After the day's copy is done, later runs that day stop at once. While live on Twitch, or when Twitch can't be asked, it waits for the next hour.
+- How the last run went: the last line of `%USERPROFILE%\apps\clips\state\backup.log` (`BACKED UP`, `WAITING` or `NOT BACKED UP` with why). By hand: `.venv\Scripts\python.exe backup.py --again` in that folder.
+- To get something back: the shorts are plain files in `D:\Backups\clips` on the stream PC; a day's state is a zip there to unpack over the copy's `state` folder with Clips closed.
+- Windows OpenSSH facts it is built around: more than about 4 KB on ssh's stdin never reaches the other side, the other PC's command line takes 8191 characters at most, and Windows sftp mangles names with `[` in them. So files go by sftp under numbered names, with a list of the real names.
+- First copy 2026-11-28: 77 files, 4.2 GB, 67 seconds; a run with nothing new, about 20 seconds.
+
+## The look
+
+Copied on 2026-11-28 from the person's CapCut drafts (`%USERPROFILE%\AppData\Local\CapCut\User Data\Projects\com.lveditor.draft`) and their finished shorts in `%USERPROFILE%\Videos\uploaded shorts`:
+
+- 1080x1920, 60 fps, cam on top (608 px), game below.
+- Title card for the first 3 seconds, white with a red glow, centre. CapCut font SpeedLines.
+- "TWITCH @INVISERLIVE" white with a red glow at the cam/game join, from 3 seconds to the end.
+- Captions a few words at a time, the spoken word yellow (#F0EB00), white with a black outline, 1500 px down. CapCut font ZY Resolve, template "shrink and change colour, yellow".
+- Swears starred the way they do it: f**k, s**t, b***h; slurs starred after the first letter.
+- They download Twitch's portrait copy of the clip from the Twitch dashboard and finish it in CapCut.
+
+## Twitch facts (2026-11-28)
+
+- Clips: about 20 a week, most made by inviserlive. Most keep the stream's title, which is no use as a title card.
+- Twitch's two clip lists each leave out a few clips on any ask; the program reads both, every check.
+- Past broadcasts are not saved: the channel has no videos.
+- Some clips have Twitch's subtitles in the picture, centred about 975-1035 px down (of 1080). The portrait copy of the same clip has them at the cam and game join instead, so Twitch adds them to the clip; they are not part of the stream picture. GTA VI's own subtitles sit about 905-980 px down.
+
+## Known limits (2026-11-28)
+
+- When the cam has no box (GTA layout, bottom right), game subtitles can show beside the streamer in the cam part.
+- When a clip has no face in it, the short is the whole picture over a blurred copy.
+- In "chatting" scenes (big cam over a blurred game) the game half of the short is that blur.
+- The subtitle check knows the purple-highlight style only. A clip whose subtitles use another style would be edited.
+- Game voices are left out of captions only when the game prints them on screen and the words heard match closely, so a badly misheard game line can stay. A sentence of yours that is much like the line on screen at that moment can be taken for the game's. Faint text over bright ground can be missed (one line on sand, 2026-11-28); radio songs and announcers are captioned.
+- GTA's own subtitles show in the short, cut off at the sides, uncensored. The person chose to keep it that way (decision 0009).
+- Only Twitch clip links are made into shorts; a channel or stream link is refused, and nothing live or longer than 3 minutes is downloaded.
+- The daily backup copies the files in `shorts to post`, not its `set aside` or `other versions` folders, so a short set aside, or a version that lost an A/B pick, before its first daily copy is only on this PC (2026-11-28; `other versions` 2026-11-29).
+- yt-dlp needs updating when Twitch changes its site: `winget upgrade yt-dlp.yt-dlp`.
+
+## Still to build (2026-11-28)
+
+- Whole past streams by link: Twitch keeps no past broadcasts now, and the person has not asked for that to be turned on. They don't want to record the stream on this PC.
+- An upload scheduler (wishlist). The person posts by hand for now.

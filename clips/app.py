@@ -1,0 +1,1436 @@
+"""Clips: the home base for shorts. Watcher switch, the shorts waiting to be posted, judging.
+
+Start it with "Clips" in the Start menu, or: .venv\\Scripts\\pythonw.exe app.py
+"""
+import datetime as dt
+import hashlib
+import http.server
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import shorts  # noqa: E402
+
+TASK = "Inviser clip watcher"
+EVERY_MINUTES = 15
+MAX_TITLE = 60
+VIDEO_CHUNK = 2 << 20  # the player gets the video in 2 MB pieces, so no file stays open for long
+SCORES = os.path.join(shorts.STATE, "scores.json")
+OLD_SCORES = os.path.join(HERE, "scores.json")  # where scores were kept before 2026-11-28, inside the code
+DROPS = os.path.join(shorts.STATE, "drops.json")
+REEDITS = os.path.join(shorts.STATE, "reedits.json")
+WEBHOOK_SERVICE = "stream-clips-t3-drop"  # Windows Credential Manager entry holding the T3 task's link
+REEDIT_SERVICE = "stream-clips-t3-reedit"  # the same for the task that makes A/B versions from his notes
+TALK_SERVICE = "stream-clips-t3-talk"  # and for the one that opens a thread to work on a clip with him
+OTHER = "other versions"  # versions that lost an A/B pick or were replaced, kept here; nothing is deleted
+REEDIT_WAIT = 60  # seconds after Send before a short goes to be re-edited, so Undo can still stop it
+STUCK_AFTER = dt.timedelta(hours=3)  # a re-edit with T3 this long can be sent again, like a long video
+VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".flv", ".m4v", ".avi", ".ts")
+CATEGORIES = ["Moment", "Hook", "Framing", "Captions", "Title", "Overall"]
+PLATFORMS = ("youtube", "tiktok")
+ASIDE = shorts.ASIDE  # nothing in it is deleted
+PYTHONW = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
+PYTHON = os.path.join(HERE, ".venv", "Scripts", "python.exe")
+SCRIPT = os.path.join(HERE, "shorts.py")
+NO_WINDOW = shorts.NO_WINDOW
+TRIAL = False  # set by use_folder: a trial run never touches the watcher, Twitch checks or T3
+
+_lock = threading.Lock()
+_one_at_a_time = threading.Lock()  # each make takes about 2 GB of memory; several dropped files wait in turn
+_asks = {}  # id -> a video file waiting for "remake it?"
+_jobs = {}  # id -> {"label", "state": running|done|failed|skipped, "line", "key", "step", "started"}
+
+
+def _run(args):
+    return subprocess.run(args, capture_output=True, text=True, creationflags=NO_WINDOW)
+
+
+read_txt = shorts.read_txt  # the program reads the same .txt
+
+
+def short_key(name, info):
+    """One key per clip or moment, which stays the same when the short is remade."""
+    slug = shorts.clip_slug(info.get("url", ""))
+    if slug:
+        return slug
+    if info.get("source"):
+        return "file:" + os.path.normcase(info["source"]) + ("@" + info["moment"] if info.get("moment") else "")
+    return os.path.splitext(name)[0]
+
+
+def remake_args(info, title=None, whole=False):
+    """The command that makes this short again, from its Twitch clip or its source file."""
+    if info.get("url"):
+        args = [PYTHON, SCRIPT, "make", info["url"]]
+    elif info.get("source") and os.path.isfile(info["source"]):
+        args = [PYTHON, SCRIPT, "make", info["source"]]
+        m = re.match(r"([\d.]+) s to ([\d.]+) s", info.get("moment", ""))
+        if m:
+            args += ["--start", m.group(1), "--end", m.group(2)]
+    else:
+        return None
+    args += ["--out", shorts.OUT_DIR]
+    if title:
+        args += ["--title", title]
+    if whole or info.get("trimmed", "").startswith("off"):
+        args.append("--no-trim")
+    return args
+
+
+def load_scores():
+    for path in (SCORES, OLD_SCORES):  # the old place only until the first save writes the new one
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            continue
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def save_scores(data):
+    os.makedirs(os.path.dirname(SCORES), exist_ok=True)
+    tmp = SCORES + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, SCORES)
+
+
+def import_scores(path):
+    """Bring in judging saved somewhere else, such as an older copy of the app. The scores and note
+    are taken from wherever they were updated last, and Send from wherever it happened last, since
+    the app writes the two at different times. Returns how many shorts changed.
+    Run it only while no Clips window uses this copy's scores."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            other = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return 0
+    with _lock:
+        data = load_scores()
+        changed = 0
+        for key, theirs in other.items():
+            mine = data.get(key)
+            merged = dict(mine) if mine else {}
+            if mine is None or str(theirs.get("updated") or "") > str(mine.get("updated") or ""):
+                merged.update({k: v for k, v in theirs.items() if k != "sent"})
+            # Only a Send newer than anything said here: one taken back here stays taken back.
+            if str(theirs.get("sent") or "") > max(str(merged.get("sent") or ""), str(merged.get("unsent") or "")):
+                merged["sent"] = theirs["sent"]
+            if merged != mine:
+                data[key] = merged
+                changed += 1
+        if changed:
+            save_scores(data)
+    return changed
+
+
+def load_drops():
+    try:
+        with open(DROPS, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_drops(drops):
+    os.makedirs(os.path.dirname(DROPS), exist_ok=True)
+    tmp = f"{DROPS}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(drops, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, DROPS)
+
+
+def stuck(edit):
+    """A re-edit that went to T3 three hours ago or more and never came back."""
+    try:
+        return dt.datetime.now() - dt.datetime.fromisoformat(edit.get("sent_at") or edit["added"]) >= STUCK_AFTER
+    except (KeyError, ValueError):
+        return True
+
+
+def load_reedits():
+    try:
+        with open(REEDITS, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_reedits(edits):
+    os.makedirs(os.path.dirname(REEDITS), exist_ok=True)
+    tmp = f"{REEDITS}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(edits, f, indent=1, ensure_ascii=False)
+    os.replace(tmp, REEDITS)
+
+
+def task_state():
+    p = _run(["schtasks", "/query", "/tn", TASK, "/fo", "csv", "/v"])
+    if p.returncode != 0:
+        return {"exists": False, "on": False}
+    lines = [l for l in p.stdout.splitlines() if l.strip()]
+    import csv
+    rows = list(csv.reader(lines))
+    head, row = rows[0], rows[1]
+    d = dict(zip(head, row))
+    status = d.get("Scheduled Task State") or d.get("Status") or ""
+    return {"exists": True, "on": status.strip().lower() != "disabled",
+            "next": d.get("Next Run Time", ""), "last": d.get("Last Run Time", "")}
+
+
+# How a log line reads in the window. The log file itself keeps everything.
+PLAIN_LOG = (
+    (r"making one: (.+)", lambda m: "Started a short from " + (
+        "a clip link" if "twitch" in m[1] else os.path.basename(m[1].replace("\\", "/")))),
+    (r"making: '(.*)' \(", lambda m: f"Started a short: {m[1]}"),
+    (r"ready: (.+)", lambda m: "Finished: " + os.path.splitext(re.split(r"[\\/]", m[1])[-1])[0]),
+    (r"skipped: (.+)", lambda m: f"Skipped a clip: {m[1]}"),
+    (r"(\d+) clips in the last \d+ days, (\d+) to make", lambda m: f"Checked Twitch: {m[1]} clips this week, {m[2]} new"),
+    (r"live on Twitch", lambda m: "You're live: working at lowest priority"),
+    (r"you went live", lambda m: "You went live: carrying on at lowest priority"),
+    (r"could not ask Twitch", lambda m: "Couldn't ask Twitch whether you're live: working at lowest priority"),
+    (r"watcher switched (on|off)", lambda m: f"Watcher switched {m[1]}"),
+    (r"failed \(try (\d+) of (\d+)\)", lambda m: f"A clip didn't work (try {m[1]} of {m[2]})"),
+    (r"check failed", lambda m: "A check didn't work"),
+    (r"another check is still running", lambda m: "A check was already running"),
+)
+
+
+def plain_log(lines):
+    out = []
+    for line in lines:
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d\s+(.*)", line)
+        if not m:
+            continue
+        for pattern, words in PLAIN_LOG:
+            found = re.match(pattern, m[2].strip())
+            if found:
+                at = dt.datetime.fromisoformat(m[1])
+                day = "" if at.date() == dt.date.today() else f"{at:%b} {at.day}, "
+                said = words(found)
+                if said.startswith("Finished:"):  # its "Started" line has nothing more to say
+                    started = next((i for i in range(len(out) - 1, -1, -1) if "  Started a short" in out[i]), None)
+                    if started is not None:
+                        del out[started]
+                out.append(f"{day}{at.strftime('%I:%M %p').lstrip('0')}  {said}")
+                break
+    return out
+
+
+def log_tail(n=8):
+    try:
+        with open(shorts.LOG, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    return plain_log(lines[-80:])[-n:]
+
+
+# ---------------------------------------------------------------- clipboard
+def _clipboard():
+    import ctypes
+    user32, kernel32, H = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.c_void_p
+    kernel32.GlobalAlloc.restype = H
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = H
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = [H]
+    user32.OpenClipboard.argtypes = [H]
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, H]
+    user32.GetClipboardData.restype = H
+    for _ in range(20):  # another program may be holding it for a moment
+        if user32.OpenClipboard(None):
+            return ctypes, user32, kernel32
+        time.sleep(0.05)
+    raise OSError("the clipboard is busy")
+
+
+def set_clipboard(text):
+    ctypes, user32, kernel32 = _clipboard()
+    try:
+        data = (text + "\0").encode("utf-16-le")
+        handle = kernel32.GlobalAlloc(2, len(data))  # movable memory, which the clipboard then owns
+        ctypes.memmove(kernel32.GlobalLock(handle), data, len(data))
+        kernel32.GlobalUnlock(handle)
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(13, handle):  # 13: Unicode text
+            raise OSError("Windows refused it")
+    finally:
+        user32.CloseClipboard()
+
+
+def get_clipboard():
+    ctypes, user32, kernel32 = _clipboard()
+    try:
+        handle = user32.GetClipboardData(13)
+        if not handle:
+            return None
+        text = ctypes.wstring_at(kernel32.GlobalLock(handle))
+        kernel32.GlobalUnlock(handle)
+        return text
+    finally:
+        user32.CloseClipboard()
+
+
+# ---------------------------------------------------------------- thumbnails and lengths
+_thumb_queue = queue.Queue()
+_thumb_asked = set()
+
+
+def thumb_dir():
+    return os.path.join(shorts.STATE, "thumbs")
+
+
+def thumb_id(name, stamp):
+    return hashlib.sha1(f"{shorts.OUT_DIR}|{name}|{stamp}".encode()).hexdigest()[:20]
+
+
+def make_thumb(path, ident):
+    """A small still from 4 s in (after the title card) and the video's length."""
+    import cv2
+    import numpy as np
+    cap = cv2.VideoCapture(path)
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 0
+        frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+        seconds = frames / fps if fps else 0
+        cap.set(cv2.CAP_PROP_POS_MSEC, 1000 * min(4.0, seconds / 2))
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    os.makedirs(thumb_dir(), exist_ok=True)
+    if ok:
+        jpg = cv2.imencode(".jpg", cv2.resize(frame, (135, 240), interpolation=cv2.INTER_AREA))[1]
+        np.asarray(jpg).tofile(os.path.join(thumb_dir(), ident + ".jpg"))  # any folder name, accents and all
+    with open(os.path.join(thumb_dir(), ident + ".json"), "w", encoding="utf-8") as f:
+        json.dump({"seconds": round(seconds, 1)}, f)
+
+
+def thumb_worker():
+    while True:
+        path, ident = _thumb_queue.get()
+        try:
+            make_thumb(path, ident)
+        except Exception:
+            pass  # no thumbnail is not worth stopping for
+
+
+def thumb_for(path, name, stamp):
+    """(thumbnail address or None, length in seconds or None)."""
+    ident = thumb_id(name, stamp)
+    try:
+        with open(os.path.join(thumb_dir(), ident + ".json"), encoding="utf-8") as f:
+            seconds = json.load(f).get("seconds")
+    except (OSError, json.JSONDecodeError):
+        if ident not in _thumb_asked:
+            _thumb_asked.add(ident)
+            _thumb_queue.put((path, ident))
+        return None, None
+    jpg = os.path.join(thumb_dir(), ident + ".jpg")
+    return (f"http://127.0.0.1:{VIDEO_PORT}/thumb/{ident}.jpg" if os.path.isfile(jpg) else None), seconds
+
+
+def stats(scores):
+    """Averages over the finished shorts (their Finished scores), and how often each editing style won
+    an A/B pick."""
+    done = [e.get("final_scores") or e.get("scores") for e in scores.values() if e.get("sent")]
+    done = [x for x in done if x]
+    styles = {}
+    for e in scores.values():
+        for pair in (e.get("ab") or {}).values():
+            won = pair.get("picked")
+            for label in ("A", "B"):
+                style = (pair.get(label) or {}).get("style")
+                if won and style:
+                    tally = styles.setdefault(style, {"won": 0, "lost": 0})
+                    tally["won" if label == won else "lost"] += 1
+    if not done:
+        return {"count": 0, "styles": styles}
+    avg = {}
+    for c in CATEGORIES:
+        values = [x[c] for x in done if x.get(c)]
+        if values:
+            avg[c] = round(sum(values) / len(values), 1)
+    rest = [(c, v) for c, v in avg.items() if c != "Overall"]
+    return {"count": len(done), "overall": avg.get("Overall"), "averages": avg, "styles": styles,
+            "weakest": min(rest, key=lambda cv: cv[1]) if rest else None}
+
+
+def last_check_line():
+    try:
+        with open(os.path.join(shorts.STATE, "last.json"), encoding="utf-8") as f:
+            last = json.load(f)
+        at = dt.datetime.fromisoformat(last["at"])
+    except (OSError, ValueError, KeyError):
+        return "No check has run yet."
+    day = "" if at.date() == dt.date.today() else f"{at:%b} {at.day}, "
+    return f"Last check {day}{at.strftime('%I:%M %p').lstrip('0')}: {last['text']}."
+
+
+# ---------------------------------------------------------------- serving the videos to the window
+# The window can't play files straight off the disk, so the shorts folder is served on this PC only
+# (127.0.0.1), with byte ranges so the player can skip around.
+VIDEO_PORT = 0
+
+
+class VideoHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_thumb(self, path):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionError, OSError):
+            pass
+
+    def do_GET(self):
+        name = urllib.parse.unquote(self.path.lstrip("/").split("?")[0])
+        m = re.fullmatch(r"thumb/([0-9a-f]{20}\.jpg)", name)
+        if m:
+            self.send_thumb(os.path.join(thumb_dir(), m.group(1)))
+            return
+        if "/" in name or "\\" in name or not name.lower().endswith(".mp4"):
+            self.send_error(404)
+            return
+        path = os.path.join(shorts.OUT_DIR, name)
+        if not os.path.isfile(path):
+            self.send_error(404)
+            return
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if m:
+            if m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+            elif m.group(2):
+                start = max(0, size - int(m.group(2)))
+            if start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            end = min(end, start + VIDEO_CHUNK - 1)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (ConnectionError, OSError):
+            pass
+
+
+def start_video_server():
+    global VIDEO_PORT
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), VideoHandler)
+    srv.daemon_threads = True
+    VIDEO_PORT = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=thumb_worker, daemon=True).start()
+
+
+# The sentences the program writes on purpose. Anything else stays in the log.
+OWN_REASONS = ("Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
+               "a moment must be", "the new short was made, but")
+
+
+def why_failed(last):
+    """The program's last line as a sentence he can act on."""
+    reason = re.sub(r"^(failed: )?([\w.]*(Error|Exception):\s*)?", "", last).strip()
+    if reason.startswith(OWN_REASONS):
+        return reason
+    if reason.endswith("is not installed"):
+        return f"a tool it needs is missing ({reason[:-len(' is not installed')]}). Ask your agent."
+    if reason.startswith("could not read frames"):
+        return "couldn't read that video. It may be damaged."
+    if re.search(r"getaddrinfo|urlopen|timed out|connection", reason, re.I):
+        return "couldn't reach the internet. Try again in a moment."
+    try:
+        shorts.log(f"a job failed: {last}")
+    except OSError:
+        pass
+    return "something went wrong in the program. Try once more; if it happens again, ask your agent to look at the log."
+
+
+class Api:
+    def state(self):
+        out_dir = shorts.OUT_DIR
+        scores = load_scores()
+        found = {}
+        names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
+        files = {}  # key -> [(version, label, mtime, name, path, st, info)]
+        for name in names:
+            if not name.lower().endswith(".mp4") or name.endswith(".part.mp4"):
+                continue
+            path = os.path.join(out_dir, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            info = read_txt(os.path.splitext(path)[0] + ".txt")
+            version, label = shorts.version_of(info)
+            files.setdefault(short_key(name, info), []).append((version, label, st.st_mtime_ns, name, path, st, info))
+        found = {}
+        for key, versions in files.items():
+            s = scores.get(key, {})
+            top = max(v[0] for v in versions)
+            current = sorted((v for v in versions if v[0] == top), key=lambda v: (v[1], v[2]))
+            picked = ((s.get("ab") or {}).get(str(top)) or {}).get("picked")
+            if picked:
+                current = [v for v in current if v[1] == picked] or current[-1:]
+            pair, newest = None, {}
+            for v in current:  # a remade A sits beside the first try as "v2 A (2)": the newest of each counts
+                if v[1] in ("A", "B") and (v[1] not in newest or v[2] > newest[v[1]][2]):
+                    newest[v[1]] = v
+            if not picked and len(newest) == 2:
+                current = [newest["A"], newest["B"]]
+                pair = [self._shown(v, ((s.get("ab") or {}).get(str(top)) or {}).get(v[1]) or {}) for v in current]
+            else:
+                current = [max(current, key=lambda v: (v[2], v[1]))]  # one short per clip: the newest
+            version, label, _, name, path, st, info = current[0]
+            made = dt.datetime.fromtimestamp(st.st_mtime)
+            # The judging on screen belongs to one version: a newer one (from a T3 thread, say) starts blank.
+            item = self._shown(current[0], s if s.get("version", 1) == version else {})
+            item.update({
+                "key": key, "version": version, "pair": pair, "made": made.strftime("%Y-%m-%d %H:%M"),
+                "caption": s.get("caption", info.get("caption", "")), "postTitle": s.get("post_title"),
+                "sent": bool(s.get("sent")), "sentAt": (s.get("sent") or "")[:10],
+                "finalScores": s.get("final_scores") or {}, "posted": s.get("posted", {}),
+                "rounds": [{k: r.get(k) for k in ("version", "file", "scores", "note", "at")} for r in s.get("rounds", [])],
+                "changes": bool(s.get("changes")),
+                "fresh": not s and (dt.datetime.now() - made) < dt.timedelta(hours=24),
+                "reedit": None, "talk": None,
+            })
+            found[key] = item
+        # By the clip's own date, so a remade short keeps its place in the list.
+        items = sorted(found.values(), key=lambda i: (i["info"].get("date") or i["made"][:10], i["key"]), reverse=True)
+        by_key = {i["key"]: i for i in items}
+        for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
+            if e["key"] in by_key:
+                by_key[e["key"]]["talk" if e.get("kind") == "talk" else "reedit"] = dict(
+                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "version")},
+                    stuck=e["status"] in ("sent", "working") and stuck(e))
+        if not TRIAL:
+            threading.Thread(target=self._send_due, daemon=True).start()
+        now = time.time()
+        with _lock:
+            jobs = [dict(v, id=k, seconds=int(now - v["started"]) if v["state"] == "running" else 0)
+                    for k, v in _jobs.items()]
+            drops = list(reversed(load_drops()))[:8]
+        for d in drops:  # only what the window shows
+            d.pop("path", None)
+            moments = d.get("moments") or []
+            d["made"] = sum(str(m.get("result", "")).lower().endswith(".mp4") for m in moments)
+            d["moments"] = len(moments)
+        try:
+            folder = os.path.join(out_dir, ASIDE)
+            aside = [{"name": n, "info": read_txt(os.path.join(folder, os.path.splitext(n)[0] + ".txt"))}
+                     for n in sorted(os.listdir(folder)) if n.lower().endswith(".mp4")]
+        except OSError:
+            aside = []
+        return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
+                "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
+                "stats": stats(scores), "aside": aside, "trial": TRIAL,
+                "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
+
+    @staticmethod
+    def _shown(v, judging):
+        """One version as the window shows it: its file, picture and length, and its judging."""
+        version, label, _, name, path, st, info = v
+        thumb, seconds = thumb_for(path, name, st.st_mtime_ns)
+        return {"label": label, "name": name, "path": os.path.abspath(path), "info": info,
+                "file": f"http://127.0.0.1:{VIDEO_PORT}/" + urllib.parse.quote(name) + f"?v={st.st_mtime_ns}",
+                "thumb": thumb, "seconds": seconds, "scores": judging.get("scores", {}), "note": judging.get("note", "")}
+
+    def set_watcher(self, on):
+        if TRIAL:
+            return {"ok": False, "error": "This is a trial run on another folder: the watcher is left as it is."}
+        if on:
+            if not task_state()["exists"]:
+                cmd = f'"{PYTHONW}" "{SCRIPT}" watch'
+                p = _run(["schtasks", "/create", "/tn", TASK, "/sc", "minute", "/mo", str(EVERY_MINUTES),
+                          "/tr", cmd, "/f"])
+            else:
+                p = _run(["schtasks", "/change", "/tn", TASK, "/enable"])
+        else:
+            p = _run(["schtasks", "/change", "/tn", TASK, "/disable"]) if task_state()["exists"] else None
+        if p is not None and p.returncode != 0:
+            shorts.log(f"watcher switch failed: {(p.stderr or p.stdout).strip()}")
+            return {"ok": False, "error": "Windows wouldn't switch the watcher. Try once more; "
+                                          "if it happens again, ask your agent to look."}
+        shorts.log(f"watcher switched {'on' if on else 'off'} in the app")
+        return {"ok": True}
+
+    STEPS = (("making one:", 1, "Getting the clip"), ("cam:", 2, "Writing captions"),
+             ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"))
+
+    def _job(self, label, args, after=None, key=None):
+        job_id = dt.datetime.now().strftime("%H%M%S%f")
+        with _lock:
+            _jobs[job_id] = {"label": label, "state": "running", "line": "Starting", "key": key, "step": 0,
+                             "started": time.time()}
+
+        def show(**changes):
+            with _lock:
+                if job_id in _jobs:
+                    _jobs[job_id].update(changes)
+
+        def plain(line):
+            return re.sub(r"^\d{4}-\d\d-\d\d \S+\s+", "", line).strip()
+
+        def run():
+            # The program must print UTF-8, or a file name with an accent comes back garbled.
+            env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+            return subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW, env=env)
+
+        def work():
+            show(line="waiting for its turn")
+            with _one_at_a_time:
+                show(line="Starting", started=time.time())
+                code, last, ready = follow(run())
+            finish(code, last, ready)
+
+        def follow(p):
+            last, ready = "", None
+            for line in p.stdout:
+                line = line.strip()
+                m = re.search(r"\sready: (.+\.mp4)$", line)
+                if m:
+                    ready = m.group(1)
+                if line and not re.search(r"\b\w*Warning\b.*:|warnings\.warn\(", line):
+                    last = line
+                    for mark, step, words in self.STEPS:
+                        if plain(line).startswith(mark):
+                            show(step=step, line=words)
+            return p.wait(), last, ready
+
+        def finish(code, last, ready):
+            if code == 3:  # the program skipped it on purpose (Twitch's subtitles): not a failure
+                show(state="skipped", line=plain(last))
+                return
+            ok, note = code == 0, None
+            if ok and after:
+                try:
+                    note = after(ready)
+                except Exception as e:
+                    ok, last = False, str(e)
+            if ok:
+                show(state="done", line=note or ("Ready" if key else "Done"), step=4, note=bool(note))
+            else:
+                show(state="failed", line=f"It didn't work: {why_failed(plain(last))}")
+
+        threading.Thread(target=work, daemon=True).start()
+        return job_id
+
+    def dismiss_job(self, job_id):
+        with _lock:
+            if _jobs.get(job_id, {}).get("state") != "running":
+                _jobs.pop(job_id, None)
+
+    @staticmethod
+    def _busy(key):
+        with _lock:
+            return any(j["state"] == "running" and j["key"] == key for j in _jobs.values())
+
+    def check_now(self):
+        if TRIAL:  # the watcher writes to the real shorts folder
+            return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
+        return self._job("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
+
+    @staticmethod
+    def _keep_only_new(key):
+        """After a remake: one short per clip. Remove the clip's older short(s), keep the new one.
+
+        A short that is playing in the window can't be deleted until the player lets go of it, so the
+        video is tried again for up to 90 seconds. Its .txt goes only once the video is gone, so a
+        short is never left without its clip link."""
+        def after(ready):
+            if not ready or not os.path.isfile(ready):
+                raise RuntimeError("the new short was made, but its file can't be found, so nothing was removed")
+            new = os.path.normcase(os.path.abspath(ready))
+            stuck = []
+            for name in os.listdir(shorts.OUT_DIR):
+                path = os.path.join(shorts.OUT_DIR, name)
+                if not name.lower().endswith(".mp4") or os.path.normcase(os.path.abspath(path)) == new:
+                    continue
+                if short_key(name, read_txt(os.path.splitext(path)[0] + ".txt")) != key:
+                    continue
+                for _ in range(45):
+                    try:
+                        os.remove(path)
+                        break
+                    except FileNotFoundError:
+                        break
+                    except OSError:
+                        time.sleep(2)
+                if os.path.exists(path):
+                    stuck.append(name)
+                    continue
+                try:
+                    os.remove(os.path.splitext(path)[0] + ".txt")
+                except OSError:
+                    pass
+            if stuck:
+                return (f"Made. The old version ({', '.join(stuck)}) was still playing and couldn't be "
+                        "removed; stop it and remake again, or delete it in the folder.")
+            # The new file got " (2)" because the old one was still there; now the plain name is free.
+            m = re.match(r"(.*) \(\d+\)$", os.path.splitext(os.path.basename(ready))[0])
+            plain = os.path.join(os.path.dirname(ready), m.group(1)) if m else None
+            if (plain and not shorts.name_taken(os.path.dirname(plain), os.path.basename(plain) + ".mp4")
+                    and not shorts.name_taken(os.path.join(os.path.dirname(plain), ASIDE), os.path.basename(plain) + ".mp4")):
+                try:
+                    os.replace(ready, plain + ".mp4")
+                except OSError:
+                    return None
+                try:
+                    os.replace(os.path.splitext(ready)[0] + ".txt", plain + ".txt")
+                except OSError:
+                    os.replace(plain + ".mp4", ready)  # keep the pair together
+            return None
+        return after
+
+    def make(self, link, title, replace=False):
+        link = (link or "").strip()
+        slug = shorts.clip_slug(link)
+        if not slug:
+            return {"ok": False, "error": "That isn't a Twitch clip link. Paste a link to one clip "
+                                          "(it has /clip/ in it), not to the channel or a stream."}
+        title = (title or "").strip()
+        if len(title) > MAX_TITLE:
+            return {"ok": False, "error": f"Keep the big text to {MAX_TITLE} letters or fewer so it reads on a phone."}
+        if self._busy(slug):
+            return {"ok": False, "error": "That clip is already being made."}
+        old = next((i for i in self.state()["items"] if i["key"] == slug), None)
+        typed = bool(title)
+        if old and not title:
+            title = old["info"].get("title", "")  # a remake keeps the title card it had
+        if old and not replace:
+            return {"ok": False, "key": slug, "confirm": self._replace_words(old, title, typed)}
+        args = [PYTHON, SCRIPT, "make", link, "--out", shorts.OUT_DIR]
+        if title:
+            args += ["--title", title]
+        if old and old["info"].get("trimmed", "").startswith("off"):
+            args.append("--no-trim")  # he had put the trimmed part back
+        named = title or (self._called(old["info"]) if old else "")
+        label = f"Short: {named}" if named else f"Short from your clip link ({dt.datetime.now().strftime('%I:%M %p').lstrip('0')})"
+        return {"ok": True, "key": slug, "job": self._job(label, args, self._keep_only_new(slug), slug)}
+
+    @staticmethod
+    def _called(info, fallback=""):
+        """What the window calls a short: its big text, else what is said, else the game."""
+        spoken = info.get("said", "")
+        name = info.get("title") or (spoken if spoken and not spoken.startswith("(no speech") else "") or info.get("game") or fallback
+        return name if len(name) <= 32 else name[:33].rsplit(" ", 1)[0] + "\u2026"
+
+    @staticmethod
+    def _replace_words(old, title, typed, what="clip"):
+        card = ""
+        if title:
+            card = f" It {'gets the new' if typed else 'keeps the'} big text \u201c{title}\u201d on the video."
+        info = old.get("info") or {}
+        spoken = info.get("said", "")
+        if info.get("title"):
+            name = info["title"]
+        elif spoken and not spoken.startswith("(no speech"):
+            name = spoken if len(spoken) <= 40 else spoken[:41].rsplit(" ", 1)[0] + "\u2026"
+        else:
+            name = ", ".join(x for x in (info.get("game"), info.get("date")) if x) or os.path.splitext(old["name"])[0]
+        if title and name == title:
+            card = " It keeps its big text."
+        return f"You already have a short from this {what}: \u201c{name}\u201d.{card} Your scores stay."
+
+    FINAL_FIXED = ("This is a re-edited version: its big text and cuts come from its edit plan. "
+                   "Put what to change in your note and send it for changes.")
+
+    def _remake(self, name, label, title=None, whole=False):
+        info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
+        if shorts.version_of(info)[0] > 1:
+            return {"ok": False, "error": self.FINAL_FIXED}
+        key = short_key(name, info)
+        if self._busy(key):
+            return {"ok": False, "error": "This short is already being remade."}
+        args = remake_args(info, title, whole=whole)
+        if not args:
+            return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
+        called = self._called(info, name)
+        label = label.replace("{short}", called) if "{short}" in label else f"{label}: {called}"
+        return {"ok": True, "job": self._job(label, args, self._keep_only_new(key), key)}
+
+    def retitle(self, name, title):
+        title = (title or "").strip()
+        if not title:
+            return {"ok": False, "error": "Type the words first."}
+        if len(title) > MAX_TITLE:
+            return {"ok": False, "error": f"Keep the big text to {MAX_TITLE} letters or fewer so it reads on a phone."}
+        if title == read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt").get("title", ""):
+            return {"ok": False, "error": "Those words are already on it."}
+        words = title.replace("{", "(").replace("}", ")")
+        return self._remake(name, f"New big text \u201c{words}\u201d on {{short}}", title)
+
+    def untitle(self, name):
+        return self._remake(name, "Removing big text")
+
+    def retrim(self, name):
+        """Cut the dull start again: remake from the clip with trimming on, same big text."""
+        info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
+        if shorts.version_of(info)[0] > 1:
+            return {"ok": False, "error": self.FINAL_FIXED}
+        info.pop("trimmed", None)
+        key = short_key(name, info)
+        if self._busy(key):
+            return {"ok": False, "error": "This short is already being remade."}
+        args = remake_args(info, info.get("title") or None)
+        if not args:
+            return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
+        return {"ok": True, "job": self._job(f"Trimming: {self._called(info, name)}", args, self._keep_only_new(key), key)}
+
+    def untrim(self, name):
+        """Put back what the trim cut: remake the short from the whole clip, same title."""
+        info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
+        return self._remake(name, "Putting the trim back", info.get("title") or None, whole=True)
+
+    # ------------------------------------------------------------ the drop area
+    def add_files(self, paths, title=""):
+        """Dropped or chosen videos. Up to 3 minutes: made into a short now. Longer: handed to a T3
+        thread that picks the moments (it runs the program for each). A video that already has a short
+        is asked about first. What can't be added stays listed with the jobs until dismissed."""
+        out = []
+        title = (title or "").strip()[:MAX_TITLE]
+        for p in paths or []:
+            name = os.path.basename(p or "") or "That"
+            if not p or not os.path.isfile(p) or not p.lower().endswith(VIDEO_EXT):
+                out.append(self._refused(name, "not a video file"))
+                continue
+            try:
+                seconds = shorts.probe(p)[2]
+            except Exception as e:
+                shorts.log(f"can't read {name}: {e}")
+                out.append(self._refused(name, "can't read it; it may be damaged or still being written"))
+                continue
+            if seconds <= shorts.MAX_CLIP_SECONDS:
+                key = short_key(name, {"source": p})
+                if self._busy(key):
+                    out.append(self._refused(name, "it is already being made"))
+                    continue
+                old = next((i for i in self.state()["items"] if i["key"] == key), None)
+                if old:
+                    card = title or old["info"].get("title", "")
+                    for old_ask in [k for k, v in _asks.items() if v["key"] == key]:
+                        del _asks[old_ask]
+                    _asks[uuid.uuid4().hex[:8]] = {
+                        "path": p, "title": card, "key": key, "called": self._called(old["info"]), "whole": old["info"].get("trimmed", "").startswith("off"),
+                        "text": self._replace_words(old, card, bool(title), "video")}
+                    out.append(f"{name}: you already have a short from it")
+                    continue
+                self._make_file(p, title)
+                out.append(f"{name}: making a short")
+            else:
+                drop = {"id": uuid.uuid4().hex[:12], "path": p, "name": name, "seconds": round(seconds),
+                        "added": dt.datetime.now().isoformat(timespec="seconds"), "status": "queued"}
+                with _lock:
+                    drops = load_drops()
+                    drops.append(drop)
+                    save_drops(drops)
+                said = self._send_drop(drop["id"])
+                if said.startswith("not sent"):
+                    self._refused(name, said, f"The long video wasn't sent: {said.split(': ', 1)[-1]}.")
+                out.append(f"{name}: {said}")
+        return out
+
+    @staticmethod
+    def _refused(name, why, line=None):
+        with _lock:
+            _jobs["r" + uuid.uuid4().hex[:8]] = {"label": name, "state": "failed", "line": line or f"Not added: {why}.",
+                                                 "key": None, "step": 0, "started": time.time()}
+        return f"{name}: {why}"
+
+    def _make_file(self, path, title="", whole=False, called=""):
+        name = os.path.basename(path)
+        key = short_key(name, {"source": path})
+        args = [PYTHON, SCRIPT, "make", path, "--out", shorts.OUT_DIR]
+        if title:
+            args += ["--title", title]
+        if whole:
+            args.append("--no-trim")
+        self._job(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
+
+    def answer_ask(self, ask_id, yes):
+        ask = _asks.pop(ask_id, None)
+        if not ask or not yes:
+            return {"ok": True}
+        if not os.path.isfile(ask["path"]):
+            return {"ok": False, "error": "That video isn't there any more."}
+        if self._busy(ask["key"]):
+            return {"ok": False, "error": "That short is already being made."}
+        self._make_file(ask["path"], ask["title"], ask["whole"], ask.get("called", ""))
+        return {"ok": True}
+
+    def choose_files(self, title=""):
+        import webview
+        paths = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, allow_multiple=True,
+            file_types=("Videos (*.mp4;*.mkv;*.mov;*.webm;*.flv;*.m4v;*.avi;*.ts)", "All files (*.*)"))
+        return self.add_files(list(paths or []), title)
+
+    def forget_drop(self, drop_id, undo=False):
+        """Stop showing a long video as not sent (or undo that). The record stays."""
+        with _lock:
+            drops = load_drops()
+            for d in drops:
+                if d["id"] == drop_id:
+                    if undo:
+                        if d["status"] == "not sending":  # not if he has sent it since
+                            d["status"] = d.pop("was", d["status"])
+                    else:
+                        d["was"], d["status"] = d["status"], "not sending"
+            save_drops(drops)
+        return {"ok": True}
+
+    @staticmethod
+    def _wake(service, body, what):
+        """Wake a T3 task by its link (kept in Windows Credential Manager, never in a file). Only an id
+        is sent. Returns None when it went, else the status to record ("not sent: ...")."""
+        try:
+            import keyring
+            url = keyring.get_password(service, "webhook")
+        except Exception:
+            url = None
+        if TRIAL:
+            return "not sent: trial run"
+        if not url:
+            return "not sent: T3 link missing"
+        try:
+            # Cloudflare in front of the relay refuses Python's default client name (error 1010).
+            req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json",
+                                                  "User-Agent": "stream-clips/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                r.read()
+            return None
+        except Exception as e:
+            shorts.log(f"sending {what} to T3 failed: {e}")
+            return "not sent: couldn't reach T3"
+
+    def _send_drop(self, drop_id):
+        """Wake the T3 task for long videos. Only the drop's id is sent; the path stays on this PC."""
+        status = self._wake(WEBHOOK_SERVICE, {"drop": drop_id}, "a long video") or "sent"
+        msg = {"sent": "sent to T3; a thread there picks the moments",
+               "not sent: trial run": "not sent: this is a trial run",
+               "not sent: T3 link missing": "not sent: the link to T3 is missing",
+               }.get(status, "not sent: couldn't reach T3. Use Send again under Activity")
+        with _lock:
+            drops = load_drops()
+            for d in drops:
+                if d["id"] == drop_id:
+                    d["status"] = status
+                    d["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            save_drops(drops)
+        return msg
+
+    def resend_drop(self, drop_id):
+        return self._send_drop(drop_id)
+
+    # ------------------------------------------------------------ judging rounds
+    # He scores a short and writes what to change, then sends it for changes: a T3 thread makes two
+    # versions in two editing styles (A and B), which come back to To judge. He scores both, picks the
+    # better one, and goes again, until he presses Finished and scores the finished short once more.
+    # (decisions/2026-11-29-judging-rounds-ab-versions-and-finished). Sending waits a minute, so Undo
+    # still stops it. "Work on it in T3" opens a thread to change the clip together with an agent.
+    ACTIVE = ("waiting", "sent", "working")
+
+    def _txt(self, name):
+        return read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, os.path.basename(name)))[0] + ".txt")
+
+    def _judging(self, entry, name, which):
+        """Where the scores and note for `which` live: "" the short on screen, "A"/"B" one of a pair,
+        "final" the Finished scores."""
+        if which in ("A", "B"):
+            version = shorts.version_of(self._txt(name))[0]
+            pair = entry.setdefault("ab", {}).setdefault(str(version), {})
+            side = pair.setdefault(which, {})
+            side.update(file=os.path.basename(name), style=self._txt(name).get("style", ""))
+            return side
+        if which == "final":
+            return {"scores": entry.setdefault("final_scores", {})}
+        return entry
+
+    def _roll(self, entry, name):
+        """Judging a version newer than the one the scores and note were for: those go into the rounds
+        (as history) and this version starts blank."""
+        version = shorts.version_of(self._txt(name))[0]
+        if entry.get("version", 1) == version:
+            return
+        if entry.get("scores") or (entry.get("note") or "").strip():
+            entry.setdefault("rounds", []).append({
+                "at": dt.datetime.now().isoformat(timespec="seconds"), "file": entry.get("file", ""),
+                "version": entry.get("version", 1), "scores": entry.pop("scores", {}), "note": entry.pop("note", ""),
+                "not_sent": True})
+        entry.pop("scores", None)
+        entry.pop("note", None)
+        entry["version"] = version
+
+    def score(self, key, name, category, value, which=""):
+        with _lock:
+            data = load_scores()
+            entry = data.setdefault(key, {})
+            if which == "":
+                self._roll(entry, name)
+            info = self._txt(name)
+            entry.update({"file": os.path.basename(name), "info": info, "v": 3,
+                          "updated": dt.datetime.now().isoformat(timespec="seconds")})
+            judging = self._judging(entry, name, which)
+            judging.setdefault("scores", {})
+            if value is None:
+                judging["scores"].pop(category, None)
+            else:
+                judging["scores"][category] = int(value)
+            save_scores(data)
+        return {"ok": True}
+
+    def note(self, key, name, text, which=""):
+        with _lock:
+            data = load_scores()
+            entry = data.setdefault(key, {})
+            if which in ("", "final"):
+                self._roll(entry, name)
+            entry.update({"file": os.path.basename(name), "updated": dt.datetime.now().isoformat(timespec="seconds")})
+            self._judging(entry, name, which if which != "final" else "")["note"] = text
+            save_scores(data)
+        return {"ok": True}
+
+    def send_changes(self, key, name):
+        """His scores and note go to T3, which makes two new versions (A and B) from them. A minute
+        later, so Undo can still stop it."""
+        name = os.path.basename(name)
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        with _lock:
+            data = load_scores()
+            entry = data.get(key, {})
+            if entry.get("version", 1) != shorts.version_of(self._txt(name))[0]:
+                entry = {}  # scores and note of an older version don't count for this one
+            missing = [c for c in CATEGORIES if not entry.get("scores", {}).get(c)]
+            if missing:
+                return {"ok": False, "error": "Score " + ", ".join(missing) + " first."}
+            if not (entry.get("note") or "").strip():
+                return {"ok": False, "error": "Write in the note what you want changed: the re-edit works from it."}
+            edits = load_reedits()
+            if any(e["key"] == key and e.get("kind") != "talk" and e["status"] in self.ACTIVE for e in edits):
+                return {"ok": False, "error": "This short is already being re-edited."}
+            version = shorts.version_of(self._txt(name))[0]
+            entry.setdefault("rounds", []).append({"at": now, "file": name, "version": version,
+                                                   "scores": entry.pop("scores"), "note": entry.pop("note")})
+            entry.update({"file": name, "changes": now, "v": 3})
+            data[key] = entry
+            save_scores(data)
+            due = (dt.datetime.now() + dt.timedelta(seconds=REEDIT_WAIT)).isoformat(timespec="seconds")
+            edits.append({"id": uuid.uuid4().hex[:12], "kind": "changes", "key": key, "name": name,
+                          "version": version + 1, "added": now, "due": due, "status": "waiting"})
+            save_reedits(edits)
+        return {"ok": True}
+
+    def take_back(self, key):
+        """Back to judging after Send for changes: Undo while it waits its minute, or later when the
+        re-edit ended without A and B (skipped, failed, not sent, stuck). Not while T3 is on it."""
+        with _lock:
+            edits = load_reedits()
+            mine = [e for e in edits if e["key"] == key and e.get("kind") != "talk"]
+            if any(e["status"] in ("sent", "working") and not stuck(e) for e in mine):
+                return {"ok": False, "error": "T3 is working on it now. Wait for A and B, or for it to stop."}
+            data = load_scores()
+            entry = data.get(key, {})
+            if not entry.get("changes"):
+                return {"ok": False, "error": "It isn't waiting for changes."}
+            for e in mine:
+                if e["status"] in ("waiting", "sent", "working"):
+                    e["status"] = "taken back"
+            save_reedits(edits)
+            back_to = (entry.get("rounds") or [{}])[-1].get("version", entry.get("version", 1))
+            # A lone A or B from a re-edit that stopped halfway moves aside, so the version his scores
+            # and note were for is the one on screen again (nothing is deleted).
+            for name in os.listdir(shorts.OUT_DIR):
+                if not name.lower().endswith(".mp4") or name.endswith(".part.mp4"):
+                    continue
+                info = self._txt(name)
+                version, label = shorts.version_of(info)
+                if label and version > back_to and short_key(name, info) == key:
+                    self._move_pair(name, shorts.OUT_DIR, os.path.join(shorts.OUT_DIR, OTHER))
+            if entry.get("rounds"):
+                last = entry["rounds"].pop()
+                entry.update(scores=last.get("scores", {}), note=last.get("note", ""))
+            entry.pop("changes", None)
+            save_scores(data)
+        return {"ok": True}
+
+    def pick(self, key, label, why=""):
+        """The better of an A/B pair. Its judging becomes the short's; the other version, and any older
+        one still in the folder, move to "other versions" (nothing is deleted)."""
+        item = next((i for i in self.state()["items"] if i["key"] == key), None)
+        if not item or not item.get("pair") or label not in ("A", "B"):
+            return {"ok": False, "error": "There is no A and B to pick from here any more."}
+        for side in item["pair"]:
+            missing = [c for c in CATEGORIES if not side["scores"].get(c)]
+            if missing:
+                return {"ok": False, "error": f"Score {side['label']} first: " + ", ".join(missing) + "."}
+        winner = next(p for p in item["pair"] if p["label"] == label)
+        with _lock:
+            data = load_scores()
+            entry = data.setdefault(key, {})
+            pair = entry.setdefault("ab", {}).setdefault(str(item["version"]), {})
+            pair.update(picked=label, why=(why or "").strip(), at=dt.datetime.now().isoformat(timespec="seconds"))
+            for p in item["pair"]:  # which style each one was, for the A/B wins, whatever was scored where
+                pair.setdefault(p["label"], {}).update(file=p["name"], style=p["info"].get("style", ""))
+            mine = pair.get(label, {})
+            entry.update(scores=dict(mine.get("scores", {})), note=mine.get("note", ""), file=winner["name"], v=3,
+                         version=item["version"])
+            entry.pop("changes", None)
+            save_scores(data)
+        moved = []
+        for name in os.listdir(shorts.OUT_DIR):
+            if not name.lower().endswith(".mp4") or name == winner["name"] or name.endswith(".part.mp4"):
+                continue
+            if short_key(name, self._txt(name)) == key:
+                r = self._move_pair(name, shorts.OUT_DIR, os.path.join(shorts.OUT_DIR, OTHER))
+                moved.append(name) if r.get("ok") else None
+        return {"ok": True, "name": winner["name"], "moved": moved}
+
+    def finish(self, key, name):
+        """He is happy with it: with all six Finished scores it moves to step 2, ready to post."""
+        with _lock:
+            data = load_scores()
+            entry = data.get(key, {})
+            missing = [c for c in CATEGORIES if not (entry.get("final_scores") or {}).get(c)]
+            if missing:
+                return {"ok": False, "error": "Give it its finished scores first: " + ", ".join(missing) + "."}
+            entry.update({"file": os.path.basename(name), "sent": dt.datetime.now().isoformat(timespec="seconds"), "v": 3})
+            entry.pop("unsent", None)
+            data[key] = entry
+            save_scores(data)
+        return {"ok": True}
+
+    def unfinish(self, key):
+        """Back to To judge. Its Finished scores stay, for if he finishes it again."""
+        with _lock:
+            data = load_scores()
+            if key in data:
+                data[key].pop("sent", None)
+                data[key]["unsent"] = data[key]["updated"] = dt.datetime.now().isoformat(timespec="seconds")
+                data[key]["v"] = 3
+                save_scores(data)
+        return {"ok": True}
+
+    def talk(self, key, name):
+        """Open a T3 thread to work on this clip with an agent, there and then."""
+        name = os.path.basename(name)
+        if not os.path.isfile(os.path.join(shorts.OUT_DIR, name)):
+            return {"ok": False, "error": "That file isn't in the folder any more."}
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        edit = {"id": uuid.uuid4().hex[:12], "kind": "talk", "key": key, "name": name,
+                "version": shorts.version_of(self._txt(name))[0] + 1, "added": now, "due": now, "status": "waiting"}
+        with _lock:
+            edits = load_reedits()
+            edits.append(edit)
+            save_reedits(edits)
+        return self._send_reedit(edit["id"])
+
+    def _send_reedit(self, edit_id):
+        kind = next((e.get("kind") for e in load_reedits() if e["id"] == edit_id), "changes")
+        service, what = (TALK_SERVICE, "a clip to work on") if kind == "talk" else (REEDIT_SERVICE, "a short to re-edit")
+        status = self._wake(service, {"talk" if kind == "talk" else "reedit": edit_id}, what) or "sent"
+        with _lock:
+            edits = load_reedits()
+            for e in edits:
+                if e["id"] == edit_id:
+                    e["status"] = status
+                    e["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            save_reedits(edits)
+        if status == "sent":
+            return {"ok": True}
+        return {"ok": False, "error": {"not sent: trial run": "This is a trial run: nothing goes to T3.",
+                                       "not sent: T3 link missing": "The link to T3 is missing. Ask your agent.",
+                                       }.get(status, "Couldn't reach T3. Try Send again in a moment.")}
+
+    def resend_reedit(self, edit_id):
+        """Send again: one that never got through, failed, or has been with T3 three hours or more."""
+        with _lock:
+            edits = load_reedits()
+            e = next((e for e in edits if e["id"] == edit_id), None)
+            if not e:
+                return {"ok": False, "error": "That re-edit isn't listed any more."}
+            if e["status"] in ("sent", "working") and not stuck(e):
+                return {"ok": False, "error": "It is with T3 now. Give it a few minutes."}
+            if e["status"] in ("done", "taken back"):
+                return {"ok": False, "error": "That one is over."}
+        return self._send_reedit(edit_id)
+
+    _sending = threading.Lock()
+
+    def _send_due(self, all_waiting=False):
+        """Send what has waited its minute, if it wasn't taken back. Runs beside the window's regular
+        refresh, so a slow T3 never holds the window up. `all_waiting`: the window is closing, so Undo
+        can't come any more: send every one still waiting."""
+        if not self._sending.acquire(blocking=all_waiting):
+            return
+        try:
+            now = "9999" if all_waiting else dt.datetime.now().isoformat(timespec="seconds")
+            scores = load_scores()
+            due = []
+            with _lock:
+                edits, changed = load_reedits(), False
+                for e in edits:
+                    if e["status"] == "waiting" and e["due"] <= now:
+                        if e.get("kind") == "talk" or scores.get(e["key"], {}).get("changes"):
+                            due.append(e["id"])
+                        else:
+                            e["status"], changed = "taken back", True
+                if changed:
+                    save_reedits(edits)
+            for edit_id in due:
+                self._send_reedit(edit_id)
+        finally:
+            self._sending.release()
+
+    def _keep(self, key, name, change):
+        with _lock:
+            data = load_scores()
+            entry = data.setdefault(key, {})
+            info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
+            entry.update({"file": name, "updated": dt.datetime.now().isoformat(timespec="seconds"), "v": 2})
+            if info:
+                entry["info"] = info
+            change(entry)
+            save_scores(data)
+        return {"ok": True}
+
+    def set_posted(self, key, name, platform, on, date=None):
+        """Kyle's own tick that he posted it by hand. Nothing is uploaded from here."""
+        if platform not in PLATFORMS:
+            return {"ok": False, "error": "Unknown place."}
+
+        def change(entry):
+            posted = entry.setdefault("posted", {})
+            if on:
+                posted[platform] = date or dt.date.today().isoformat()  # an undone untick keeps its day
+            else:
+                posted.pop(platform, None)
+        return self._keep(key, name, change)
+
+    def copy(self, text):
+        try:
+            set_clipboard(str(text))
+        except OSError as e:
+            return {"ok": False, "error": f"Could not copy: {e}."}
+        return {"ok": True}
+
+    def set_post_title(self, key, name, text):
+        return self._keep(key, name, lambda entry: entry.update(post_title=text))
+
+    def set_caption(self, key, name, text):
+        return self._keep(key, name, lambda entry: entry.update(caption=text))
+
+    def reveal(self, name):
+        path = os.path.join(shorts.OUT_DIR, os.path.basename(name))
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "That file isn't in the folder any more."}
+        subprocess.Popen(f'explorer /select,"{os.path.abspath(path)}"')
+        return {"ok": True}
+
+    @staticmethod
+    def _move_pair(name, src, dst):
+        """Move a short and its .txt together, never onto anything: if the name is in use where it goes
+        (a video, a text, or one still being made), it gets a number. The player may hold the video for
+        a moment."""
+        stem, ext = os.path.splitext(name)
+        if os.path.basename(name) != name or not os.path.isfile(os.path.join(src, name)):
+            return {"ok": False, "error": "That file isn't in the folder any more."}
+        os.makedirs(dst, exist_ok=True)
+        free, n = stem, 2
+        while shorts.name_taken(dst, free + ext):
+            free, n = f"{stem} ({n})", n + 1
+        for attempt in range(10):
+            try:
+                os.rename(os.path.join(src, name), os.path.join(dst, free + ext))  # fails rather than overwrites
+                break
+            except OSError:
+                if attempt == 9:
+                    return {"ok": False, "error": "The video is still in use. Stop it and try again."}
+                time.sleep(0.3)
+        txt = os.path.join(src, stem + ".txt")
+        if os.path.isfile(txt):
+            try:
+                os.rename(txt, os.path.join(dst, free + ".txt"))
+            except OSError:
+                os.rename(os.path.join(dst, free + ext), os.path.join(src, name))  # keep the pair together
+                return {"ok": False, "error": "Its text file is in use. Close it and try again."}
+        return {"ok": True, "name": free + ext}
+
+    def set_aside(self, name):
+        info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
+        if self._busy(short_key(name, info)):
+            return {"ok": False, "error": "Wait for the remake to finish first."}
+        return self._move_pair(name, shorts.OUT_DIR, os.path.join(shorts.OUT_DIR, ASIDE))
+
+    def restore(self, name):
+        folder = os.path.join(shorts.OUT_DIR, ASIDE)
+        key = short_key(name, read_txt(os.path.join(folder, os.path.splitext(name)[0] + ".txt")))
+        if self._busy(key):
+            return {"ok": False, "error": "That clip is being made right now. Bring it back when it has finished."}
+        mine = os.path.join(folder, os.path.basename(name))
+        if os.path.isfile(mine):
+            made = os.path.getmtime(mine)
+            if any(i["key"] == key and os.path.getmtime(i["path"]) >= made for i in self.state()["items"]):
+                return {"ok": False, "error": "There is already a newer short from that clip. Set that one aside first."}
+        return self._move_pair(name, folder, shorts.OUT_DIR)
+
+    def open_folder(self):
+        os.makedirs(shorts.OUT_DIR, exist_ok=True)
+        os.startfile(shorts.OUT_DIR)
+
+
+def migrate_scores():
+    """Judging from before the rounds (2026-11-29): a sent short counts as finished, its scores as its
+    Finished scores. Shorts judged before the Send button existed (all six scored) count as sent."""
+    with _lock:
+        data = load_scores()
+        changed = False
+        for entry in data.values():
+            if "v" not in entry and all(entry.get("scores", {}).get(c) for c in CATEGORIES):
+                entry.setdefault("sent", entry.get("updated") or dt.datetime.now().isoformat(timespec="seconds"))
+                entry["v"] = 2
+                changed = True
+            if entry.get("v") == 2:
+                if entry.get("sent") and not entry.get("final_scores"):
+                    entry["final_scores"] = dict(entry.get("scores") or {})
+                entry["v"] = 3
+                changed = True
+        if changed:
+            save_scores(data)
+
+
+def bind_drop(window, api):
+    """Files dropped anywhere on the window go to the drop area. The window's own page can't see a
+    dropped file's full path; pywebview hands it to Python here."""
+    from webview.dom import DOMEventHandler
+
+    def on_drop(e):
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
+        title = window.evaluate_js("document.getElementById('mkTitle').value") or ""
+        result = api.add_files(paths, title) if paths else []
+        window.evaluate_js(f"window.dropped && window.dropped({json.dumps(result)})")
+
+    doc = window.dom.document
+    doc.events.dragover += DOMEventHandler(lambda e: None, True, True)
+    doc.events.drop += DOMEventHandler(on_drop, True, True)
+
+
+def use_folder(out_dir):
+    """Run against another shorts folder (for trying the app out): its scores live beside the shorts,
+    so the real scores.json is never touched."""
+    global SCORES, OLD_SCORES, DROPS, REEDITS, TRIAL
+    TRIAL = True
+    DROPS = os.path.join(os.path.abspath(out_dir), "drops.json")
+    REEDITS = os.path.join(os.path.abspath(out_dir), "reedits.json")
+    shorts.OUT_DIR = os.path.abspath(out_dir)
+    SCORES = OLD_SCORES = os.path.join(shorts.OUT_DIR, "scores.json")  # never the real ones
+
+
+def fresh_page_cache(storage):
+    """After a release the window's built-in browser kept showing the old page from its cache
+    (found 2026-11-29: new program, old screens). When the window's files have changed since the last
+    start, its page cache is cleared once; what the page remembers (Local Storage) stays."""
+    ui = os.path.join(HERE, "ui")
+    stamp = hashlib.sha1(b"".join(open(os.path.join(ui, n), "rb").read() for n in sorted(os.listdir(ui)))).hexdigest()
+    mark = os.path.join(storage, "ui.stamp")
+    try:
+        with open(mark, encoding="utf-8") as f:
+            if f.read().strip() == stamp:
+                return False
+    except OSError:
+        pass
+    for folder in ("Cache", "Code Cache"):
+        shutil.rmtree(os.path.join(storage, "EBWebView", "Default", folder), ignore_errors=True)
+    os.makedirs(storage, exist_ok=True)
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(stamp)
+    return True
+
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def main(title="Clips", window_size=(1380, 900), private=False, after_start=None, out=None):
+    import webview
+    if out:
+        use_folder(out)
+    migrate_scores()
+    start_video_server()
+    api = Api()
+    window = webview.create_window(title, os.path.join(HERE, "ui", "index.html"), js_api=api,
+                                   width=window_size[0], height=window_size[1], min_size=(900, 600),
+                                   background_color="#111214")
+    api._window = window
+
+    def closing():
+        # A short sent less than a minute ago would otherwise wait until Clips is opened again. Sent
+        # from its own thread, which Python waits for after the window has gone, so a T3 that doesn't
+        # answer never holds the window open.
+        if not TRIAL:
+            threading.Thread(target=api._send_due, kwargs={"all_waiting": True}, daemon=False).start()
+
+    window.events.closing += closing
+
+    def started(w):
+        bind_drop(w, api)
+        if after_start:
+            after_start(w, api)
+
+    # pywebview serves the page on one fixed port; a trial run takes its own, so it never shows the
+    # page of a Clips window that is already open.
+    fresh_page_cache(os.path.join(shorts.STATE, "webview"))
+    webview.start(started, window, private_mode=private, http_port=free_port() if out else None,
+                  storage_path=os.path.join(shorts.STATE, "webview"))
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", help="a shorts folder other than the usual one, for trying the app out")
+    main(out=ap.parse_args().out)

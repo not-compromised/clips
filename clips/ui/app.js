@@ -1,0 +1,937 @@
+"use strict";
+// The window of the Clips app. One short is on screen at a time: its video, and everything that can be
+// done with it (score, post, fix) beside it. The queue on the left picks which one.
+
+let S = null;              // last state from Python
+let tab = "todo";          // todo | judged | posted
+let sel = null;            // key of the short on screen
+let pinned = null;         // a short that just left this tab by a tick of "posted": stays until another is picked
+let cur = 0;               // which score row the number keys fill
+let order = "best";        // Judged and Posted: best | new
+let filter = "all";        // Judged: all | none | youtube | tiktok  (which posting is still missing)
+let ask = null;            // a clip link waiting for "remake it?"
+let scoresOpen = null;     // key of a sent short whose score rows are opened up
+let knownKeys = null;      // to say when a new short arrives
+let panelError = null;     // {key, box, text}: shown inside the box it belongs to
+let sure = null;           // key of a short whose "Remove title" was pressed once
+let shownAsk = "";         // the file question whose short has been brought up
+let fixOpen = null;        // key of a judged short whose "Fix it" is unfolded
+let finishing = null;      // key of a short whose Finished scores are being given
+let side = "A";            // which of an A/B pair the score rows, the note and the number keys change
+// Shorts he has had on screen, so "New" means not looked at yet.
+let viewed = new Set();
+try { viewed = new Set(JSON.parse(localStorage.getItem("viewed") || "[]")); } catch (e) { /* nothing kept */ }
+function look(key) {
+  if (!key || viewed.has(key)) return;
+  viewed.add(key);
+  try { localStorage.setItem("viewed", JSON.stringify([...viewed].slice(-500))); } catch (e) { /* fine without */ }
+}
+let shownSig = "", shownSrc = "", shownSrcB = "", listSig = "";
+let errorText = "";
+let writes = 0, writing = 0, queue = Promise.resolve();  // saves go one at a time, in order
+const doneSeen = new Map(); // job id -> when it was first seen finished
+const pending = new Map();  // field -> {timer, run} for things saved a moment after typing
+const timers = {};
+
+const $ = id => document.getElementById(id);
+const api = () => window.pywebview.api;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const PLATFORMS = [["youtube", "YouTube"], ["tiktok", "TikTok"]];
+const shownAs = c => c === "Title" ? "Big text" : c;  // the score is kept as "Title"
+
+// A short counts as judged only once Send is pressed; scoring alone never moves it.
+const where = it => !it.sent ? "todo" : PLATFORMS.every(([p]) => it.posted[p]) ? "posted" : "judged";
+// What the score rows, the note and the number keys change right now: one of an A/B pair, the
+// Finished scores, or the short's own judging. Nothing while it is away being re-edited.
+function target(it) {
+  if (!it) return null;
+  if (it.pair) {
+    const p = it.pair.find(x => x.label === side) || it.pair[0];
+    return {which: p.label, name: p.name, scores: p.scores, obj: p};
+  }
+  if (finishing === it.key || (it.sent && scoresOpen === it.key)) return {which: "final", name: it.name, scores: it.finalScores, obj: null};
+  if (it.sent || it.changes) return null;
+  return {which: "", name: it.name, scores: it.scores, obj: it};
+}
+const scoresOf = it => (target(it) || {scores: it.scores}).scores;
+const scored = it => S.categories.filter(c => scoresOf(it)[c]).length;
+const allScored = it => scored(it) === S.categories.length;
+const full = sc => S.categories.every(c => sc[c]);
+const rowsOpen = it => !!target(it);  // number keys only ever change rows he can see
+const selected = () => S && S.items.find(i => i.key === sel);
+const said = it => { const s = (it.info || {}).said || ""; return s.startsWith("(no speech") ? "" : s.replace(/ -(?=\w)/g, "-").replace(/\s+\S*\s*-+$/, "").trim(); };
+const trimmed = it => { const t = (it.info || {}).trimmed || ""; return t && !t.startsWith("nothing") && !t.startsWith("off") ? t.split(" (")[0] : ""; };
+const job = key => S.jobs.find(j => j.state === "running" && j.key === key);
+const reediting = it => it.reedit && ["waiting", "sent", "working"].includes(it.reedit.status);
+const styleOf = p => (p.info || {}).style || "";
+const day = iso => { if (!iso) return ""; const d = new Date(iso.length === 10 ? iso + "T12:00" : iso); return isNaN(d) ? iso : d.toLocaleDateString("en-US", {month: "short", day: "numeric"}); };
+const secs = n => n ? `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, "0")}` : "";
+// Shortened at a whole word.
+const words = (s, n) => s.length <= n ? s : s.slice(0, n + 1).replace(/\s+\S*$/, "").replace(/[\s,.;:–-]+$/, "");
+const cut = (s, n) => s.length <= n ? s : words(s, n) + "…";
+
+function matches(it) {
+  if (tab !== "judged" || filter === "all") return true;
+  return filter === "none" ? !PLATFORMS.some(([p]) => it.posted[p]) : !it.posted[filter];
+}
+function list() {
+  const items = S.items.filter(i => (where(i) === tab && matches(i)) || i.key === pinned);
+  if (tab !== "todo" && order === "best") items.sort((a, b) => (b.finalScores.Overall || b.scores.Overall || 0) - (a.finalScores.Overall || a.scores.Overall || 0));
+  return items;
+}
+// What to call a short: its title card, else what is said in it, else the game.
+const nameOf = it => {
+  const info = it.info || {};
+  it = {...it, name: it.name || ""};
+  if (info.title) return info.title;
+  if (said(it)) return `“${cut(said(it), 60)}”`;
+  return `${info.game || it.name.replace(/\.mp4$/, "")}, no talking`;
+};
+const gameShort = g => !g || g.length <= 14 ? g || "" : g.split(/\s+/).map(w => /^[IVX0-9]+$/.test(w) ? " " + w : w[0]).join("");
+// Two shorts with the same name get a number, newest first.
+const numbered = it => {
+  const twins = S.items.filter(i => nameOf(i) === nameOf(it));
+  return twins.length > 1 ? ` (${twins.findIndex(i => i.key === it.key) + 1})` : "";
+};
+// The title to paste when posting, until he types his own.
+// Filled from the big text, else from what is said when it fits whole or has a sentence or comma to
+// stop at. Otherwise it stays empty for him to write: never a half thought.
+const spokenTitle = it => {
+  const all = said(it);
+  if (all.length <= 70) return all;
+  const fit = words(all, 70), stop = Math.max(fit.lastIndexOf("."), fit.lastIndexOf("!"), fit.lastIndexOf("?"));
+  if (stop > 20) return fit.slice(0, stop + 1);
+  const comma = fit.lastIndexOf(",");
+  return comma > 20 ? fit.slice(0, comma) : "";
+};
+const postTitle = it => it.postTitle ?? ((it.info || {}).title || spokenTitle(it));
+
+// ---------------------------------------------------------------- messages
+function showError(msg) { errorText = msg || ""; renderStrip(); }
+
+// Messages stack, newest at the bottom, so a later one never takes an earlier Undo away.
+function toast(text, action, run, more) {  // "more" is left out where there is little room
+  const t = document.createElement("div");
+  t.className = "toast"; t.setAttribute("role", "status");
+  t.innerHTML = `<span>${esc(text)}${more ? `<span class="long"> ${esc(more)}</span>` : ""}</span>${action ? `<button class="btn" type="button">${esc(action)}</button>` : ""}`;
+  if (action) t.querySelector("button").onclick = () => { t.remove(); run(); };
+  t.dataset.undo = action === "Undo" ? "1" : "";
+  const box = $("toasts");
+  box.prepend(t);
+  box.scrollTop = 0;
+  [...box.children].filter(x => !x.querySelector("button")).slice(1).forEach(x => x.remove());
+  setTimeout(() => t.remove(), action === "Undo" ? 30000 : action ? 15000 : 3500);
+}
+const short = it => `“${cut(nameOf(it).replace(/^“|”$/g, ""), 26)}”${numbered(it)}`;
+
+async function copy(text, what, act, message) {
+  const r = await api().copy(text);
+  if (!r.ok) { showError(r.error); return; }
+  toast(message || `${what} copied`);
+  const button = act && $("panel").querySelector(`[data-act="${act}"]`);
+  if (button && !button.dataset.was) {
+    button.dataset.was = button.innerHTML; button.textContent = "Copied ✓";
+    setTimeout(() => { button.innerHTML = button.dataset.was; delete button.dataset.was; }, 1500);
+  }
+}
+
+// ---------------------------------------------------------------- header, strip, jobs, activity
+const watcherSentence = () => {
+  const w = S.watcher;
+  return w.on
+    ? `Checks Twitch every ${S.every} minutes and makes shorts from new clips. While you're live it checks every minute, at lowest priority, until the stream ends.` + (w.next && w.next !== "N/A" ? ` Next check ${w.next}.` : "")
+    : "Nothing checks Twitch. Switch on to make shorts from new clips by itself.";
+};
+
+function renderTop() {
+  const w = S.watcher;
+  $("sw").setAttribute("aria-checked", w.on ? "true" : "false");
+  $("swWhat").textContent = w.on ? "Watcher on" : "Watcher off";
+  $("swSub").textContent = w.on ? `every ${S.every} min, 1 min live` : "not checking Twitch";
+  $("watch").title = watcherSentence();
+  const counts = {todo: 0, judged: 0, posted: 0};
+  S.items.forEach(i => counts[where(i)]++);
+  $("nTodo").textContent = counts.todo; $("nJudged").textContent = counts.judged; $("nPosted").textContent = counts.posted;
+  document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  // What to do here, and where the short goes after.
+  const next = {todo: ["Score it and write what to change, then Send for changes: two new versions, A and B, come back here. Happy with it? Press Finished.", "Score, note, Send for changes, or Finished."],
+    judged: ["Finished shorts. Post it by hand, tick where you posted. Ticked on both, it moves to step 3.", "Post, then tick."],
+    posted: ["Done: these are ticked on YouTube and TikTok.", "Done."]}[tab];
+  put("next", `<span class="long">${next[0]}</span><span class="short">${next[1]}</span>`);
+  const stuck = (S.drops || []).filter(d => d.status.startsWith("not sent")).length;
+  put("activityCount", stuck ? ` · ${stuck}<span class="long"> not sent</span>` : "");
+  $("activityBtn").classList.toggle("attention", !!stuck);
+  $("activityBtn").title = stuck ? `${stuck} long video${stuck === 1 ? "" : "s"} not sent to T3` : "";
+}
+
+function put(id, html) {
+  const el = $(id);
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+
+// Under the header, next to the boxes that caused them: questions and refusals.
+function renderStrip() {
+  if (!S) return;
+  const rows = [];
+  if (ask) rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(ask.text)}</span><button class="btn primary" data-confirm="yes">Remake it</button><button class="btn" data-confirm="no">Cancel</button></div>`);
+  (S.asks || []).forEach(a => rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(a.text)}</span><button class="btn primary" data-ask="${esc(a.id)}" data-yes="1">Remake it</button><button class="btn" data-ask="${esc(a.id)}">Cancel</button></div>`));
+  if (errorText) rows.push(`<div class="note-row error"><b>Not done</b><span>${esc(errorText)}</span><button class="btn" data-clear="1">Dismiss</button></div>`);
+  put("strip", rows.join(""));
+}
+
+// In the sidebar, so the video never shrinks while something is being made.
+function renderJobs() {
+  const now = Date.now();
+  put("jobs", S.jobs.filter(j => {
+    if (j.state !== "done" || j.note) return true;  // running, failed, skipped, or a done one with something to read
+    if (!doneSeen.has(j.id)) doneSeen.set(j.id, now);
+    return now - doneSeen.get(j.id) < 12000;
+  }).reverse().map(j => {
+    const word = j.state === "done" ? "✓ " : j.state === "skipped" ? "Skipped: " : "";
+    const time = j.state === "running" ? ` · ${secs(j.seconds) || "0:00"}` : "";
+    const bar = j.state === "running" ? `<div class="bar"><i style="width:${Math.max(8, j.step * 25)}%"></i></div>` : "";
+    return `<div class="job ${j.state}"><div class="top"><b>${word}${esc(j.label)}</b>${
+      j.state === "running" ? "" : `<button class="linkbtn" data-dismiss="${esc(j.id)}">Dismiss</button>`}</div><span>${esc(j.line)}${time}</span>${bar}</div>`;
+  }).join(""));
+}
+
+function renderActivity() {
+  if ($("activity").hidden) return;
+  const st = d => d.status === "sent" ? "waiting for T3" : d.status === "working" ? "T3 is picking moments"
+    : d.status === "done" ? `done: ${d.made} short${d.made === 1 ? "" : "s"} made${d.moments > d.made ? `, ${d.moments - d.made} skipped or failed` : ""}`
+    : d.status.startsWith("not sent") ? "not sent to T3" : d.status === "not sending" ? "you chose not to send it" : d.status;
+  // "Send again" for one that never got through, failed, or has sat for three hours (a long video
+  // can keep T3 busy for over an hour). "Don't send" only for one that never got through.
+  const again = d => d.status.startsWith("not sent") || d.status === "not sending" || d.status === "failed"
+    || (["sent", "working"].includes(d.status) && Date.now() - new Date(d.sent_at || d.added) > 3 * 3600e3);
+  const drops = (S.drops || []).map(d => `<div class="drow"><b>${esc(d.name)}</b><span title="${esc(d.status)}">${Math.round(d.seconds / 60)} min · ${esc(st(d))}</span>${
+    again(d) ? `<span class="row"><button class="btn" data-resend="${esc(d.id)}">Send again</button>${
+      d.status.startsWith("not sent") ? `<button class="btn" data-forget="${esc(d.id)}">Don't send</button>` : ""}</span>` : ""}</div>`).join("");
+  put("activity", `
+    <div class="row"><button class="btn" data-act="check">Check Twitch now</button><button class="btn" data-act="folder">Open shorts folder</button></div>
+    <p>${esc(watcherSentence())}</p>
+    ${drops ? `<h3>Long videos</h3>${drops}` : ""}
+    <h3>What happened lately</h3>
+    <ul>${S.log.length ? [...S.log].reverse().map(l => `<li>${esc(l)}</li>`).join("") : "<li>Nothing yet.</li>"}</ul>`);
+}
+
+// ---------------------------------------------------------------- the queue
+function renderList() {
+  const items = list();
+  const html = items.map(it => {
+    const info = it.info || {};
+    const chips = [];
+    if (it.fresh && !viewed.has(it.key)) chips.push(`<span class="chip new">New</span>`);
+    if (job(it.key)) chips.push(`<span class="chip busy">Remaking…</span>`);
+    if (it.pair) chips.push(`<span class="chip new">A or B?</span>`);
+    else if (it.changes) chips.push(`<span class="chip busy">Being re-edited…</span>`);
+    if (it.version > 1 && !it.sent) chips.push(`<span class="chip">v${it.version}</span>`);
+    if (it.sent) chips.push(`<span class="chip ov">Overall ${esc((it.finalScores.Overall || it.scores.Overall) ?? "–")}</span>`);
+    else if (!it.pair && !it.changes && scored(it)) chips.push(`<span class="chip">${scored(it)} of ${S.categories.length} scored</span>`);
+    PLATFORMS.forEach(([p, label]) => { if (it.posted[p]) chips.push(`<span class="chip ok">✓ ${label}</span>`); });
+    const meta = [day(info.date) || day(it.made), secs(it.seconds), info.game].filter(Boolean).join(" · ");
+    const tight = items.length > 7;
+    const label = (tight ? cut(nameOf(it).replace(/^“|”$/g, ""), 30) : nameOf(it));
+    return `<li><button class="item" data-key="${esc(it.key)}" aria-current="${it.key === sel}" title="${esc(nameOf(it))}\n${esc(meta)}">
+      <span class="thumb" ${it.thumb ? `style="background-image:url('${esc(it.thumb)}')"` : ""}></span>
+      <span class="about"><span class="tline"><span class="t ${info.title ? "" : "said"}">${esc(label)}</span>${numbered(it) ? `<span class="no">${numbered(it).trim()}</span>` : ""}</span>
+      <span class="under"><span class="m">${esc(day(info.date) || day(it.made))}<span class="len">${secs(it.seconds) ? " · " + secs(it.seconds) : ""}</span><span class="game">${info.game ? " · " + esc(tight ? gameShort(info.game) : info.game) : ""}</span></span>${chips.join("")}</span></span></button></li>`;
+  }).join("");
+  if (html !== listSig) {
+    const scroll = $("list").scrollTop;
+    $("list").innerHTML = html; listSig = html;
+    $("list").scrollTop = scroll;
+  }
+  renderListAround(items);
+}
+
+const option = (v, label, now) => `<option value="${v}" ${v === now ? "selected" : ""}>${label}</option>`;
+
+function renderListAround(items) {
+  let head = "";
+  if (tab !== "todo") {
+    if (S.stats.count) {
+      const worst = S.stats.weakest ? ` · weakest ${shownAs(S.stats.weakest[0])} ${S.stats.weakest[1]}` : "";
+      head += `<span title="Averages over the ${S.stats.count} shorts you have sent">Average ${S.stats.overall}${esc(worst)}</span>`;
+    }
+    head += `<div class="picks"><select id="order" aria-label="Order">${option("best", "Best first", order)}${option("new", "Newest first", order)}</select>${
+      tab === "judged" ? `<select id="filter" aria-label="Show">${option("all", "All", filter)}${option("none", "Not posted", filter)}${
+        option("youtube", "Not on YouTube", filter)}${option("tiktok", "Not on TikTok", filter)}</select>` : ""}</div>`;
+  }
+  const styles = Object.entries(S.stats.styles || {}).sort((a, b) => b[1].won - a[1].won);
+  if (tab === "todo" && styles.length) head += `<span title="How often each editing style won when you picked between A and B">A/B wins: ${styles.map(([n, t]) => `${esc(n)} ${t.won}–${t.lost}`).join(" · ")}</span>`;
+  if (!$("listhead").contains(document.activeElement)) put("listhead", head);
+  $("list").classList.toggle("compact", items.length > 7);
+  const state = `Watcher ${S.watcher.on ? "on" : "off"}.`;
+  let foot = `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>
+    <div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder"><span class="long">Open folder</span><span class="short">Folder</span></button></div>`;
+  if (S.aside.length) foot += `<details ${$("listfoot").querySelector("details[open]") ? "open" : ""}><summary>${S.aside.length} set aside</summary><div class="aside">${S.aside.map(a =>
+    `<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button>`).join("")}</div></details>`;
+  put("listfoot", foot);
+}
+
+// ---------------------------------------------------------------- the short on screen
+function scoreRows(scores) {
+  return S.categories.map((c, i) => {
+    const v = scores[c] || 0;
+    const dots = Array.from({length: 10}, (_, k) => k + 1).map(n =>
+      `<button type="button" class="${n === v ? "sel" : n < v ? "lit" : ""}" data-cat="${c}" data-v="${n}" aria-pressed="${n === v}" aria-label="${shownAs(c)} ${n}">${n}</button>`).join("");
+    return `<div class="score ${c === "Overall" ? "overall" : ""} ${i === cur ? "cur" : ""}" data-row="${i}"><span class="lab" ${c === "Title" ? `title="The big text on the video"` : ""}>${shownAs(c)}</span><div class="dots">${dots}</div></div>`;
+  }).join("");
+}
+const summary = scores => `<div class="sum">${S.categories.map(c => `<span class="${c === "Overall" ? "overall" : ""}">${shownAs(c)} <b>${esc(scores[c] ?? "–")}</b></span>`).join("")}</div>`;
+
+function sendLabel(it) {
+  const left = S.categories.filter(c => !it.scores[c]);
+  if (left.length) return left.length === S.categories.length ? "Send for changes · score all six first" : `Send for changes · still to score: ${left.map(shownAs).join(", ")}`;
+  return (it.note || "").trim() ? "Send for changes  ⏎" : "Send for changes · write what to change";
+}
+
+const errorIn = (it, box) => panelError && panelError.key === it.key && panelError.box === box
+  ? `<div class="err"><span>${esc(panelError.text)}</span><button type="button" class="linkbtn" data-act="clearError">Dismiss</button></div>` : "";
+const noteBox = (note, hint) => `<textarea class="note" data-field="note" aria-label="Note" placeholder="${innerHeight < 640 ? "Note: what to change" : hint || "Note: what to change, what you liked"}">${esc(note)}</textarea>`;
+const changesList = info => ((info || {}).changes || "").split("; ").filter(c => c && c !== "none listed");
+
+// The button that opens a T3 thread to work on this clip together with an agent, and how that went.
+function talkRow(it) {
+  const t = it.talk, st = t ? t.status : "";
+  let line = "Want to change it yourself, with an agent?";
+  if (st === "sent" || st === "working") line = "A T3 thread for this clip is open in the stream project, named after the clip.";
+  else if (st.startsWith("not sent")) line = `The T3 thread didn't open: ${esc(st.slice(10))}.`;
+  const again = t && (st.startsWith("not sent") || t.stuck);
+  return `<div class="row talk"><span class="hint grow">${line}</span>${again
+    ? `<button class="btn quiet" data-act="resendTalk">Send again</button>`
+    : `<button class="btn quiet" data-act="talk" title="Opens a new thread in T3 with this clip, its scores and notes, so you can tell an agent what to change">Work on it in T3</button>`}</div>`;
+}
+
+function judgeBox(it) {
+  const v = it.version > 1 ? ` · version ${it.version}` : "";
+  return `<div class="box judge">
+    <h3>1 · Judge it${v}<span class="keytip"><span class="long">click, or keys 1–9, 0 = 10, Enter</span><span class="short">1–9, 0 score · Space play · Enter send · J K next</span></span></h3>
+    ${it.version > 1 && changesList(it.info).length ? `<ul class="changes">${changesList(it.info).map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    <div class="scores">${scoreRows(it.scores)}</div>
+    <div class="finish">${noteBox(it.note)}<button class="btn primary wide" data-act="changes" aria-disabled="${!allScored(it) || !(it.note || "").trim()}">${esc(sendLabel(it))}</button></div>
+    <div class="row"><span class="hint grow">Happy with it as it is?</span><button class="btn" data-act="finishing">Finished…</button></div>
+    ${talkRow(it)}
+    ${errorIn(it, "judge")}</div>`;
+}
+
+// An A/B pair: both side by side on the left; score A, score B, then pick the better one.
+function abBox(it) {
+  const t = target(it), both = it.pair.every(p => full(p.scores));
+  const tabs = it.pair.map(p => `<button type="button" class="side ${p.label === t.which ? "on" : ""}" data-side="${p.label}" aria-pressed="${p.label === t.which}">
+      <b>${p.label}</b> <span>${esc(styleOf(p) || "")}</span> <i>${full(p.scores) ? `Overall ${p.scores.Overall}` : `${S.categories.filter(c => p.scores[c]).length} of 6`}</i></button>`).join("");
+  const changes = changesList(t.obj.info);
+  return `<div class="box judge ab">
+    <h3>1 · A or B? · version ${it.version}<span class="keytip">score both, then pick · keys A and B switch</span></h3>
+    <div class="sides">${tabs}</div>
+    ${changes.length ? `<ul class="changes">${changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    <div class="scores">${scoreRows(t.scores)}</div>
+    ${noteBox(t.obj.note, `Note on ${t.which}: what works, what still needs changing`)}
+    <div class="row pick"><input class="grow" data-field="why" maxlength="200" placeholder="Why that one (optional)" aria-label="Why that one">
+      ${it.pair.map(p => `<button class="btn ${both ? "primary" : ""}" data-pick="${p.label}" aria-disabled="${!both}">${p.label} is better</button>`).join("")}</div>
+    ${both ? "" : `<p class="tip">Score both A and B, all six each, then pick.</p>`}
+    ${talkRow(it)}
+    ${errorIn(it, "judge")}</div>`;
+}
+
+// Finished: he scores the finished short once more, then it goes to step 2.
+function finishBox(it) {
+  return `<div class="box judge finishing">
+    <h3>Finished: score it once more<span class="keytip">the finished short's own scores</span></h3>
+    <div class="scores">${scoreRows(it.finalScores)}</div>
+    <div class="row"><button class="btn primary" data-act="finish" aria-disabled="${!full(it.finalScores)}">${full(it.finalScores) ? "Done: ready to post  ⏎" : "Done · score all six first"}</button>
+      <button class="btn quiet" data-act="cancelFinish">Not yet</button></div>
+    ${errorIn(it, "judge")}</div>`;
+}
+
+// Sent for changes: where the re-edit is, and the judging that went with it.
+function changesBox(it) {
+  const r = it.reedit, st = r ? r.status : "", last = it.rounds[it.rounds.length - 1] || {};
+  let line, buttons = "";
+  if (st === "waiting") { line = "Goes to T3 in a minute to be re-edited into two new versions, A and B."; buttons = `<button class="btn" data-act="takeBack">Undo</button>`; }
+  else if (r && r.stuck) { line = "Sent to T3 over three hours ago and not back yet."; buttons = `<button class="btn" data-act="resendReedit">Send again</button>`; }
+  else if (st === "sent") line = "With T3, waiting its turn. A and B come back here when they're made.";
+  else if (st === "working") line = "T3 is making versions A and B now. They come back here when they're done.";
+  else if (st.startsWith("not sent")) {
+    line = st === "not sent: you were live" || st === "not sent: you went live" ? "Not re-edited yet: you were live." : `Not sent to be re-edited: ${esc(st.slice(10))}.`;
+    buttons = `<button class="btn" data-act="resendReedit">Send again</button>`;
+  } else if (st === "failed") { line = `The re-edit didn't work${r.why ? `: ${esc(r.why)}` : "."}`; buttons = `<button class="btn" data-act="resendReedit">Try again</button>`; }
+  else line = r && r.why ? `T3: ${esc(r.why)}` : "Waiting for the new versions.";
+  const back = !reediting(it) || st === "waiting" ? "" : "";
+  return `<div class="box judge changing">
+    <h3>Sent for changes<span class="keytip">version ${esc(last.version || it.version)}</span></h3>
+    <div class="row"><span class="hint grow">${line}</span>${buttons}</div>
+    ${summary(last.scores || {})}
+    ${last.note ? `<p class="tip">Your note: “${esc(last.note)}”</p>` : ""}
+    ${!reediting(it) || (r && r.stuck) ? `<div class="row"><span class="hint grow">Judge it again instead? Your scores and note come back.</span><button class="btn quiet" data-act="takeBack">Back to judging</button></div>` : ""}${back}
+    ${errorIn(it, "judge")}</div>`;
+}
+
+// Judged (step 2): the finished scores, and the rounds it went through.
+function finishedBox(it) {
+  const open = scoresOpen === it.key;
+  const rounds = it.rounds.length ? `<details class="said"><summary>Earlier rounds (${it.rounds.length})</summary>${it.rounds.map(r =>
+    `<p><b>Version ${esc(r.version)}</b> · Overall ${esc((r.scores || {}).Overall ?? "–")}${r.note ? ` · “${esc(r.note)}”` : ""}</p>`).join("")}</details>` : "";
+  return `<div class="box judge">
+    <h3>Finished scores<span class="saved">✓ Finished ${esc(day(it.sentAt))}</span></h3>
+    ${open ? `<div class="scores">${scoreRows(it.finalScores)}</div><p class="tip">Changes save by themselves.</p>` : summary(it.finalScores)}
+    ${rounds}
+    <div class="row">${open ? `<button class="btn" data-act="closeScores">Done changing</button>` : `<button class="btn" data-act="openScores">Change scores</button>`}
+      <button class="btn quiet" data-act="unfinish">Back to To judge</button>
+      <button class="btn quiet" data-act="aside" ${job(it.key) ? "disabled" : ""} title="Moves it to the 'set aside' folder. Nothing is deleted.">Set aside</button></div>
+    ${errorIn(it, "judge")}</div>`;
+}
+
+function postBox(it) {
+  const toggles = PLATFORMS.map(([p, label]) => {
+    const at = it.posted[p];
+    return `<button type="button" class="btn ${at ? "done" : ""}" data-posted="${p}" aria-pressed="${!!at}" title="${at ? "Click to take the tick off" : "Tick it once you have posted it"}">${
+      at ? `✓ <span class="long">On </span>${label} · ${esc(day(at))}` : `Mark <span class="long">posted: </span>${label}`}</button>`;
+  }).join("");
+  const both = PLATFORMS.every(([p]) => !it.posted[p]) ? `<button type="button" class="btn quiet" data-act="both">Both</button>` : "";
+  return `<div class="box post">
+    <h3>${where(it) === "posted" ? "3 · Posted" : "2 · Post it"}<span class="tip">you post by hand; nothing is uploaded from here</span></h3>
+    <div class="pf"><div class="flabel">YouTube title</div>
+    <div class="row field"><textarea class="grow posttitle" data-field="postTitle" aria-label="YouTube title to paste" maxlength="100" placeholder="Type a YouTube title">${esc(postTitle(it))}</textarea>
+      <button class="btn" data-act="copyTitle" ${!postTitle(it) && said(it) ? "hidden" : ""} aria-disabled="${!postTitle(it)}">Copy title</button>${
+      said(it) ? `<button type="button" class="btn" data-act="useWords" ${postTitle(it) ? "hidden" : ""} title="Puts these words in the title: ${esc(words(said(it), 70))}">Use <span class="long">opening </span>words</button>` : ""}</div></div>
+    <div class="pf"><div class="flabel">Caption</div>
+    <textarea class="caption" data-field="caption" aria-label="Caption to paste">${esc(it.caption)}</textarea></div>
+    <div class="row">
+      <button class="btn primary" data-act="copyCaption">Copy caption</button>
+      <button class="btn" data-act="copyTikTok" title="Title and caption together, for TikTok's one box"><span class="long">Copy for </span><span class="short">For </span>TikTok</button>
+      <button class="btn" data-act="copyPath" title="Paste this into the upload window's file box">Copy path</button>
+      <button class="btn" data-act="reveal">Show file</button>
+    </div>
+    <div class="row">${toggles}${both}</div>
+    ${errorIn(it, "post")}</div>`;
+}
+
+function fixBox(it) {
+  if (it.pair || it.changes || finishing === it.key) return "";
+  const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
+  const off = busy ? `disabled title="Being remade now"` : "";
+  const whole = (info.trimmed || "").startsWith("off");
+  const inside = `
+    ${it.version > 1 ? `<span class="hint">This is a re-edited version: its big text and cuts come from its edit plan. Put what to change in your note and send it for changes.</span>` : can ? `<div class="flabel">Big text on the video <span><span class="long">first 3 seconds · a change remakes it</span><span class="short">a change remakes it</span></span></div>
+    <form class="row field retitle"><input class="grow" data-field="newtitle" maxlength="60" value="${esc(info.title || "")}" placeholder="None yet: type some" aria-label="Big text on the video">
+      <button class="btn" ${off || 'aria-disabled="true"'}>${info.title ? "Change it" : "Add it"}</button>${
+        info.title ? `<button type="button" class="btn" data-act="untitle" ${off}>${sure === it.key ? "Yes, remove it" : "Remove"}</button>` : ""}</form>` : `<span class="hint">No Twitch link or source file to remake this one from.</span>`}
+    ${trimmed(it) ? `<div class="row"><span class="hint grow">The program cut ${esc(trimmed(it))} where nothing happens.</span><button class="btn" data-act="untrim" ${off}>Put it back</button></div>` : ""}
+    ${whole && can && !info.moment ? `<div class="row"><span class="hint grow">This one keeps the whole clip.</span><button class="btn" data-act="retrim" ${off}>Trim the dull start</button></div>` : ""}
+    ${errorIn(it, "fix")}
+    <div class="row foot">
+      ${info.url ? `<button class="btn quiet" data-act="copyLink">Copy Twitch link</button>` : ""}
+      ${it.sent ? "" : `<button class="btn quiet" data-act="reveal">Show file</button>
+      <button class="btn quiet" data-act="aside" ${off || `title="Moves it to the 'set aside' folder. Nothing is deleted."`}>Set aside</button>`}
+    </div>`;
+  if (!it.sent) return `<div class="box fix">${inside}</div>`;
+  if (it.version > 1) return "";
+  return `<details class="box fix" ${fixOpen === it.key ? "open" : ""}><summary>Fix it: big text on the video${trimmed(it) ? ", trimmed part" : ""}</summary>${inside}</details>`;
+}
+
+function renderShort(force) {
+  const it = selected();
+  $("stage").hidden = $("panel").hidden = !it;
+  renderBlank(it);
+  const v = $("video"), vb = $("videoB");
+  if (!it) {
+    if (shownSrc) { v.removeAttribute("src"); v.load(); shownSrc = ""; }
+    if (shownSrcB) { vb.removeAttribute("src"); vb.load(); shownSrcB = ""; }
+    shownSig = "";
+    return;
+  }
+  const pair = it.pair;
+  const srcA = pair ? pair[0].file : it.file;
+  if (srcA !== shownSrc) { v.src = srcA; shownSrc = srcA; $("bigplay").hidden = false; }
+  if (pair && pair[1].file !== shownSrcB) { vb.src = pair[1].file; shownSrcB = pair[1].file; }
+  if (!pair && shownSrcB) { vb.pause(); vb.removeAttribute("src"); vb.load(); shownSrcB = ""; }
+  $("playerB").hidden = !pair;
+  $("stage").classList.toggle("pair", !!pair);
+  const now = (target(it) || {}).which;
+  [["tagA", 0, "playerA"], ["tagB", 1, "playerB"]].forEach(([id, i, box]) => {
+    $(id).textContent = pair ? `${pair[i].label}${styleOf(pair[i]) ? " · " + styleOf(pair[i]) : ""}` : "";
+    $(box).classList.toggle("on", !!pair && now === pair[i].label);
+  });
+  const busy = job(it.key);
+  $("veil").textContent = busy ? `Remaking this short: ${busy.line}. This is still the old one.` : "";
+  const sig = JSON.stringify([it.key, it.name, it.file, it.sent, it.posted, it.info, it.reedit, it.talk, it.pair && it.pair.map(p => [p.name, full(p.scores)]),
+    it.changes, it.rounds.length, finishing === it.key, side, !!busy, where(it), scoresOpen === it.key, it.seconds, panelError, sure, fixOpen === it.key]);
+  if (!force && sig === shownSig) return;
+  const typing = !force && $("panel").contains(document.activeElement) && document.activeElement.matches("input,textarea")
+    && $("panel").dataset.key === it.key;
+  if (typing) return; // redraw once he leaves the box
+  const same = $("panel").dataset.key === it.key;
+  const box = same ? $("panel").querySelector('[data-field="newtitle"]') : null;
+  const kept = box && box.value !== box.defaultValue ? box.value : "";  // only what he typed himself
+  const saidOpen = same && $("panel").querySelector("details.said[open]");
+  shownSig = sig;
+  const info = it.info || {};
+  const meta = [innerHeight < 640 ? gameShort(info.game) : info.game, day(info.date), info.clipped_by && info.clipped_by !== "inviserlive" && `clipped by ${info.clipped_by}`, secs(it.seconds)].filter(Boolean).join(" · ");
+  const more = said(it) && (info.title || said(it).length > 60);
+  const head = `<div class="head">
+    <h2>${esc(nameOf(it) + numbered(it))}</h2>
+    <div class="meta"><span>${esc(meta || it.name)}</span>${
+      it.sent ? `<span class="chip ov">Overall ${esc((it.finalScores.Overall || it.scores.Overall) ?? "–")}</span>` : ""}${
+      more ? `<details class="said" ${saidOpen ? "open" : ""}><summary>All that is said</summary><p>“${esc(said(it))}”</p></details>` : ""}</div></div>`;
+  const keys = it.sent ? "" : `<div class="hint keys"><div><b>Watch</b> <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> 3 s · <kbd>J</kbd><kbd>K</kbd> next, back</div>
+    <div><b>Score</b> <kbd>↑</kbd><kbd>↓</kbd> row · ${it.pair ? "<kbd>A</kbd><kbd>B</kbd> which version" : finishing === it.key ? "<kbd>Enter</kbd> done" : "<kbd>Enter</kbd> send for changes · <kbd>Ctrl</kbd><kbd>Enter</kbd> from the note"}</div></div>`;
+  const scroll = same ? $("panel").scrollTop : 0;
+  const todo = it.pair ? abBox(it) : finishing === it.key ? finishBox(it) : it.changes ? changesBox(it) : judgeBox(it);
+  $("panel").innerHTML = head + (it.sent ? (scoresOpen === it.key ? finishedBox(it) : postBox(it) + finishedBox(it)) : todo + (it.changes ? "" : keys)) + fixBox(it);
+  $("panel").dataset.key = it.key;
+  $("panel").scrollTop = scroll;
+  const again = $("panel").querySelector('[data-field="newtitle"]');
+  if (kept && again) { again.value = kept; again.form.querySelector("button").setAttribute("aria-disabled", "false"); }
+}
+
+function renderBlank(it) {
+  let html = "";
+  if (!it) {
+    const waiting = S.items.filter(i => where(i) === "judged").length;
+    const hidden = tab === "judged" && filter !== "all" && S.items.some(i => where(i) === "judged");
+    const msg = hidden ? ["Nothing matches that filter", `<button class="btn" data-showall="1">Show all judged</button>`]
+      : tab === "todo" && waiting ? ["All judged", `${waiting} ${waiting === 1 ? "short is" : "shorts are"} ready to post.<br><br><button class="btn primary" data-go="judged">Go to step 2: post them</button>`]
+      : tab === "todo" ? ["Nothing waiting to be judged", "New shorts land here: paste a clip link above, drop a video on the window, or switch the watcher on."]
+      : tab === "judged" ? ["Nothing waiting to be posted", "Shorts you have sent show up here, best first, ready to copy and post."]
+      : ["Nothing posted yet", "A short moves here once it is ticked as posted on YouTube and on TikTok."];
+    html = `<div><b>${msg[0]}</b>${msg[1]}</div>`;
+  }
+  put("blank", html);
+}
+
+function render(force) {
+  if (!S) return;
+  const items = list();
+  if (!items.some(i => i.key === sel)) { sel = items.length ? items[0].key : null; cur = firstUnscored(selected()); }
+  look(sel);
+  renderTop(); renderStrip(); renderJobs(); renderList(); renderShort(force); renderActivity();
+  const asked = (S.asks || [])[0];
+  if (asked && asked.id !== shownAsk) {
+    shownAsk = asked.id;
+    const old = S.items.find(i => i.key === asked.key);
+    if (old) { tab = where(old); filter = "all"; pick(old.key); render(true); }
+  }
+}
+
+// Everything that changes something on disk goes through here, so a refresh can never put an older
+// picture back over a click that is still being saved.
+function save(fn) {
+  writes++; writing++;
+  const run = queue.then(fn).finally(() => { writing--; writes++; });
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function refresh(force) {
+  if (force === true) { await flush(); await queue; } else if (writing || pending.size) return;
+  const before = writes;
+  let next;
+  try { next = await api().state(); } catch (e) { errorText = "The app stopped answering. Close the window and open Clips again."; renderStrip(); return; }
+  if (writes !== before) return force === true ? refresh(true) : undefined;
+  S = next;
+  if (errorText.startsWith("The app stopped answering")) errorText = "";
+  const fresh = knownKeys ? S.items.filter(i => !knownKeys.has(i.key)) : [];
+  knownKeys = new Set([...(knownKeys || []), ...S.items.map(i => i.key)]);
+  render(force === true);
+  if (fresh.length && fresh[0].fresh) {
+    toast(`New short: ${cut(nameOf(fresh[0]), 40)}`, "Show it", () => { tab = where(fresh[0]); filter = "all"; render(true); pick(fresh[0].key); });
+  }
+}
+
+// ---------------------------------------------------------------- doing things
+const firstUnscored = it => { if (!it || !S) return 0; const sc = scoresOf(it) || {}; const i = S.categories.findIndex(c => !sc[c]); return i < 0 ? 0 : i; };
+
+function later(field, run) {
+  const p = pending.get(field);
+  if (p) clearTimeout(p.timer);
+  pending.set(field, {run, timer: setTimeout(() => { pending.delete(field); run(); }, 600)});
+}
+async function flush() {
+  const all = [...pending.values()]; pending.clear();
+  for (const p of all) { clearTimeout(p.timer); await p.run(); }
+}
+
+async function pick(key) {
+  if (key === sel) return;
+  await flush();
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  sel = key; pinned = pinned === key ? pinned : null; scoresOpen = null; panelError = null; sure = null; fixOpen = null; finishing = null; side = "A";
+  look(key);
+  cur = firstUnscored(selected());
+  render(true);
+  const el = $("list").querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (el) el.scrollIntoView({block: "nearest"});
+}
+
+function step(by) {
+  const items = list(), i = items.findIndex(x => x.key === sel);
+  const next = items[i + by];
+  if (next) pick(next.key);
+}
+
+function markCur() {
+  $("panel").querySelectorAll(".score").forEach(r => r.classList.toggle("cur", +r.dataset.row === cur));
+}
+
+async function setScore(it, category, value) {
+  const t = target(it);
+  const row = $("panel").querySelector(`.score[data-row="${S.categories.indexOf(category)}"]`);
+  if (!row || !t) return;
+  if (value) t.scores[category] = value; else delete t.scores[category];
+  row.querySelectorAll("button").forEach(b => {
+    const n = +b.dataset.v;
+    b.className = n === value ? "sel" : (value && n < value) ? "lit" : "";
+    b.setAttribute("aria-pressed", n === value);
+  });
+  if (value && !(it.sent && t.which === "final")) {  // on to the next empty row
+    const next = S.categories.findIndex((c, i) => i > cur && !t.scores[c]);
+    cur = next >= 0 ? next : full(t.scores) ? S.categories.indexOf(category) : firstUnscored(it);
+  }
+  markCur();
+  const send = $("panel").querySelector('[data-act="changes"]');
+  if (send) { send.setAttribute("aria-disabled", !allScored(it) || !(it.note || "").trim()); send.textContent = sendLabel(it); }
+  const done = $("panel").querySelector('[data-act="finish"]');
+  if (done) { done.setAttribute("aria-disabled", !full(t.scores)); done.textContent = full(t.scores) ? "Done: ready to post  ⏎" : "Done · score all six first"; }
+  renderList();
+  await save(() => api().score(it.key, t.name, category, value, t.which));
+  if (it.pair) renderShort(true);  // the A and B tabs show how far each is scored
+}
+
+function showMissing(scores) {  // shake the rows still empty
+  cur = S.categories.findIndex(c => !scores[c]); if (cur < 0) cur = 0; markCur();
+  $("panel").querySelectorAll(".score").forEach(r => {
+    if (!scores[S.categories[+r.dataset.row]]) { r.classList.add("missing"); setTimeout(() => r.classList.remove("missing"), 1500); }
+  });
+}
+
+async function sendChanges(it) {
+  if (!allScored(it)) { showMissing(it.scores); return; }
+  await flush();
+  if (!(it.note || "").trim()) { boxError(it, "judge", "Write in the note what you want changed: the re-edit works from it."); $("panel").querySelector(".note").focus(); return; }
+  const items = list(), i = items.findIndex(x => x.key === it.key);
+  const next = items[i + 1] || items[i - 1];
+  const r = await save(() => api().send_changes(it.key, it.name));
+  if (!r.ok) { boxError(it, "judge", r.error); return; }
+  if (document.activeElement) document.activeElement.blur();
+  sel = next ? next.key : it.key; cur = firstUnscored(selected());
+  await refresh(true);
+  toast(`Sent ${short(it)} for changes.`, "Undo", async () => { const b = await save(() => api().take_back(it.key)); if (!b.ok) showError(b.error); sel = it.key; cur = 0; await refresh(true); },
+    "Two new versions, A and B, come back to To judge.");
+}
+
+async function finish(it) {
+  if (!full(it.finalScores)) { showMissing(it.finalScores); return; }
+  await flush();
+  const items = list(), i = items.findIndex(x => x.key === it.key);
+  const next = items[i + 1] || items[i - 1];
+  const r = await save(() => api().finish(it.key, it.name));
+  if (!r.ok) { boxError(it, "judge", r.error); return; }
+  finishing = null;
+  if (document.activeElement) document.activeElement.blur();
+  sel = next ? next.key : null; cur = firstUnscored(selected());
+  await refresh(true);
+  toast(`${short(it)} is finished.`, "Undo", async () => { await save(() => api().unfinish(it.key)); tab = "todo"; sel = it.key; cur = 0; await refresh(true); }, "It's in step 2, ready to post.");
+}
+
+async function pickSide(it, label) {
+  if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); side = p.label; renderShort(true); showMissing(p.scores); return; }
+  await flush();
+  const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
+  [["video", "shownSrc"], ["videoB", "shownSrcB"]].forEach(([id]) => { const v = $(id); v.pause(); v.removeAttribute("src"); v.load(); });
+  shownSrc = shownSrcB = "";  // the other one moves to "other versions": the players let go of the files first
+  const r = await save(() => api().pick(it.key, label, why));
+  if (!outcome(it, "judge", r)) { refresh(true); return; }
+  side = "A"; cur = 0;
+  await refresh(true);
+  toast(`Kept ${label}.`, null, null, "Send it for more changes, or press Finished.");
+}
+
+function boxError(it, box, text) {
+  panelError = text ? {key: it.key, box, text} : null;
+  renderShort(true);
+}
+function outcome(it, box, r) {
+  boxError(it, box, r && !r.ok ? r.error : "");
+  return r && r.ok;
+}
+
+async function tick(it, platform, on, date) {
+  await flush();
+  const had = it.posted[platform];
+  pinned = it.key;
+  outcome(it, "post", await save(() => api().set_posted(it.key, it.name, platform, on, date || null)));
+  await refresh(true);
+  if (on && selected() && where(selected()) === "posted") toast(`${short(it)} is on both: step 3 (Posted).`);
+  if (!on && had) toast(`Took the ${PLATFORMS.find(x => x[0] === platform)[1]} tick off ${short(it)}.`, "Undo", () => tick(it, platform, true, had));
+}
+
+const ACTS = {
+  changes: it => sendChanges(it),
+  finishing: it => { finishing = it.key; cur = firstUnscored(it); renderShort(true); },
+  cancelFinish: it => { finishing = null; cur = firstUnscored(it); renderShort(true); },
+  finish: it => finish(it),
+  takeBack: async it => { await flush(); if (outcome(it, "judge", await save(() => api().take_back(it.key)))) { cur = 0; await refresh(true); } },
+  unfinish: async it => { await flush(); if (outcome(it, "judge", await save(() => api().unfinish(it.key)))) { tab = "todo"; scoresOpen = null; cur = 0; await refresh(true); } },
+  talk: async it => { await flush(); if (outcome(it, "judge", await save(() => api().talk(it.key, (target(it) || it).name || it.name)))) toast("A T3 thread for this clip is opening.", null, null, "Find it in T3 under stream, named after the clip."); refresh(true); },
+  resendTalk: async it => { if (outcome(it, "judge", await save(() => api().resend_reedit(it.talk.id)))) toast("Sent again."); refresh(true); },
+  copyCaption: async it => { await flush(); copy($("panel").querySelector(".caption").value, "Caption", "copyCaption"); },
+  copyTitle: async it => {
+    await flush();
+    const text = $("panel").querySelector('[data-field="postTitle"]').value.trim();
+    if (text) copy(text, "Title", "copyTitle"); else boxError(it, "post", "Type a title first.");
+  },
+  copyTikTok: async it => {
+    await flush();
+    const title = $("panel").querySelector('[data-field="postTitle"]').value.trim(), caption = $("panel").querySelector(".caption").value.trim();
+    copy(!title || caption.startsWith(title) ? caption : `${title} ${caption}`, "Title and caption", "copyTikTok",
+      title ? "" : "Caption copied. No title yet: type one to include it.");
+  },
+  copyLink: it => copy(it.info.url, "Twitch link", "copyLink"),
+  copyPath: it => copy(it.path, "File path", "copyPath"),
+  useWords: async it => {  // take the suggested opening words as the title
+    const text = words(said(it), 70);
+    it.postTitle = text;
+    await save(() => api().set_post_title(it.key, it.name, text));
+    renderShort(true);
+  },
+  reveal: async it => outcome(it, it.sent ? "post" : "fix", await api().reveal(it.name)),
+  both: async it => { for (const [p] of PLATFORMS) await tick(it, p, true); },
+  retrim: async it => { outcome(it, "fix", await api().retrim(it.name)); refresh(true); },
+  untrim: async it => { outcome(it, "fix", await api().untrim(it.name)); refresh(true); },
+  untitle: async it => {
+    if (sure !== it.key) {  // the first press only asks
+      sure = it.key; renderShort(true);
+      setTimeout(() => { if (sure === it.key) { sure = null; renderShort(false); } }, 5000);
+      return;
+    }
+    sure = null;
+    outcome(it, "fix", await api().untitle(it.name)); refresh(true);
+  },
+  resendReedit: async it => { if (outcome(it, "judge", await save(() => api().resend_reedit(it.reedit.id)))) toast("Sent again."); refresh(true); },
+  clearError: it => boxError(it, "", ""),
+  openScores: it => { scoresOpen = it.key; cur = 0; renderShort(true); },
+  closeScores: () => { scoresOpen = null; renderShort(true); },
+  aside: async it => {
+    await flush();
+    const v = $("video"); v.pause(); v.removeAttribute("src"); v.load(); shownSrc = "";
+    const vb = $("videoB"); vb.pause(); vb.removeAttribute("src"); vb.load(); shownSrcB = "";
+    const items = list(), i = items.findIndex(x => x.key === it.key);
+    const next = items[i + 1] || items[i - 1];
+    const called = short(it);
+    const moved = await save(() => api().set_aside(it.name));
+    if (!outcome(it, "fix", moved)) { refresh(true); return; }
+    sel = next ? next.key : null; pinned = null;
+    await refresh(true);
+    toast(`Set aside ${called}.`, "Undo", async () => { const r = await save(() => api().restore(moved.name)); if (!r.ok) showError(r.error); sel = it.key; refresh(true); }, "Nothing was deleted.");
+  },
+};
+
+$("panel").addEventListener("click", e => {
+  const it = selected(), b = e.target.closest("button");
+  if (!it || !b) return;
+  if (e.detail) b.blur();  // after a mouse click, Space goes back to play and pause
+  if (b.dataset.cat) {
+    const v = +b.dataset.v;
+    cur = S.categories.indexOf(b.dataset.cat);
+    setScore(it, b.dataset.cat, (scoresOf(it) || {})[b.dataset.cat] === v && !it.sent ? null : v);  // the rows on screen, A, B or Finished
+  } else if (b.dataset.side) { side = b.dataset.side; cur = firstUnscored(it); renderShort(true); }
+  else if (b.dataset.pick) pickSide(it, b.dataset.pick);
+  else if (b.dataset.posted) tick(it, b.dataset.posted, !it.posted[b.dataset.posted]);
+  else if (b.dataset.act) ACTS[b.dataset.act](it);
+});
+$("panel").addEventListener("submit", async e => {
+  e.preventDefault();
+  const it = selected(), input = e.target.querySelector("input");
+  if (!it) return;
+  const r = await api().retitle(it.name, input.value);
+  if (r.ok) { input.value = ""; input.blur(); }
+  outcome(it, "fix", r);
+  refresh(true);
+});
+$("panel").addEventListener("input", e => {
+  const it = selected(), field = e.target.dataset.field;
+  if (field === "newtitle") {
+    const text = e.target.value.trim();
+    e.target.form.querySelector("button").setAttribute("aria-disabled", !text || text === e.target.defaultValue);
+  }
+  if (!it || !field || field === "newtitle" || field === "why") return;
+  const t = target(it) || {which: "", name: it.name, obj: it};
+  const key = it.key, name = field === "note" ? t.name : it.name, which = t.which, text = e.target.value;
+  if (field === "note") { (t.obj || it)[field] = text; const send = $("panel").querySelector('[data-act="changes"]'); if (send) { send.setAttribute("aria-disabled", !allScored(it) || !text.trim()); send.textContent = sendLabel(it); } }
+  else it[field] = text;
+  if (field === "postTitle") {  // an empty title offers the opening words; a typed one offers to copy
+    $("panel").querySelector('[data-act="copyTitle"]').setAttribute("aria-disabled", !e.target.value.trim());
+    const use = $("panel").querySelector('[data-act="useWords"]');
+    if (use) { use.hidden = !!text; $("panel").querySelector('[data-act="copyTitle"]').hidden = !text; }
+  }
+  const call = {note: () => api().note(key, name, text, which), caption: () => api().set_caption(key, name, text),
+    postTitle: () => api().set_post_title(key, name, text)}[field];
+  later(field + key + (field === "note" ? which : ""), () => save(call));
+});
+$("panel").addEventListener("keydown", e => {
+  const it = selected();
+  if (it && !it.sent && !it.pair && !it.changes && finishing !== it.key && e.key === "Enter" && e.ctrlKey && e.target.matches(".note")) { e.preventDefault(); sendChanges(it); }
+});
+$("panel").addEventListener("focusout", () => setTimeout(() => renderShort(false), 0));
+$("panel").addEventListener("click", e => {  // remember an unfolded "Fix it" across refreshes
+  const fold = e.target.closest("summary");
+  if (fold && fold.parentElement.matches(".fix")) setTimeout(() => {
+    fixOpen = fold.parentElement.open ? sel : null;
+    if (fixOpen) $("panel").querySelector("details.fix").scrollIntoView({block: "nearest"});
+  }, 0);
+});
+
+$("list").addEventListener("click", e => { const b = e.target.closest(".item"); if (b) { pick(b.dataset.key); if (e.detail) b.blur(); } });
+$("listhead").addEventListener("change", e => {
+  if (e.target.id === "order") order = e.target.value; else if (e.target.id === "filter") filter = e.target.value; else return;
+  e.target.blur(); pinned = null; render(true);
+});
+$("listfoot").addEventListener("click", async e => {
+  const d = e.target.dataset;
+  if (d.restore) { const r = await save(() => api().restore(d.restore)); showError(r.ok ? "" : r.error); refresh(true); }
+  else if (d.act) headerAct(d.act);
+});
+$("blank").addEventListener("click", e => {
+  if (e.target.dataset.showall) { filter = "all"; render(true); }
+  else if (e.target.dataset.go) document.querySelector(`.tab[data-tab="${e.target.dataset.go}"]`).click();
+});
+document.querySelectorAll(".tab").forEach(b => b.onclick = async () => {
+  await flush(); tab = b.dataset.tab; sel = null; pinned = null; scoresOpen = null; fixOpen = null; finishing = null; side = "A"; filter = "all"; panelError = null; b.blur(); render(true);
+});
+
+$("jobs").addEventListener("click", async e => {
+  if (e.target.dataset.dismiss) { await api().dismiss_job(e.target.dataset.dismiss); refresh(); }
+});
+$("strip").addEventListener("click", async e => {
+  const d = e.target.dataset;
+  if (d.confirm) {
+    const a = ask; ask = null; renderStrip();
+    if (a && d.confirm === "yes") made(await api().make(a.link, a.title, true));
+    refresh(true);
+  } else if (d.ask) {
+    e.target.disabled = true;
+    const r = await api().answer_ask(d.ask, !!d.yes);
+    if (!r.ok) showError(r.error); else if (d.yes) $("mkTitle").value = "";
+    refresh(true);
+  }
+  else if (d.clear) showError("");
+});
+
+$("sw").onclick = async () => {
+  $("sw").disabled = true;
+  const r = await api().set_watcher(!S.watcher.on);
+  showError(r.ok ? "" : r.error);
+  $("sw").disabled = false;
+  refresh();
+};
+
+async function headerAct(act) {
+  if (act === "check") {
+    const r = await api().check_now();
+    if (r && r.ok === false) showError(r.error); else toast("Checking Twitch now");
+    refresh();
+  } else if (act === "folder") api().open_folder();
+}
+const showActivity = on => { $("activity").hidden = !on; $("activityBtn").setAttribute("aria-expanded", on); if (on) renderActivity(); };
+$("activityBtn").onclick = e => { e.stopPropagation(); showActivity($("activity").hidden); };
+$("activity").addEventListener("click", async e => {
+  e.stopPropagation();
+  const d = e.target.dataset;
+  if (d.act) { headerAct(d.act); showActivity(false); }
+  else if (d.resend) {
+    e.target.disabled = true;
+    const said = await api().resend_drop(d.resend);
+    if (said.startsWith("not sent")) showError(`Long video ${said}.`); else toast(said);
+    refresh();
+  }
+  else if (d.forget) {
+    await api().forget_drop(d.forget); refresh();
+    toast("Won't remind you about that video.", "Undo", async () => { await api().forget_drop(d.forget, true); refresh(); });
+  }
+});
+document.addEventListener("click", () => showActivity(false));
+
+function made(r) {
+  if (r.ok === false) { showError(r.error); return; }
+  showError("");
+  $("mkLink").value = ""; $("mkTitle").value = "";
+  if (document.activeElement) document.activeElement.blur();
+}
+$("makeForm").onsubmit = async e => {
+  e.preventDefault();
+  if ($("mkGo").disabled) return;
+  $("mkGo").disabled = true;   // one press, one short
+  ask = null;
+  const link = $("mkLink").value, title = $("mkTitle").value;
+  const r = await api().make(link, title);
+  if (r.confirm) {
+    ask = {text: r.confirm, link, title}; errorText = "";
+    const old = S.items.find(i => i.key === r.key);  // show the one that would be replaced
+    if (old) { tab = where(old); filter = "all"; await pick(old.key); render(true); }
+  } else made(r);
+  $("mkGo").disabled = false;
+  refresh();
+};
+$("mkLink").addEventListener("input", () => { ask = null; showError(""); });
+
+// The player: one big button until it is playing.
+const video = $("video");
+$("bigplay").onclick = () => { video.play(); };
+video.addEventListener("play", () => { $("bigplay").hidden = true; });
+video.addEventListener("click", () => { $("bigplay").hidden = true; });
+[["playerA", "A"], ["playerB", "B"]].forEach(([id, label]) => $(id).addEventListener("pointerdown", () => {
+  const it = selected();
+  if (it && it.pair && side !== label) { side = label; cur = firstUnscored(it); renderShort(true); }
+}));
+
+// Drop area. The drop itself is handled in Python (it gets the files' full paths); this only shows it.
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragenter", e => { e.preventDefault(); if (hasFiles(e)) { dragDepth++; $("dropveil").hidden = false; } });
+document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("dropveil").hidden = true; } });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { e.preventDefault(); dragDepth = 0; $("dropveil").hidden = true; });
+// What could not be added shows up with the jobs and stays; only the good news passes by.
+window.dropped = lines => {
+  if ((lines || []).some(l => /: making a short/.test(l))) $("mkTitle").value = "";
+  const good = (lines || []).filter(l => /: (making a short|sent to T3)/.test(l));
+  if (good.length) toast(good.join(" · "));
+  refresh(true);
+};
+$("choose").onclick = async () => window.dropped(await api().choose_files($("mkTitle").value));
+
+// Keys, for judging without the mouse. Never while typing in a box.
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { showActivity(false); if (document.activeElement) document.activeElement.blur(); return; }
+  if (!S || e.ctrlKey || e.altKey || e.metaKey || e.target.matches("input, textarea, select")) return;
+  const it = selected(); if (!it) return;
+  if (/^[0-9]$/.test(e.key)) {
+    if (!rowsOpen(it)) return;
+    e.preventDefault();
+    setScore(it, S.categories[cur], e.key === "0" ? 10 : +e.key);
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    if (!rowsOpen(it)) return;
+    e.preventDefault();
+    cur = (cur + (e.key === "ArrowDown" ? 1 : S.categories.length - 1)) % S.categories.length;
+    markCur();
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault(); (it.pair && side === "B" ? $("videoB") : video).currentTime += e.key === "ArrowRight" ? 3 : -3;
+  } else if (e.key === " " && !e.target.matches("button, video, summary")) {
+    e.preventDefault(); const v = it.pair && side === "B" ? $("videoB") : video; if (v.paused) v.play(); else v.pause();
+  } else if ((e.key === "a" || e.key === "A" || e.key === "b" || e.key === "B") && it.pair) {
+    side = e.key.toUpperCase(); cur = firstUnscored(it); renderShort(true);
+  } else if (e.key === "Enter" && !e.target.matches("button, summary") && !it.sent && !it.pair && !it.changes) {
+    e.preventDefault(); if (finishing === it.key) finish(it); else sendChanges(it);
+  } else if (e.key === "j" || e.key === "J") step(1);
+  else if (e.key === "k" || e.key === "K") step(-1);
+});
+
+// The header's second box has room for less in a small window.
+const narrow = matchMedia("(max-width: 860px)");
+const fit = () => { $("mkTitle").placeholder = narrow.matches ? "Big text" : "Big text (optional)"; };
+narrow.addEventListener("change", fit); fit();
+matchMedia("(max-height: 640px)").addEventListener("change", () => render(true));
+
+window.addEventListener("pywebviewready", () => { refresh(true); setInterval(refresh, 2000); });

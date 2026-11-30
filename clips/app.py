@@ -552,7 +552,7 @@ class Api:
         for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
             if e["key"] in by_key:
                 by_key[e["key"]]["talk" if e.get("kind") == "talk" else "reedit"] = dict(
-                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "due", "version")},
+                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "due", "version", "name")},
                     stuck=e["status"] in ("sent", "working") and stuck(e))
         if not TRIAL:
             threading.Thread(target=self._send_due, daemon=True).start()

@@ -61,6 +61,22 @@ class FailedJobs(Window):
         self.assertFalse(self.api.retry_job("x")["ok"])  # a second press finds nothing to try again
         self.assertEqual(len(self.made), 1)
 
+    def test_two_failed_cards_for_one_clip_start_one_make(self):
+        for job_id in ("x", "y"):
+            app._jobs[job_id] = {"label": "Short: X", "state": "failed", "line": "It didn't work", "key": "k", "step": 0, "started": 0}
+            app._retry[job_id] = ("Short: X", ["make"], None, "k")
+        self.addCleanup(app._retry.clear)
+        second, pressed = [], []
+
+        def starting(api, label, args, after=None, key=None):  # the second press lands while the first starts its make
+            if not pressed:
+                pressed.append(1)
+                second.append(api.retry_job("y"))
+            return "1"
+        self.stub(app.Api, _job=starting)
+        self.assertTrue(self.api.retry_job("x")["ok"])
+        self.assertFalse(second[0]["ok"])
+
     def test_a_program_windows_wont_start_says_so_and_can_be_tried_again(self):
         self.stub(app.Api, _job=self.saved[(app.Api, "_job")])  # the real one, not the stand-in setUp put in
 

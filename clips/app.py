@@ -689,7 +689,14 @@ class Api:
                 return {"ok": False, "error": "That short is already being made."}
             _jobs.pop(job_id, None)
             _retry.pop(job_id, None)
-        return {"ok": True, "job": self._start(*again)}
+            # Held as being made until its job is registered, so a second card for the same clip waits.
+            _jobs[job_id] = {"label": again[0], "state": "running", "line": "Starting", "key": again[3], "step": 0,
+                             "started": time.time()}
+        try:
+            return {"ok": True, "job": self._start(*again)}
+        finally:
+            with _lock:
+                _jobs.pop(job_id, None)
 
     def dismiss_job(self, job_id):
         with _lock:
@@ -1214,12 +1221,13 @@ class Api:
         status = self._wake(service, {"talk" if kind == "talk" else "reedit": edit_id}, what) or "sent"
         with _lock:
             edits = load_reedits()
-            for e in edits:
-                # Only if nothing moved it on meanwhile: a T3 run already at work may have taken it ("working").
-                if e["id"] == edit_id and (e["status"], e.get("sent_at")) == before[1:]:
-                    e["status"] = status
-                    e["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
-            save_reedits(edits)
+            mine = next((e for e in edits if e["id"] == edit_id), None)
+            # Only if nothing moved it on meanwhile: a T3 run already at work may have taken it ("working").
+            # Then the file isn't written at all, so nothing T3 wrote can be put back.
+            if mine and (mine["status"], mine.get("sent_at")) == before[1:]:
+                mine["status"] = status
+                mine["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_reedits(edits)
         if status == "sent":
             return {"ok": True}
         return {"ok": False, "error": {"not sent: trial run": "This is a trial run: nothing goes to T3.",

@@ -235,6 +235,7 @@ function renderStrip() {
   const rows = [];
   if (ask) rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(ask.text)}</span><button class="btn primary" data-confirm="yes">Remake it</button><button class="btn" data-confirm="no">Cancel</button></div>`);
   (S.asks || []).forEach((a, i) => rows.push(`<div class="note-row ask"><b>Replace it?</b><span>${esc(a.text)}</span><button class="btn ${i || ask ? "" : "primary"}" data-ask="${esc(a.id)}" data-yes="1">Remake it</button><button class="btn" data-ask="${esc(a.id)}">Cancel</button></div>`));
+  if (orphans.length) rows.push(`<div class="note-row error"><b>From last time</b><span>${orphans.length === 1 ? `A ${orphans[0].what}` : "Some words"} you typed didn't save, and that short has changed since, so ${orphans.length === 1 ? "it wasn't" : "they weren't"} put back.</span><button class="btn" data-strip-act="copyorphans">Copy the words</button><button class="btn quiet" data-strip-act="droporphans">Dismiss</button></div>`);
   const unsaved = [...drafts.values()].filter(d => d.failed);
   if (unsaved.length) rows.push(`<div class="note-row error"><b>Not saved</b><span>The ${[...new Set(unsaved.map(d => d.what))].join(" and ")} didn't save. Your words are still in the box.</span><button class="btn" data-strip-act="retrysave">Retry save</button></div>`);
   if (errorText) rows.push(`<div class="note-row error"><b>Didn't work</b><span>${esc(errorText)}</span>${errorAct ? `<button class="btn" data-strip-act="${errorAct.act}">${esc(errorAct.label)}</button>` : ""}<button class="btn quiet" data-clear="1">Dismiss</button></div>`);
@@ -355,14 +356,24 @@ async function saveSlot(slot) {
 // Text that hasn't saved is kept in this PC's browser storage, so closing Clips doesn't lose it.
 const saveCall = d => d.field === "note" ? () => api().note(d.key, d.name, d.text, d.which)
   : d.field === "caption" ? () => api().set_caption(d.key, d.name, d.text) : () => api().set_post_title(d.key, d.name, d.text);
-function keepDrafts() {
-  const failed = [...drafts.entries()].filter(([, d]) => d.failed).map(([slot, d]) => [slot, {key: d.key, field: d.field, which: d.which, name: d.name, text: d.text, what: d.what}]);
-  try { localStorage.setItem("unsaved", JSON.stringify(failed)); } catch (e) { /* the box still has them */ }
+function keepDrafts() {  // every draft not saved yet, from the moment it is typed
+  const all = [...drafts.entries()].map(([slot, d]) => [slot, {key: d.key, field: d.field, which: d.which, name: d.name, text: d.text, what: d.what}]);
+  try { localStorage.setItem("unsaved", JSON.stringify(all.concat(orphans.map(o => [o.slot, o])))); } catch (e) { /* the box still has them */ }
 }
-function draftsBack() {  // at start: the words that didn't save last time go back in their boxes and are saved again
+// Words from last time whose short or version has changed since: never saved onto another version; offered to copy.
+let orphans = [];
+function draftsBack() {  // at start, once the shorts are known: what didn't save goes back in its box and is saved again
   let kept = [];
   try { kept = JSON.parse(localStorage.getItem("unsaved") || "[]"); } catch (e) { kept = []; }
-  kept.forEach(([slot, d]) => { if (!drafts.has(slot)) drafts.set(slot, {...d, call: saveCall(d), failed: true}); });
+  orphans = [];
+  kept.forEach(([slot, d]) => {
+    const it = S.items.find(i => i.key === d.key);
+    const current = it && (d.field === "note" ? (it.pair ? it.pair.some(p => p.name === d.name && p.label === d.which) : !it.sent && !it.changes && it.name === d.name && !d.which)
+      : it.sent && it.name === d.name);
+    if (current) { if (!drafts.has(slot)) drafts.set(slot, {...d, call: saveCall(d), failed: true}); }
+    else orphans.push({...d, slot});
+  });
+  keepDrafts(); renderStrip();
   return retrySaves();
 }
 const retrySaves = () => Promise.all([...drafts.entries()].filter(([, d]) => d.failed).map(([slot]) => saveSlot(slot)));
@@ -477,10 +488,18 @@ async function finish(it) {
 
 async function pickSide(it, label) {
   if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); side = p.label; renderShort(true); showMissing(p.scores); return; }
-  await flush();
-  for (const p of it.pair) {  // both notes saved first: the other version's file moves to "other versions"
-    const slot = slotOf("note", it.key, p.label, p.name);
-    if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${p.label} didn't save yet. Press Retry save, then pick.`); return; }
+  // Both notes saved first (the other version's file moves to "other versions"), with the note box
+  // frozen meanwhile so what is kept is what he sees.
+  $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = true; });
+  try {
+    await flush();
+    const slots = it.pair.map(p => slotOf("note", it.key, p.label, p.name));
+    for (const slot of slots) {
+      if (drafts.has(slot) && !(await saveSlot(slot))) { boxError(it, "judge", `The note on ${drafts.get(slot).which} didn't save yet. Press Retry save, then pick.`); return; }
+    }
+    if (slots.some(slot => drafts.has(slot))) { boxError(it, "judge", "A note changed while it was saving. Pick again."); return; }
+  } finally {
+    $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = false; });
   }
   const why = ($("panel").querySelector('[data-field="why"]') || {}).value || "";
   [["video", "shownSrc"], ["videoB", "shownSrcB"]].forEach(([id]) => { const v = $(id); v.pause(); v.removeAttribute("src"); v.load(); });
@@ -677,6 +696,7 @@ $("panel").addEventListener("input", e => {
   const what = field === "note" ? "note" : field === "caption" ? "caption" : "title";
   const slot = slotOf(field, key, which, name);
   drafts.set(slot, {key, name, field, which, text, call, what, failed: !!(drafts.get(slot) || {}).failed});
+  keepDrafts();
   later(slot, () => saveSlot(slot));
 });
 $("panel").addEventListener("keydown", e => {
@@ -763,6 +783,8 @@ $("strip").addEventListener("click", async e => {
   else if (d.clear) showError("");
   else if (d.stripAct === "folder") api().open_folder();
   else if (d.stripAct === "retrysave") retrySaves();
+  else if (d.stripAct === "copyorphans") { const r = await api().copy(orphans.map(o => o.text).join("\n\n")); if (r.ok) toast("Copied: paste them where they belong."); else showError(r.error); }
+  else if (d.stripAct === "droporphans") { orphans = []; keepDrafts(); renderStrip(); }
   else if (d.stripAct === "link") { showError(""); $("mkLink").focus(); $("mkLink").select(); }
   else if (d.stripAct === "addfile") { showError(""); $("choose").click(); }
 });
@@ -902,4 +924,4 @@ setInterval(() => {
   document.querySelectorAll("[data-due]").forEach(el => { const n = left(el.dataset.due); el.textContent = mmss(n); ended = ended || !n; });
   if (ended) { listSig = ""; render(); }  // its minute is up: say it is going (the box he types in waits)
 }, 1000);
-window.addEventListener("pywebviewready", async () => { await draftsBack(); refresh(true); setInterval(refresh, 2000); });
+window.addEventListener("pywebviewready", async () => { await refresh(true); await draftsBack(); refresh(true); setInterval(refresh, 2000); });

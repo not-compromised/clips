@@ -5,7 +5,7 @@
 #   2. Setup.exe for the first version installs silently, and Clips opens with only Windows on PATH.
 #   3. The installed clips-cli.exe makes a short from a video with speech in it.
 #   4. In the window, Clips downloads the second version. Removing the short's big text remakes it, and
-#      Restart now is refused until that is done; then Restart now puts the update in and reopens Clips.
+#      Restart now is greyed out until that is done; then Restart now puts the update in and reopens Clips.
 #   5. A third version is added to the feed; Clips downloads it, and it goes in when Clips is next opened,
 #      straight after closing.
 #   6. Uninstalling removes the program and keeps the shorts and the data.
@@ -155,13 +155,14 @@ if (-not $confirmed) { Fail 'Remove never asked "Yes, remove it"' }
 Wait-Until 30 'the window started clips-cli.exe to remake the short' { Get-Process clips-cli -ErrorAction SilentlyContinue }
 Pass 'Remove started a remake in clips-cli.exe from the window'
 Shot '03-remaking'
-Press 'Restart now'
-Start-Sleep -Seconds 5
-Shot '04-restart-refused-while-making'
-if (-not (Get-Process clips-cli -ErrorAction SilentlyContinue)) { Fail 'the remake ended before Restart now could be tried during it' }
-if (-not (Find "A short is being made or Twitch is being checked. Restart once it's done.")) { Fail 'Restart now during a remake did not say why it waited' }
-if ((Installed-Version) -ne '0.1.0' -or -not (Window)) { Fail 'Restart now updated while a short was being made' }
-Pass 'Restart now during the remake was refused, with the reason in the window'
+Start-Sleep -Seconds 3
+Shot '04-restart-waits-while-making'
+if (-not (Get-Process clips-cli -ErrorAction SilentlyContinue)) { Fail 'the remake ended before Restart now could be looked at during it' }
+$restart = Find 'Restart now'
+if (-not $restart -or $restart.Current.IsEnabled) { Fail 'Restart now could be pressed while a short was being made' }
+if (-not (Find "Clips 0.1.1 is downloaded. It goes in the next time you open Clips, or now, once the short being made is done.")) { Fail 'the update row did not say it waits for the short' }
+if ((Installed-Version) -ne '0.1.0' -or -not (Window)) { Fail 'Clips updated while a short was being made' }
+Pass 'during the remake, Restart now was greyed out and the row said it waits for the short'
 Wait-Until 300 'the remake finished' { (Log-Count 'ready: ') -gt $ready -and -not (Get-Process clips-cli -ErrorAction SilentlyContinue) }
 Pass 'the remake from the window finished'
 Start-Sleep -Seconds 4

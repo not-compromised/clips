@@ -42,6 +42,7 @@ WORK = os.path.join(DATA, "work")
 STATE = os.path.join(DATA, "state")
 ASSETS = os.path.join(HERE, "assets")
 MODELS = os.path.join(DATA, "models")
+OLD_COPY = os.path.join(os.path.expanduser("~"), "apps", "clips")  # where tools/release-clips.ps1 put Clips
 SEEN = os.path.join(STATE, "seen.json")
 LOG = os.path.join(STATE, "log.txt")
 LOCK = os.path.join(STATE, "running.lock")
@@ -88,6 +89,32 @@ def log(msg):
         os.replace(LOG, LOG + ".old")
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+
+
+def bring_in_old_copy(old=OLD_COPY, data=DATA):
+    """Once, before the installed Clips first does anything: every file of the old copy's judging, log
+    and speech model that the new place doesn't have yet is copied in, so nothing is judged twice or
+    downloaded again. The old copy is left as it was, and nothing already in the new place is replaced."""
+    mark = os.path.join(data, "brought in.txt")
+    if os.path.exists(mark) or not os.path.isdir(old):
+        return []
+    brought = []
+    for part in ("state", "models"):
+        src = os.path.join(old, part)
+        for folder, _dirs, files in os.walk(src):
+            for name in files:
+                if name == "running.lock":
+                    continue
+                dst = os.path.join(data, part, os.path.relpath(os.path.join(folder, name), src))
+                if os.path.exists(dst):
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(os.path.join(folder, name), dst + ".copying")
+                os.replace(dst + ".copying", dst)
+                brought.append(os.path.relpath(dst, data))
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(f"{dt.datetime.now().isoformat(timespec='seconds')}  {len(brought)} files from {old}\n")
+    return brought
 
 
 def tool(name):

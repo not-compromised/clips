@@ -11,6 +11,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import app  # noqa: E402
+import shorts  # noqa: E402
 import updates  # noqa: E402
 from test_window import Window  # noqa: E402
 
@@ -32,27 +33,44 @@ class MovingOver(unittest.TestCase):
         self.old = os.path.join(self.tmp.name, "apps", "clips")
         self.data = os.path.join(self.tmp.name, "Clips data")
         write(os.path.join(self.old, "state", "scores.json"), json.dumps({"Abc-123": {"note": "cut the intro"}}))
+        write(os.path.join(self.old, "state", "seen.json"), json.dumps({"Abc-123": {"made": "one.mp4"}}))
         write(os.path.join(self.old, "state", "running.lock"), "4242")
         write(os.path.join(self.old, "models", "large-v3-turbo", "model.bin"), "weights")
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def bring(self):
+        return shorts.bring_in_old_copy(self.old, self.data)
+
     def test_the_first_start_brings_the_judging_and_speech_model_and_leaves_the_old_copy(self):
-        self.assertEqual(app.bring_in_old_copy(self.old, self.data), ["state", "models"])
+        self.assertEqual(sorted(self.bring()), [os.path.join("models", "large-v3-turbo", "model.bin"),
+                                                os.path.join("state", "scores.json"), os.path.join("state", "seen.json")])
         self.assertIn("cut the intro", read(os.path.join(self.data, "state", "scores.json")))
         self.assertEqual(read(os.path.join(self.data, "models", "large-v3-turbo", "model.bin")), "weights")
         self.assertFalse(os.path.exists(os.path.join(self.data, "state", "running.lock")))
         self.assertIn("cut the intro", read(os.path.join(self.old, "state", "scores.json")))
 
+    def test_a_short_made_before_the_window_first_opened_still_gets_the_judging(self):
+        write(os.path.join(self.data, "state", "log.txt"), "made one before the window opened\n")
+        self.bring()
+        self.assertIn("cut the intro", read(os.path.join(self.data, "state", "scores.json")))
+        self.assertIn("Abc-123", read(os.path.join(self.data, "state", "seen.json")))
+        self.assertEqual(read(os.path.join(self.data, "state", "log.txt")), "made one before the window opened\n")
+
     def test_judging_already_in_the_installed_app_is_never_replaced(self):
         write(os.path.join(self.data, "state", "scores.json"), json.dumps({"Abc-123": {"note": "newer"}}))
-        self.assertEqual(app.bring_in_old_copy(self.old, self.data), ["models"])
+        self.bring()
         self.assertIn("newer", read(os.path.join(self.data, "state", "scores.json")))
-        self.assertEqual(app.bring_in_old_copy(self.old, self.data), [])
+
+    def test_it_happens_once(self):
+        self.bring()
+        os.remove(os.path.join(self.data, "state", "seen.json"))
+        self.assertEqual(self.bring(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.data, "state", "seen.json")))
 
     def test_a_pc_that_never_had_the_old_copy_starts_empty(self):
-        self.assertEqual(app.bring_in_old_copy(os.path.join(self.tmp.name, "nowhere"), self.data), [])
+        self.assertEqual(shorts.bring_in_old_copy(os.path.join(self.tmp.name, "nowhere"), self.data), [])
         self.assertFalse(os.path.exists(self.data))
 
 

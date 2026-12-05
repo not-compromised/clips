@@ -9,12 +9,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 def main():
     import velopack
     velopack.App().set_auto_apply_on_startup(False).run()
+    import shorts
+    shorts.bring_in_old_copy()
     if len(sys.argv) > 1:
-        import shorts
         shorts.main()
         return
     import app
-    app.bring_in_old_copy()
     app.main()
 
 

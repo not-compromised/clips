@@ -48,7 +48,6 @@ if shorts.INSTALLED:  # Clips.exe has no console; clips-cli.exe does, so a make'
 else:
     SHORTS = [os.path.join(HERE, ".venv", "Scripts", "python.exe"), os.path.join(HERE, "shorts.py")]
     WATCH_CMD = f'"{os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")}" "{os.path.join(HERE, "shorts.py")}" watch'
-OLD_COPY = os.path.join(os.path.expanduser("~"), "apps", "clips")  # where tools/release-clips.ps1 put Clips
 NO_WINDOW = shorts.NO_WINDOW
 TRIAL = False  # set by use_folder: a trial run never touches the watcher, Twitch checks or T3
 
@@ -203,23 +202,6 @@ def watcher_runs_this_copy():
     t = task_state()
     if t["exists"] and t["runs"].strip() != WATCH_CMD:
         _run(["schtasks", "/change", "/tn", TASK, "/tr", WATCH_CMD])
-
-
-def bring_in_old_copy(old=OLD_COPY, data=shorts.DATA):
-    """The first time the installed Clips starts, it copies the judging, log and speech model of the copy
-    that tools/release-clips.ps1 kept, so nothing is judged twice or downloaded again. The old copy is
-    left as it was, and nothing already in the new place is ever replaced."""
-    brought = []
-    for part in ("state", "models"):
-        src, dst = os.path.join(old, part), os.path.join(data, part)
-        if not os.path.isdir(src) or os.path.exists(dst):
-            continue
-        part_new = dst + ".new"
-        shutil.rmtree(part_new, ignore_errors=True)
-        shutil.copytree(src, part_new, ignore=shutil.ignore_patterns("running.lock"))
-        os.replace(part_new, dst)
-        brought.append(part)
-    return brought
 
 
 # How a log line reads in the window. The log file itself keeps everything.

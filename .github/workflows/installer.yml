@@ -36,19 +36,11 @@ jobs:
         run: |
           tools/installer/build.ps1 -Version 0.1.0 -Out "$env:RUNNER_TEMP\installer"
           Copy-Item "$env:RUNNER_TEMP\installer\releases\Clips-win-Setup.exe" "$env:RUNNER_TEMP\Clips-0.1.0-Setup.exe"
-      - name: Pack the same build as 0.1.1, the update
-        shell: pwsh
-        run: |
-          vpk pack --packId Clips --packVersion 0.1.1 --packTitle Clips --packAuthors Clips `
-            --packDir "$env:RUNNER_TEMP\installer\dist\Clips" --mainExe Clips.exe --framework webview2 `
-            --outputDir "$env:RUNNER_TEMP\installer\releases"
-          if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
-          Get-ChildItem "$env:RUNNER_TEMP\installer\releases" | Format-Table Name, Length
       - name: Install, make a short, update, uninstall
         shell: pwsh
         run: |
           tools/installer/try-install.ps1 -Setup "$env:RUNNER_TEMP\Clips-0.1.0-Setup.exe" `
-            -Feed "$env:RUNNER_TEMP\installer\releases" -NextVersion 0.1.1 `
+            -Feed "$env:RUNNER_TEMP\installer\releases" -Dist "$env:RUNNER_TEMP\installer\dist\Clips" `
             -Ffmpeg tools/installer/bin/ffmpeg.exe -Evidence "$env:RUNNER_TEMP\evidence"
       - uses: actions/upload-artifact@v4
         if: always()

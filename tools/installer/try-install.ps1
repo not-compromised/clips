@@ -4,26 +4,31 @@
 #   1. A copy of Clips from tools/release-clips.ps1 is faked in ~\apps\clips with one note in it.
 #   2. Setup.exe for the first version installs silently, and Clips opens with only Windows on PATH.
 #   3. The installed clips-cli.exe makes a short from a video with speech in it.
-#   4. Clips finds the second version in -Feed, downloads it, and puts it in when its window closes.
-#   5. Uninstalling removes the program and keeps the shorts and the data.
-# Screenshots and logs go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh).
+#   4. In the window, Clips downloads the second version. Removing the short's big text remakes it, and
+#      Restart now is refused until that is done; then Restart now puts the update in and reopens Clips.
+#   5. A third version is added to the feed; Clips downloads it and puts it in when its window closes.
+#   6. Uninstalling removes the program and keeps the shorts and the data.
+# The window is pressed through Windows UI Automation, as a screen reader would. Screenshots and logs
+# go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh), with vpk.
 param(
   [Parameter(Mandatory)][string]$Setup,
   [Parameter(Mandatory)][string]$Feed,
-  [Parameter(Mandatory)][string]$NextVersion,
+  [Parameter(Mandatory)][string]$Dist,
   [Parameter(Mandatory)][string]$Ffmpeg,
   [Parameter(Mandatory)][string]$Evidence
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace Win -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);'
 New-Item -ItemType Directory -Force $Evidence | Out-Null
 $root = Join-Path $env:LOCALAPPDATA 'Clips'
 $current = Join-Path $root 'current'
 $data = Join-Path $env:LOCALAPPDATA 'Clips data'
 $shortsDir = Join-Path $env:USERPROFILE 'Videos\shorts to post'
 $log = Join-Path $data 'state\log.txt'
+$A = [Windows.Automation.AutomationElement]
 
-function Fail($why) { Copy-Logs; throw "FAILED  $why" }
+function Fail($why) { Copy-Logs; Shot 'failed'; throw "FAILED  $why" }
 function Pass($what) { "PASS  $what" | Tee-Object -Append (Join-Path $Evidence 'checks.txt') }
 function Copy-Logs {
   if (Test-Path $log) { Copy-Item $log (Join-Path $Evidence 'clips-log.txt') -Force }
@@ -42,9 +47,15 @@ function Wait-Until($seconds, $what, [scriptblock]$test) {
   while ((Get-Date) -lt $until) { if (& $test) { return }; Start-Sleep -Seconds 2 }
   Fail "$what (waited $seconds s)"
 }
+function Window { Get-Process Clips -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+function Fit-Window {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  [void][Win.User32]::MoveWindow((Window).MainWindowHandle, $b.X, $b.Y, $b.Width, $b.Height, $true)
+}
 function Open-Clips {
   Start-Process (Join-Path $current 'Clips.exe')
-  Wait-Until 90 'the Clips window opened' { Get-Process Clips -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } }
+  Wait-Until 90 'the Clips window opened' { Window }
+  Fit-Window
   Start-Sleep -Seconds 8
 }
 function Close-Clips {
@@ -52,6 +63,28 @@ function Close-Clips {
   Wait-Until 60 'Clips closed' { -not (Get-Process Clips -ErrorAction SilentlyContinue) }
 }
 function Installed-Version { if (Test-Path "$current\sq.version") { ([xml](Get-Content "$current\sq.version")).package.metadata.version } }
+function Find($name) {
+  $w = Window
+  if (-not $w) { return $null }
+  $cond = New-Object Windows.Automation.PropertyCondition($A::NameProperty, $name)
+  $A::FromHandle($w.MainWindowHandle).FindFirst([Windows.Automation.TreeScope]::Descendants, $cond)
+}
+function Press($name) {
+  $script:found = $null
+  Wait-Until 30 "a '$name' button in the window" { $script:found = Find $name; $script:found }
+  $script:found.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Log-Count($text) { if (Test-Path $log) { @(Select-String -Path $log -SimpleMatch $text).Count } else { 0 } }
+function Pack($version) {
+  $clean = $env:PATH
+  $env:PATH = $fullPath
+  & $vpk pack --packId Clips --packVersion $version --packTitle Clips --packAuthors Clips --packDir $Dist `
+    --mainExe Clips.exe --framework webview2 --outputDir $Feed
+  $code = $LASTEXITCODE
+  $env:PATH = $clean
+  if ($code -ne 0) { Fail "vpk pack $version failed" }
+}
+function Shorts-Left { @(Get-ChildItem $shortsDir -Filter '*.mp4' -ErrorAction SilentlyContinue).Count }
 
 # 1. The copy tools/release-clips.ps1 would have left on a PC that used Clips before.
 $old = Join-Path $env:USERPROFILE 'apps\clips\state'
@@ -67,24 +100,20 @@ $clip = Join-Path $env:TEMP 'installer test clip.mp4'
 if ($LASTEXITCODE -ne 0) { Fail 'could not make the test video' }
 
 # 2. Install with nothing but Windows on PATH: no Python, FFmpeg or yt-dlp to lean on.
+$vpk = (Get-Command vpk).Source
+$fullPath = $env:PATH
 $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:CLIPS_UPDATE_FEED = $Feed
-foreach ($t in 'python', 'python3', 'ffmpeg', 'ffprobe', 'yt-dlp') { if (Get-Command $t -ErrorAction SilentlyContinue) { Fail "$t is still on PATH" } }
+foreach ($t in 'python', 'python3', 'ffmpeg', 'ffprobe', 'yt-dlp') { if (Get-Command $t -CommandType Application -ErrorAction SilentlyContinue) { Fail "$t is still on PATH" } }
 Pass 'no Python, FFmpeg or yt-dlp on PATH'
 $p = Start-Process $Setup -ArgumentList '--silent' -Wait -PassThru
 if ($p.ExitCode -ne 0) { Fail "Setup.exe ended with $($p.ExitCode)" }
-$first = Installed-Version
-if (-not (Test-Path "$current\Clips.exe")) { Fail 'Clips.exe is not installed' }
-Pass "Setup.exe installed Clips $first in $current"
+if ((Installed-Version) -ne '0.1.0' -or -not (Test-Path "$current\Clips.exe")) { Fail 'Clips 0.1.0 is not installed' }
+Pass "Setup.exe installed Clips 0.1.0 in $current"
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Clips.lnk'
 if (-not (Test-Path $lnk)) { Fail 'no Clips in the Start menu' }
 Pass 'Clips is in the Start menu'
-
-Open-Clips
-Shot '01-first-start'
-if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
-if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
-Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'
+Pack '0.1.1'
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -92,31 +121,69 @@ $started = Get-Date
 if ($LASTEXITCODE -ne 0) { Fail "clips-cli.exe make ended with $LASTEXITCODE" }
 $made = Get-ChildItem $shortsDir -Filter '*.mp4' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $made) { Fail "no short in $shortsDir" }
-Pass "made $($made.Name) in $([int]((Get-Date) - $started).TotalSeconds) s"
-& $Ffmpeg -v error -y -ss 4 -i $made.FullName -frames:v 1 (Join-Path $Evidence '02-short-frame.png')
-Start-Sleep -Seconds 6
-Shot '03-short-in-the-window'
+Pass "clips-cli.exe made $($made.Name) in $([int]((Get-Date) - $started).TotalSeconds) s"
+& $Ffmpeg -v error -y -ss 4 -i $made.FullName -frames:v 1 (Join-Path $Evidence '01-short-frame.png')
 
-# 4. The update: found in the feed, downloaded while the window is open, put in when it closes.
-Wait-Until 180 "Clips downloaded $NextVersion" { (Test-Path $log) -and (Select-String -Quiet -Path $log -SimpleMatch "update $NextVersion downloaded") }
-Start-Sleep -Seconds 4
-Shot '04-update-ready'
-Pass "Clips $first downloaded $NextVersion while open"
-Close-Clips
-Wait-Until 120 "Clips $NextVersion was put in" { (Installed-Version) -eq $NextVersion }
-Pass "closing Clips put in $NextVersion"
+# 4. The window: the old copy's judging, an update downloaded, a remake, and Restart now.
 Open-Clips
-Shot '05-after-update'
-if (-not (Test-Path $made.FullName)) { Fail 'the short is gone after the update' }
-if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the judging is gone after the update' }
-Pass 'the short and the judging are still there after the update'
+Shot '02-first-start'
+if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
+if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
+Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'
+Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
+Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
+$ready = Log-Count 'ready: '
+if (-not (Find 'Remove')) {
+  $folds = $A::FromHandle((Window).MainWindowHandle).FindAll([Windows.Automation.TreeScope]::Descendants,
+    (New-Object Windows.Automation.PropertyCondition($A::IsExpandCollapsePatternAvailableProperty, $true)))
+  $more = @($folds) | Where-Object { $_.Current.Name -match '^More' } | Select-Object -First 1
+  if (-not $more) { Fail "no More fold in the window (folds: $((@($folds) | ForEach-Object { $_.Current.Name }) -join ' | '))" }
+  $more.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+}
+Press 'Remove'
+Press 'Yes, remove it'
+Wait-Until 30 'the window started clips-cli.exe to remake the short' { Get-Process clips-cli -ErrorAction SilentlyContinue }
+Pass 'Remove started a remake in clips-cli.exe from the window'
+Shot '03-remaking'
+Press 'Restart now'
+Start-Sleep -Seconds 5
+Shot '04-restart-refused-while-making'
+if (-not (Get-Process clips-cli -ErrorAction SilentlyContinue)) { Fail 'the remake ended before Restart now could be tried during it' }
+if (-not (Find "A short is being made or Twitch is being checked. Restart once it's done.")) { Fail 'Restart now during a remake did not say why it waited' }
+if ((Installed-Version) -ne '0.1.0' -or -not (Window)) { Fail 'Restart now updated while a short was being made' }
+Pass 'Restart now during the remake was refused, with the reason in the window'
+Wait-Until 300 'the remake finished' { (Log-Count 'ready: ') -gt $ready -and -not (Get-Process clips-cli -ErrorAction SilentlyContinue) }
+Pass 'the remake from the window finished'
+Start-Sleep -Seconds 4
+Shot '05-update-ready'
+Press 'Restart now'
+Wait-Until 120 'Restart now put in 0.1.1' { (Installed-Version) -eq '0.1.1' }
+Wait-Until 90 'Clips opened again after Restart now' { Window }
+Pass 'Restart now put in 0.1.1 and opened Clips again'
+Fit-Window
+Start-Sleep -Seconds 8
+Shot '06-after-restart'
 Close-Clips
 
-# 5. Uninstalling removes the program and nothing of the person's.
-$p = Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'uninstall', '--silent' -Wait -PassThru
+# 5. A newer version in the feed, downloaded while open and put in when the window closes.
+Pack '0.1.2'
+Open-Clips
+Wait-Until 180 'Clips downloaded 0.1.2' { (Log-Count 'update 0.1.2 downloaded') -ge 1 }
+Close-Clips
+Wait-Until 120 'closing Clips put in 0.1.2' { (Installed-Version) -eq '0.1.2' }
+Pass 'Clips 0.1.1 downloaded 0.1.2, and closing the window put it in'
+Open-Clips
+Shot '07-after-update-on-close'
+if ((Shorts-Left) -lt 1) { Fail 'the short is gone after the updates' }
+if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the judging is gone after the updates' }
+Pass 'the short and the judging are still there after both updates'
+Close-Clips
+
+# 6. Uninstalling removes the program and nothing of the person's.
+Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'uninstall', '--silent' -Wait | Out-Null
 Wait-Until 60 'the program was removed' { -not (Test-Path "$current\Clips.exe") }
 if (Test-Path $lnk) { Fail 'the Start menu entry is still there' }
-if (-not (Test-Path $made.FullName)) { Fail 'uninstalling deleted the short' }
+if ((Shorts-Left) -lt 1) { Fail 'uninstalling deleted the short' }
 if (-not (Test-Path (Join-Path $data 'state\scores.json'))) { Fail 'uninstalling deleted the judging' }
 Pass 'uninstalling removed Clips and kept the shorts and the judging'
 Copy-Logs

@@ -141,6 +141,20 @@ Pass "clips-cli.exe made $($made.Name) in $([int]((Get-Date) - $started).TotalSe
 # 4. The window: the old copy's judging, an update downloaded, a remake, and Restart now.
 Open-Clips
 Shot '02-first-start'
+# 0.1.1 comes as a delta: the download runs Update.exe patch to rebuild it, which stops nothing, so
+# Clips commands keep working meanwhile (they took it for an update going in and stopped with 75).
+$until = (Get-Date).AddSeconds(180); $patching = $null
+while (-not $patching -and (Get-Date) -lt $until -and (Log-Count 'update 0.1.1 downloaded') -lt 1) {
+  $patching = Get-CimInstance Win32_Process -Filter "Name='Update.exe'" | Where-Object { $_.CommandLine -match '\spatch\s' } | Select-Object -First 1
+  if (-not $patching) { Start-Sleep -Milliseconds 250 }
+}
+if ($patching) {
+  & "$current\clips-cli.exe" make --help *> $null
+  $code = $LASTEXITCODE
+  $still = Get-CimInstance Win32_Process -Filter "ProcessId=$($patching.ProcessId)"
+  if ($code -ne 0) { Fail "clips-cli.exe make --help ended with $code while Update.exe patch rebuilt the download" }
+  Pass "a Clips command ran while Update.exe patch rebuilt the download (patch still running after it: $([bool]$still))"
+} else { "SKIP  Update.exe patch was over before it was seen" | Tee-Object -Append (Join-Path $Evidence 'checks.txt') }
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
 if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
 Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'

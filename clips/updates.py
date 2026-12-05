@@ -2,6 +2,7 @@
 the window next opens, or on Restart now, never while a short is being made or Twitch is being checked."""
 import csv
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -55,9 +56,32 @@ def _watch():
         time.sleep(CHECK_EVERY)
 
 
+def velopack_verb(command_line):
+    """What Velopack's Update.exe was started to do, from its command line: "apply" swaps versions and stops
+    every Clips process; "patch" only rebuilds a downloaded update from its deltas, beside a running Clips."""
+    m = re.match(r'\s*(?:"[^"]*"|\S+)\s+(\S+)', command_line or "")
+    return m.group(1).lower() if m else ""
+
+
+def _command_line(handle):
+    """A process's command line (Windows 8.1 and later), or None if Windows won't say."""
+    import ctypes
+    ntdll, size = ctypes.windll.ntdll, ctypes.c_ulong(0)
+    ntdll.NtQueryInformationProcess(handle, 60, None, 0, ctypes.byref(size))  # 60: ProcessCommandLineInformation
+    if not size.value:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    if ntdll.NtQueryInformationProcess(handle, 60, buf, size, ctypes.byref(size)) != 0:
+        return None
+    length = int.from_bytes(buf.raw[:2], "little")  # a UNICODE_STRING whose text follows it in buf
+    pointer = ctypes.c_void_p.from_buffer(buf, ctypes.sizeof(ctypes.c_void_p)).value
+    return ctypes.wstring_at(pointer, length // 2) if pointer else ""
+
+
 def _updater_running():
     """True while Velopack's updater for this install runs: it stops every Clips process before and after
-    it swaps versions. If Windows won't say, it counts as running."""
+    it swaps versions. A download that rebuilds an update from deltas runs it as "patch", which stops
+    nothing. If Windows won't say, it counts as running."""
     import ctypes
     from ctypes import wintypes
     mine = os.path.normcase(os.path.join(ROOT, "Update.exe"))
@@ -75,7 +99,7 @@ def _updater_running():
             buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
             if not ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                 return True
-            if os.path.normcase(buf.value) == mine:
+            if os.path.normcase(buf.value) == mine and velopack_verb(_command_line(h)) != "patch":
                 return True
         finally:
             ctypes.windll.kernel32.CloseHandle(h)

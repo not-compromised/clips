@@ -465,6 +465,24 @@ class Watcher(Window):
         self.assertEqual([a for a in ran if a[1] != "/query"], [["schtasks", "/delete", "/tn", app.BACKUP_TASK, "/f"]])
 
 
+class TheUpdater(unittest.TestCase):
+    def test_a_download_rebuilding_an_update_is_not_an_update_going_in(self):
+        root = r'"C:\Users\Kyle\AppData\Local\Clips\Update.exe"'
+        self.assertEqual(updates.velopack_verb(root + r' patch --old C:\p\Clips-0.1.0-full.nupkg --output x'), "patch")
+        self.assertEqual(updates.velopack_verb(root + " apply --waitPid 4242 --restart"), "apply")
+        self.assertEqual(updates.velopack_verb(None), "")  # Windows wouldn't say: not taken for a download
+
+    @unittest.skipUnless(os.name == "nt", "reads a Windows process's command line")
+    def test_a_process_command_line_is_read_from_windows(self):
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, os.getpid())
+        try:
+            line = updates._command_line(h)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+        self.assertIn(os.path.basename(sys.executable).lower(), line.lower())
+
+
 class TheDailyBackup(unittest.TestCase):
     def test_the_installed_backup_copies_the_installed_data(self):
         with tempfile.TemporaryDirectory() as local:

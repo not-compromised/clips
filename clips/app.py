@@ -221,7 +221,7 @@ def watcher_runs_this_copy():
     """The watcher task made for another copy of Clips (the one before the installer) runs this one from now
     on. The task is made again from its own XML with only the program changed, so its times and its on or
     off stay; schtasks /change /tr would ask for the account's password."""
-    xml = _watcher_xml()
+    xml = before = _watcher_xml()
     if xml is None or watcher_program(xml) == os.path.normcase(WATCH_EXE):
         return
     action = f"<Command>{html.escape(WATCH_EXE)}</Command><Arguments>{html.escape(WATCH_ARGS)}</Arguments>"
@@ -230,6 +230,8 @@ def watcher_runs_this_copy():
     os.makedirs(shorts.STATE, exist_ok=True)
     with open(path, "w", encoding="utf-16") as f:
         f.write(xml)
+    if _watcher_xml() != before:
+        return  # switched on or off meanwhile: the next start points it
     p = _run(["schtasks", "/create", "/tn", TASK, "/xml", path, "/f"])
     if p.returncode != 0:
         shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")

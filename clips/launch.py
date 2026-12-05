@@ -18,8 +18,6 @@ def main():
         .on_before_uninstall_fast_callback(leaving).run()
     import shorts
     import updates
-    if restarted:
-        updates.release()
     if updates.updating():
         if len(sys.argv) > 1:
             print("Clips is putting in an update. Try again in a couple of minutes.", file=sys.stderr)

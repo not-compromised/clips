@@ -99,9 +99,34 @@ class MovingOver(unittest.TestCase):
         self.assertFalse(os.path.exists(self.data))
 
 
+def claimed():
+    """What another process would see: whether updating.lock is held."""
+    import fcntl
+    with open(os.path.join(shorts.STATE, "updating.lock"), "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
+class AnotherProcessClaims:
+    def __enter__(self):
+        import fcntl
+        os.makedirs(shorts.STATE, exist_ok=True)
+        self.f = open(os.path.join(shorts.STATE, "updating.lock"), "a+")
+        fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
 class Updating(Window):
     def setUp(self):
         super().setUp()
+        self.addCleanup(updates._let_go)
         self.handed = []
         self.closed = []
 
@@ -125,7 +150,7 @@ class Updating(Window):
         self.assertTrue(self.api.restart_to_update()["ok"])
         self.assertEqual(self.handed, [("1.0.1 package", True, True)])
         self.assertEqual(self.closed, [True])
-        self.assertTrue(updates.updating())
+        self.assertTrue(claimed())
 
     def test_no_update_while_a_short_is_being_made(self):
         app._jobs["1"] = {"label": "Make", "state": "running", "line": "", "key": "Abc-123", "step": 0, "started": 0}
@@ -138,7 +163,7 @@ class Updating(Window):
         self.stub(updates, _others=lambda: [["clips-cli.exe", "4242"]])
         self.assertFalse(self.api.restart_to_update()["ok"])
         self.assertEqual((self.handed, self.closed), ([], []))
-        self.assertFalse(updates.updating())
+        self.assertFalse(claimed())
 
     def test_no_update_while_twitch_is_being_checked(self):
         self.stub(app.shorts, checking=lambda: True)
@@ -158,7 +183,7 @@ class Updating(Window):
         r = self.api.restart_to_update()
         self.assertFalse(r["ok"])
         self.assertIn("couldn't start", r["error"])
-        self.assertFalse(updates.updating())
+        self.assertFalse(claimed())
         self.assertTrue(self.api.restart_to_update()["ok"])
         self.assertEqual(self.handed, [("1.0.1 package", True, True)])
 
@@ -181,6 +206,7 @@ class Updating(Window):
 class OpeningWithAnUpdateWaiting(Window):
     def setUp(self):
         super().setUp()
+        self.addCleanup(updates._let_go)
         self.applied = []
 
         class Pending:
@@ -204,7 +230,7 @@ class OpeningWithAnUpdateWaiting(Window):
         self.stub(updates, _others=lambda: [["Clips.exe", "4242"]])
         updates.apply_waiting()
         self.assertEqual(self.applied, [])
-        self.assertFalse(updates.updating())
+        self.assertFalse(claimed())
 
     def test_not_while_twitch_is_being_checked(self):
         self.stub(shorts, checking=lambda: True)
@@ -212,35 +238,25 @@ class OpeningWithAnUpdateWaiting(Window):
         self.assertEqual(self.applied, [])
 
     def test_a_second_window_leaves_an_update_another_one_is_putting_in(self):
-        os.makedirs(app.shorts.STATE, exist_ok=True)
-        write(os.path.join(app.shorts.STATE, "updating"), "4242")
-        updates.apply_waiting()
-        self.assertEqual(self.applied, [])
-        self.assertTrue(updates.updating())
-
-    def claimed_long_ago(self):
-        write(os.path.join(app.shorts.STATE, "updating"), "4242")
-        old = time.time() - updates.GRACE - 1
-        os.utime(os.path.join(app.shorts.STATE, "updating"), (old, old))
-
-    def test_a_claim_whose_updater_is_gone_is_taken_over(self):
-        self.claimed_long_ago()
-        updates.apply_waiting()
-        self.assertEqual(self.applied, ["1.0.2"])
+        with AnotherProcessClaims():
+            self.assertTrue(updates.updating())
+            updates.apply_waiting()
+            self.assertEqual(self.applied, [])
+        self.assertFalse(updates.updating())
 
     def test_nothing_starts_however_long_the_updater_takes(self):
-        self.claimed_long_ago()
         self.stub(updates, _updater_running=lambda: True)
         self.assertTrue(updates.updating())
         updates.apply_waiting()
         self.assertEqual(self.applied, [])
 
-    def test_backing_off_never_removes_another_process_claim(self):
-        write(os.path.join(app.shorts.STATE, "updating"), "4242")
-        updates.release(os.getpid())
-        self.assertTrue(updates.updating())
-        updates.release()
-        self.assertFalse(updates.updating())
+    def test_a_claimer_that_backs_off_lets_go(self):
+        self.stub(updates, _others=lambda: [["clips-cli.exe", "4242"]])
+        updates.apply_waiting()
+        self.assertFalse(claimed())
+        self.stub(updates, _others=lambda: [])
+        updates.apply_waiting()
+        self.assertEqual(self.applied, ["1.0.2"])
 
     def test_not_again_when_velopack_just_opened_it_after_a_swap(self):
         updates.apply_waiting(restarted=True)
@@ -336,13 +352,21 @@ class Watcher(Window):
         ran = self.schtasks(r"C:\old\pythonw.exe")
         app.watcher_runs_this_copy()
         path = os.path.join(app.shorts.STATE, "watcher-task.xml")
-        self.assertEqual(ran[1:], [["schtasks", "/create", "/tn", app.TASK, "/xml", path, "/f"]])
+        self.assertEqual(ran[2:], [["schtasks", "/create", "/tn", app.TASK, "/xml", path, "/f"]])
         with open(path, encoding="utf-16") as f:
             made = f.read()
         self.assertIn("<Enabled>false</Enabled>", made)
         self.assertEqual(app.watcher_program(made), os.path.normcase(app.WATCH_EXE))
         self.assertEqual(made.count("<Arguments>"), 1)
         self.assertNotIn("C:\\old", made)
+
+    def test_a_watcher_switched_meanwhile_is_left_for_the_next_start(self):
+        ran = self.schtasks(r"C:\old\pythonw.exe")
+        answers = [task_runs(r"C:\old\pythonw.exe"), task_runs(r"C:\old\pythonw.exe")]
+        answers[1].stdout = answers[1].stdout.replace("<Enabled>false</Enabled>", "<Enabled>true</Enabled>")
+        self.stub(app, _run=lambda args: ran.append(args) or (answers.pop(0) if answers else task_runs("")))
+        app.watcher_runs_this_copy()
+        self.assertEqual([a[1] for a in ran], ["/query", "/query"])
 
     def test_a_watcher_already_running_this_copy_is_left_alone(self):
         ran = self.schtasks(app.WATCH_EXE)

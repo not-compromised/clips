@@ -1,5 +1,6 @@
 /* One meaning per colour: red = the main thing to press; yellow = where you are and what you picked;
-   green = done (sent, posted, on); orange = something went wrong. Everything else is grey or white. */
+   green = done (finished, posted); orange = something went wrong. Everything else is grey or white.
+   Everything that can be clicked is at least 32 px tall. */
 :root {
   color-scheme: dark;
   --bg: #111214; --panel: #1a1b1f; --panel2: #23252b; --line: #34363e; --line2: #565a65;
@@ -15,26 +16,31 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn { min-height: 32px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 12px; cursor: pointer; white-space: nowrap; }
 .btn:hover:not(:disabled):not([aria-disabled=true]) { border-color: var(--text); background: #2c2e36; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn.primary:hover:not(:disabled):not([aria-disabled=true]) { background: #ec2a31; border-color: #fff; }
+.btn.primary:hover:not(:disabled):not([aria-disabled=true]) { background: #b5161c; border-color: #fff; }
 /* Not usable yet: dashed edge and grey words, so it is not told apart by shade alone. */
 .btn:disabled, .btn[aria-disabled=true] { cursor: default; background: transparent; border: 1px dashed var(--line2); color: var(--muted); font-weight: 400; }
 .btn.quiet { background: transparent; }
 .btn.done { border-color: var(--ok); color: var(--ok); }
 input, textarea, select { min-height: 32px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 5px 10px; min-width: 0; }
 input::placeholder, textarea::placeholder { color: var(--muted); }
-.linkbtn { background: none; border: 0; color: var(--text); text-decoration: underline; cursor: pointer; font-size: 12px; padding: 2px; min-height: 26px; }
+.linkbtn { background: none; border: 0; color: var(--text); text-decoration: underline; cursor: pointer; font-size: 12px; padding: 2px; min-height: 32px; }
 
-header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); flex: none; }
+header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); flex: none; position: relative; z-index: 25; }
 h1 { margin: 0 4px 0 0; font-size: 20px; letter-spacing: .5px; }
-.make { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.make { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; position: relative; }
+/* What making a short does, in view while the link box, the big-text box or Add file… is in use. */
+.makehint { display: none; position: absolute; top: calc(100% + 8px); left: 0; width: min(620px, 100%, calc(100vw - 440px)); padding: 10px 12px; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 10px 30px #000a; font-size: 13px; line-height: 1.45; pointer-events: none; }
+.makehint b { display: block; margin-bottom: 2px; }
+.make:focus-within .makehint, .make:has(#choose:hover) .makehint, .make:has(input:hover) .makehint { display: block; }
 .make .link { flex: 2 1 80px; } .make .title { flex: 1 1 70px; }
 .watch { display: flex; align-items: center; gap: 8px; }
 .watchtext { display: flex; flex-direction: column; line-height: 1.25; white-space: nowrap; }
 .watchtext b { font-size: 13px; } .watchtext span { font-size: 12px; color: var(--muted); }
-.switch { position: relative; width: 48px; height: 28px; flex: none; cursor: pointer; border: 0; padding: 0; border-radius: 14px; background: #55585f; }
-.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .15s; }
-.switch[aria-checked=true] { background: var(--ok); }
-.switch[aria-checked=true]::after { left: 23px; }
+.switch { position: relative; width: 52px; height: 32px; flex: none; cursor: pointer; border: 0; padding: 0; border-radius: 14px; background: #55585f; }
+.switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .15s; }
+.switch[aria-checked=true] { background: var(--text); }
+.switch[aria-checked=true]::after { background: var(--bg); }
+.switch[aria-checked=true]::after { left: 24px; }
 
 .strip { flex: none; display: grid; gap: 4px; padding: 0 16px; max-height: 30vh; overflow-y: auto; }
 .strip:not(:empty) { padding-top: 8px; }
@@ -42,7 +48,7 @@ h1 { margin: 0 4px 0 0; font-size: 20px; letter-spacing: .5px; }
 .note-row b { white-space: nowrap; }
 .note-row span { flex: 1; min-width: 0; }
 .note-row.error { border-color: var(--warn); } .note-row.error b { color: var(--warn); }
-.note-row .btn { min-height: 30px; }
+.note-row .btn { min-height: 32px; }
 
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 272px auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 12px 16px; }
 aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: 8px; overflow: hidden; }
@@ -56,7 +62,7 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .listhead { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
 .listhead:empty { display: none; }
 .picks { display: flex; gap: 4px; }
-.picks select { flex: 1; min-height: 28px; font-size: 12px; padding: 1px 4px; }
+.picks select { flex: 1; min-height: 32px; font-size: 12px; padding: 1px 4px; }
 .list { list-style: none; margin: 0; padding: 0 2px 0 0; overflow: hidden auto; flex: 1; min-height: 60px; display: flex; flex-direction: column; gap: 4px; }
 .item { flex: none; width: 100%; display: flex; gap: 8px; align-items: flex-start; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px; cursor: pointer; }
 .item:hover { border-color: var(--text); }
@@ -72,6 +78,7 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .chip.ov { font-weight: 700; }
 .chip.ok { border-color: var(--ok); color: var(--ok); }
 .chip.busy { font-style: italic; border-color: var(--text); }
+.chip.warn { border-color: var(--warn); color: var(--warn); font-weight: 600; }
 
 .pf { display: grid; gap: 3px; }
 .jobs { display: grid; gap: 4px; flex: 0 1 auto; min-height: 0; max-height: 34%; overflow: hidden auto; align-content: start; }
@@ -80,8 +87,10 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .job span { color: var(--muted); }
 .job .bar { height: 5px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
 .job .bar i { display: block; height: 100%; background: var(--text); transition: width .4s; }
-.job .top { display: flex; flex-wrap: wrap; gap: 0 6px; justify-content: space-between; align-items: flex-start; }
-.job .linkbtn { flex: none; min-height: 24px; padding: 0 2px; }
+.job .top { display: flex; gap: 0 6px; justify-content: space-between; align-items: baseline; }
+.job .top .nowrap { color: var(--text); font-variant-numeric: tabular-nums; }
+.job .row { gap: 6px; margin-top: 2px; }
+.job .btn { min-height: 32px; padding: 2px 10px; font-size: 12px; }
 .job.failed { border-color: var(--warn); } .job.failed b { color: var(--warn); } .job.failed span { color: var(--text); }
 .job.done b { color: var(--ok); }
 
@@ -89,13 +98,17 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .toasts:empty { display: none; }
 .listfoot { display: grid; gap: 2px; font-size: 12px; color: var(--muted); flex: none; }
 .listfoot p { margin: 0; }
-.listfoot .links { display: flex; gap: 12px; }
-.listfoot summary { cursor: pointer; min-height: 24px; color: var(--text); }
+.listfoot .links { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.listfoot summary { cursor: pointer; min-height: 32px; line-height: 32px; color: var(--text); }
 .listfoot .aside { max-height: 22vh; overflow-y: auto; display: grid; justify-items: start; }
 .listfoot .aside .linkbtn { text-align: left; overflow-wrap: anywhere; }
 
 .stage { min-height: 0; display: flex; justify-content: center; }
+.pcol { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .player { position: relative; height: 100%; aspect-ratio: 9 / 16; max-width: 42vw; background: #000; border-radius: 12px; overflow: hidden; }
+.vchanges { margin: 0; padding: 0 2px 0 16px; font-size: 12px; line-height: 1.35; color: var(--muted); display: grid; gap: 2px; overflow-y: auto; min-height: 0; }
+.vchanges:empty { display: none; }
+.vchanges .h { list-style: none; margin-left: -16px; color: var(--text); font-weight: 600; }
 .player video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .veil { position: absolute; inset: 0 0 auto 0; padding: 8px 10px; text-align: center; background: #000d; font-size: 13px; }
 .veil:empty { display: none; }
@@ -105,9 +118,12 @@ aside { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap:
 .panel { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; max-width: 520px; padding-right: 4px; }
 .panel > * { flex: none; }
 .panel > .head { position: sticky; top: 0; z-index: 2; background: var(--bg); padding-bottom: 2px; }
+.head .next { margin: 4px 0 0; font-size: 13px; line-height: 1.35; color: var(--text); }
+.head .next .lead { color: var(--text); }
+.meta .place { color: var(--text); font-weight: 600; }
 .head h2 { margin: 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--muted); }
-details.said summary { cursor: pointer; color: var(--text); min-height: 28px; line-height: 28px; }
+details.said summary { cursor: pointer; color: var(--text); min-height: 32px; line-height: 32px; }
 details.said[open] { flex-basis: 100%; }
 details.said p { margin: 2px 0 0; font-size: 13px; color: var(--text); max-height: 96px; overflow-y: auto; }
 .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
@@ -118,6 +134,12 @@ details.said p { margin: 2px 0 0; font-size: 13px; color: var(--text); max-heigh
 .flabel { font-size: 12px; font-weight: 600; margin-bottom: -5px; }
 .flabel span { font-weight: 400; color: var(--muted); margin-left: 4px; }
 .err { color: var(--warn); font-size: 13px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.err span { flex: 1; }
+.box.warn { border-color: var(--warn); }
+.box.warn h3 { color: var(--warn); }
+.box .when { color: var(--muted); }
+p.need { margin: 0; font-size: 12px; color: var(--muted); }
+textarea.note.ask { border-color: var(--yellow); }
 #activityBtn.attention { border-color: var(--warn); }
 .short { display: none; }
 /* Many shorts: shorter rows, the game is in the tooltip. */
@@ -127,14 +149,25 @@ details.said p { margin: 2px 0 0; font-size: 13px; color: var(--text); max-heigh
 .list.compact .item .t { line-height: 1.2; -webkit-line-clamp: 1; }
 .list.compact .chip { line-height: 14px; }
 .scores { display: grid; gap: 3px; }
-.score { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: 8px; border-radius: 8px; padding: 1px 2px 1px 5px; border-left: 4px solid transparent; }
-.score.cur { background: var(--panel2); border-left-color: var(--yellow); }
+/* The row the number keys change: a yellow tab with an arrow in it, so it isn't told by colour alone. */
+.score { position: relative; display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: 8px; border-radius: 8px; padding: 1px 2px 1px 18px; }
+.score::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 13px; border-radius: 4px; }
+.score.cur { background: var(--panel2); }
+.score.cur::before { content: "▶"; background: var(--yellow); color: #111; font-size: 9px; display: flex; align-items: center; justify-content: center; }
+/* While he types in a box the number keys type there, so no row is marked for them. */
+body:has(textarea:focus, input:focus, select:focus) .score.cur { background: transparent; }
+body:has(textarea:focus, input:focus, select:focus) .score.cur::before { content: ""; background: transparent; }
+body:has(textarea:focus, input:focus, select:focus) .score.cur .lab { color: var(--muted); font-weight: 400; }
+/* In the note: the keys line shows only what works there. */
+.keys .escnote { display: none; }
+.panel:has(textarea.note:focus) .keys .escnote { display: inline; }
+.panel:has(textarea.note:focus) .keys .kall { display: none; }
 .score.missing { background: #3a2a12; }
 .score.missing .lab::after { content: " •"; color: var(--warn); }
 .score .lab { font-size: 13px; color: var(--muted); }
 .score.cur .lab, .score.overall .lab { color: var(--text); font-weight: 700; }
 .dots { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px; }
-.dots button { height: 30px; border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 0; font-size: 12px; cursor: pointer; color: var(--muted); }
+.dots button { height: 32px; border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 0; font-size: 12px; cursor: pointer; color: var(--muted); }
 .dots button:hover { border: 2px solid var(--text); color: var(--text); }
 .dots button.lit { background: #41434c; color: var(--text); }
 .dots button.sel { background: var(--yellow); color: #111; border-color: var(--yellow); font-weight: 800; }
@@ -146,7 +179,8 @@ textarea.caption { height: 52px; }
 .judge .finish textarea.note { height: 52px; }
 details.fix { display: block; }
 details.fix > * + * { margin-top: 8px; }
-details.fix summary { cursor: pointer; font-size: 13px; font-weight: 600; min-height: 28px; line-height: 28px; }
+details.fix summary { cursor: pointer; font-size: 13px; font-weight: 600; min-height: 32px; line-height: 32px; }
+.box.fix:not([open]) { padding-top: 0; padding-bottom: 0; }
 .foot { border-top: 1px solid var(--line); padding-top: 8px; }
 .tline { display: flex; gap: 4px; align-items: baseline; min-width: 0; }
 .tline .t { min-width: 0; }
@@ -160,8 +194,14 @@ details.fix summary { cursor: pointer; font-size: 13px; font-weight: 600; min-he
 .row.field .grow { flex: 1 1 60px; }
 .btn.wide { min-height: 38px; white-space: normal; }
 .hint { font-size: 12px; color: var(--muted); }
-.keys { display: grid; gap: 6px; }
-.keys b { display: inline-block; width: 40px; color: var(--text); }
+.keys { font-size: 12px; }
+/* The keys and the "More…" fold share the last row; an open fold takes the whole width. */
+.tail { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.tail .keys { flex: 1 1 auto; }
+.tail details.fix { flex: 0 0 auto; }
+.tail details.fix[open] { flex-basis: 100%; }
+.tail details.fix:not([open]) { padding: 0 12px; }
+details.said ul.changes { margin: 2px 0 0; padding-left: 18px; font-size: 13px; color: var(--text); }
 kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; color: var(--text); }
 .saved { font-size: 12px; color: var(--ok); }
 .sum { display: grid; grid-template-columns: repeat(6, auto); justify-content: space-between; gap: 0 4px; font-size: 12px; color: var(--muted); }
@@ -173,7 +213,8 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .blank b { display: block; color: var(--text); font-size: 18px; margin-bottom: 8px; }
 .blank:empty { display: none; }
 
-.activity { position: fixed; right: 16px; top: 56px; width: min(520px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
+/* Over the list and the video, so the short's next step and its buttons stay in view. */
+.activity { position: fixed; left: 304px; top: 56px; width: min(440px, calc(100vw - 304px - 410px)); max-height: calc(100vh - 70px); overflow-y: auto; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
 .activity h3 { margin: 0; font-size: 13px; }
 .activity p { margin: 0; font-size: 13px; color: var(--muted); }
 .activity ul { margin: 0; padding: 0; list-style: none; font-size: 13px; display: grid; gap: 3px; overflow-wrap: anywhere; }
@@ -182,7 +223,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .drow span { color: var(--muted); }
 
 .toast { display: flex; flex: none; gap: 8px; align-items: center; justify-content: space-between; flex: none; background: var(--text); color: var(--bg); border-radius: 8px; padding: 6px 6px 6px 10px; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
-.toast .btn { background: var(--bg); color: var(--text); border-color: var(--bg); min-height: 30px; padding: 2px 10px; }
+.toast .btn { background: transparent; color: var(--bg); border-color: var(--bg); min-height: 32px; padding: 2px 10px; }
 
 .dropveil { position: fixed; inset: 0; z-index: 40; background: #111214ee; display: flex; align-items: center; justify-content: center; text-align: center; border: 3px dashed var(--text); pointer-events: none; }
 .dropveil b { font-size: 24px; }
@@ -190,13 +231,14 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 /* Smaller windows: the queue and the video get slimmer so the score buttons keep their size. */
 @media (max-width: 1060px) {
   h1 { display: none; }
+  .activity { left: 194px; width: calc(100vw - 194px - 412px); }
   header { gap: 8px; padding: 8px 10px; }
   .make .btn, #activityBtn { padding: 4px 8px; }
   .watchtext span, #activityCount .long, .post .btn .long { display: none; }
   main { grid-template-columns: 176px auto minmax(356px, 1fr); gap: 8px; padding: 8px 10px; }
   .strip { padding: 0 10px; }
   .tabs { flex-direction: column; }
-  .tab { min-height: 24px; }
+  .tab { min-height: 32px; }
   .tabs { gap: 2px; }
   aside { gap: 6px; }
   .item { gap: 6px; }
@@ -207,24 +249,27 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .panel { gap: 6px; }
   .box { padding: 8px; gap: 6px; }
   .box .tip, .box h3 span.tip { display: none; }
-  .next .long { display: none; }
-  .next .short { display: inline; }
+  .keytip .long, .talk .long, .tail .long, .meta .long, .need .long, .fin .long, .chip .long, .head .next .long { display: none; }
+  .keytip .short, .talk .short, .tail .short, .meta .short, .need .short, .fin .short, .chip .short, .head .next .short { display: inline; }
   .post .btn .short { display: inline; }
   .post .btn .long { display: none; }
   .item .len { display: none; }
-  .score { grid-template-columns: 56px minmax(0, 1fr); gap: 4px; padding-left: 2px; }
+  .score { grid-template-columns: 56px minmax(0, 1fr); gap: 4px; padding-left: 16px; }
+  .score::before { width: 12px; }
   .score .lab { font-size: 12px; }
   .dots { gap: 2px; }
-  .dots button { height: 28px; border-radius: 4px; }
+  .dots button { border-radius: 4px; }
   .head h2 { font-size: 15px; }
   .panel .row .btn { padding: 4px 8px; }
   .post .row { gap: 4px; }
   .post .row .btn { padding: 4px 6px; }
 }
 @media (max-width: 860px) {
+  .activity { left: 152px; width: calc(100vw - 152px - 408px); }
   main { grid-template-columns: 134px auto minmax(356px, 1fr); gap: 6px; padding: 6px 8px; }
   .player { max-width: calc(100vw - 530px); }
-  .score { grid-template-columns: 50px minmax(0, 1fr); gap: 2px; border-left-width: 3px; }
+  .score { grid-template-columns: 52px minmax(0, 1fr); gap: 2px; padding-left: 14px; }
+  .score::before { width: 11px; }
   .panel { padding-right: 0; }
   .box { padding: 6px; }
   .thumb, .list.compact .thumb { width: 22px; height: 39px; }
@@ -234,15 +279,26 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .make .title { flex-basis: 50px; }
 }
 @media (max-height: 640px) {
-  .keys { display: none; }
   .head h2 { line-height: 1.2; }
+  /* The note shows two lines; a longer note scrolls inside its box, so nothing around it is covered. */
+  .judge textarea.note { font-size: 12px; line-height: 14px; }
+  .box .ends .grp { flex: 1 1 auto; }
+  .box .ends .grp:not(.said) > .hint { display: none; }
+  .box .ends .talk { border-top: 0; padding-top: 0; }
+  .box .ends .talk.said { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 4px; }
+  .post .row .btn { font-size: 13px; }
+  /* A message under the header takes a row: the box headings step back so the panel still fits. */
+  body:has(.note-row.error) .panel .box.post > h3 { display: none; }
+  body:has(.note-row.error) .strip:not(:empty) { padding-top: 4px; }
+  body:has(.note-row.error) .panel:has(.box.post) .head .meta details.said { display: none; }
   .score { padding-top: 0; padding-bottom: 0; }
   .scores { gap: 1px; }
   .finish { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
   .finish textarea.note { height: 100%; min-height: 34px; }
   .finish .btn.wide { min-height: 34px; font-size: 12px; line-height: 1.25; padding: 2px 4px; }
   textarea.note { height: 34px; }
-  .judge textarea.note, .post textarea.caption, .judge .finish textarea.note { height: 30px; min-height: 30px; padding: 3px 8px; }
+  .judge textarea.note, .judge .finish textarea.note { height: 34px; min-height: 34px; padding: 3px 8px; }
+  .post textarea.caption { height: 40px; min-height: 40px; line-height: 16px; padding: 3px 8px; font-size: 12px; }
   .post textarea.posttitle { height: 36px; line-height: 14px; font-size: 12px; padding: 3px 8px; }
   .flabel .long, .keytip .long { display: none; }
   .listfoot .linkbtn .long { display: none; }
@@ -254,29 +310,29 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   .list { min-height: 88px; }
   .list.compact .item .t { -webkit-line-clamp: 2; }
   .list.compact .thumb, .item .thumb { display: block; width: 18px; height: 32px; }
-  .jobs { max-height: 44%; }
-  .jobs:has(.job) { min-height: 84px; }
+  .jobs { max-height: 30%; }
+  .jobs:has(.job) { min-height: 64px; }
   /* With a failure and messages up, the list and the jobs give way; the links at the bottom stay. */
-  .jobs:has(.failed) { min-height: 72px; flex: 1 1 128px; }
-  aside:has(.failed) .list { min-height: 40px; }
-  aside:has(.toast, .job) .listfoot p, aside:has(.toast, .job) .next { display: none; }
+  .jobs:has(.failed) { min-height: 72px; max-height: 34%; }
+  aside:has(.failed) .list { min-height: 88px; }
+  aside:has(.toast, .job) .listfoot p { display: none; }
   .toasts { max-height: 40%; }
-  .listfoot .links { flex-wrap: nowrap; justify-content: space-between; }
+  .listfoot .links { justify-content: space-between; }
   .job { gap: 0; padding: 3px 6px; }
   .job .bar { display: none; }
   .toast { flex-direction: row; font-size: 12px; padding: 3px 3px 3px 6px; gap: 3px; line-height: 1.2; }
-  .toast .btn { padding: 2px 6px; min-height: 26px; }
+  .toast .btn { padding: 2px 6px; min-height: 32px; }
   .toast .long { display: none; }
   .panel { gap: 3px; }
-  .judge textarea.note, .post textarea.caption { height: 28px; min-height: 28px; }
+  .head .next { font-size: 12px; line-height: 1.3; margin-top: 2px; }
   .box.judge, .box.post { padding-top: 3px; padding-bottom: 3px; gap: 3px; }
   .head h2 { line-height: 1.15; }
   .box { padding-top: 5px; padding-bottom: 5px; gap: 5px; }
-  .panel .btn { min-height: 28px; }
+
   .box h3 { font-size: 12px; }
   .listfoot { gap: 0; line-height: 1.25; }
   .listfoot .links { gap: 8px; flex-wrap: wrap; }
-  .listfoot .linkbtn, .listfoot summary { min-height: 24px; }
+  .listfoot .linkbtn, .listfoot summary { min-height: 32px; }
   .item .t { -webkit-line-clamp: 2; font-size: 12px; }
 }
 
@@ -285,8 +341,9 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .box.final .changes { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: grid; gap: 2px; }
 
 /* An A/B pair: both versions side by side; the one the score rows change has a yellow edge. */
-.stage.pair { gap: 10px; }
-.stage.pair .player { height: auto; max-height: 100%; flex: 1 1 0; max-width: 24vw; align-self: flex-start; border: 2px solid transparent; }
+.stage.pair { gap: 10px; align-items: flex-start; }
+.stage.pair .pcol { height: 100%; flex: 1 1 0; min-width: 0; max-width: min(24vw, calc((100vh - 210px) * 0.5625)); gap: 6px; }
+.stage.pair .player { width: 100%; height: auto; max-width: none; flex: none; border: 2px solid transparent; }
 .stage.pair .player.on { border-color: var(--yellow); }
 .stage.pair .bigplay { display: none; }
 .tag { position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 6px; background: #000c; font-size: 13px; font-weight: 600; pointer-events: none; }
@@ -296,6 +353,18 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .side { flex: 1; display: flex; gap: 6px; align-items: baseline; min-height: 34px; padding: 4px 10px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; cursor: pointer; text-align: left; }
 .side b { font-size: 15px; } .side span { flex: 1; font-size: 12px; color: var(--muted); } .side i { font-style: normal; font-size: 12px; }
 .side.on { border-color: var(--yellow); box-shadow: inset 0 -3px 0 var(--yellow); }
+.box h3 span.ttl { font-weight: 700; font-size: 13px; color: var(--text); text-align: left; }
+.box h3 .now { background: var(--yellow); color: #111; border-radius: 4px; padding: 0 5px; }
 .box .changes { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: grid; gap: 2px; }
-.row.talk { border-top: 1px solid var(--line); padding-top: 6px; }
-.pick input { min-width: 120px; }
+/* Finished… and Work on it in T3: one under the other, side by side in a short window. */
+.ends { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.ends .grp { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-width: 0; }
+.ends .talk { border-top: 1px solid var(--line); padding-top: 6px; }
+.row.pick input.grow { flex: 1 1 80px; min-width: 80px; }
+.box h3 span.ttl { white-space: nowrap; }
+.drow span.bad, .job b.bad, .talk.bad .hint { color: var(--warn); }
+.nowrap { white-space: nowrap; }
+/* Enter pressed once on a pick: the button waits for the second, with a white ring. */
+.btn.armed { outline: 3px solid var(--text); outline-offset: 2px; }
+/* While he is making a short in the header, Make short is the one red button. */
+body.making .panel .btn.primary:not(:disabled):not([aria-disabled=true]) { background: var(--panel2); border-color: var(--line2); color: var(--text); }

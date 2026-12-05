@@ -241,7 +241,9 @@ class Rounds(Window):
 
     def setUp(self):
         super().setUp()
-        self.stub(app, REEDITS=os.path.join(self.tmp.name, "state", "reedits.json"))
+        # TRIAL keeps state() from starting its own send in the background, which could hold the
+        # sending lock when a test calls _send_due itself. The wake-up is stubbed below either way.
+        self.stub(app, REEDITS=os.path.join(self.tmp.name, "state", "reedits.json"), TRIAL=True)
         self.woken = []
         self.wake(lambda service, body, what: self.woken.append((service, body)) or None)
         self.short("Clip one", LINK)
@@ -310,6 +312,98 @@ class Rounds(Window):
         self.assertEqual(item["note"], "better hook please")
         self.assertFalse(item["changes"])
         self.assertEqual(item["rounds"], [])
+
+    def test_undo_pressed_while_it_goes_to_t3_is_refused(self):
+        """The minute is up and the app is waking T3: an Undo in that moment must not report the
+        scores and note back while the re-edit still goes."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        self.due_now()
+        undo = []
+        self.wake(lambda service, body, what: undo.append(self.api.take_back("Abc-123")) or None)
+        self.api._send_due()
+        self.assertFalse(undo[0]["ok"])
+        self.assertEqual(self.edits()[0]["status"], "sent")
+        self.assertTrue(self.item()["changes"])
+
+    def test_a_t3_run_that_takes_it_during_the_wake_up_keeps_it(self):
+        """A T3 run already going can claim the re-edit ("working") before the wake-up answers; the
+        answer must not put it back to "sent" for another run to take."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        self.due_now()
+
+        def t3_takes_it(service, body, what):
+            edits = self.edits()
+            edits[0]["status"] = "working"
+            app.save_reedits(edits)
+        self.wake(t3_takes_it)
+        self.api._send_due()
+        self.assertEqual(self.edits()[0]["status"], "working")
+
+    def test_a_t3_run_that_takes_the_next_one_of_a_batch_keeps_it(self):
+        """Two re-edits due at once: the first wake-up starts a run that takes the second before the
+        app gets to it. The app must not wake T3 for it again or put it back to "sent"."""
+        self.judge()
+        self.api.send_changes("Abc-123", "Clip one.mp4")
+        edits = self.edits()
+        second = dict(edits[0], id="second", key="Other-1")
+        app.save_reedits(edits + [second])
+        data = app.load_scores()
+        data["Other-1"] = {"changes": "2026-11-30T00:00:00"}
+        app.save_scores(data)
+        self.due_now()
+
+        def t3_takes_the_second(service, body, what):
+            self.woken.append(body)
+            edits = self.edits()
+            for e in edits:
+                if e["id"] == "second":
+                    e["status"] = "working"
+            app.save_reedits(edits)
+        self.wake(t3_takes_the_second)
+        self.api._send_due()
+        self.assertEqual([e["status"] for e in self.edits()], ["sent", "working"])
+        self.assertEqual(len(self.woken), 1)
+
+    def test_a_note_for_a_version_that_moved_away_is_refused(self):
+        """B lost the pick and moved to "other versions": a late note for B must not land anywhere."""
+        self.ab()
+        for name in ("Clip one v2 A.mp4", "Clip one v2 B.mp4"):
+            self.judge(name, which=name[-5], value=7)
+        self.api.pick("Abc-123", "A")
+        before = app.load_scores()
+        r = self.api.note("Abc-123", "Clip one v2 B.mp4", "late B", "B")
+        self.assertFalse(r["ok"])
+        self.assertEqual(app.load_scores(), before)
+        self.assertFalse(self.api.score("Abc-123", "Clip one v2 B.mp4", "Hook", 3, "B")["ok"])
+
+    def test_a_late_note_for_an_older_version_is_refused(self):
+        """Version 2 is on screen and judged; a note for version 1, still in the folder, must not roll the
+        judging back to version 1."""
+        write_short(self.out, "Clip one v2", extra="Version: 2\n")
+        self.judge("Clip one v2.mp4", note="v2 note")
+        before = app.load_scores()
+        r = self.api.note("Abc-123", "Clip one.mp4", "late v1 note")
+        self.assertTrue(r.get("gone"))
+        self.assertEqual(app.load_scores(), before)
+
+    def test_a_late_note_for_an_older_render_of_a_side_is_refused(self):
+        """B was remade as "v2 B (2)": the window shows the newer one, so a note for the first B is refused."""
+        self.ab()
+        os.utime(os.path.join(self.out, "Clip one v2 B.mp4"), ns=(1, 1))
+        write_short(self.out, "Clip one v2 B (2)", extra="Version: 2 B\nStyle: Straight in\n")
+        self.assertTrue(self.api.note("Abc-123", "Clip one v2 B.mp4", "late", "B").get("gone"))
+        self.assertTrue(self.api.note("Abc-123", "Clip one v2 B (2).mp4", "on screen", "B")["ok"])
+
+    def test_a_note_never_takes_the_judging_back_a_version(self):
+        """Judging stands at version 2; a note for version 1 (its newer file not in the folder yet, say) is
+        refused rather than rolling the judging back."""
+        data = app.load_scores()
+        data["Abc-123"] = {"version": 2, "scores": {"Hook": 9}, "note": "v2 note"}
+        app.save_scores(data)
+        self.assertTrue(self.api.note("Abc-123", "Clip one.mp4", "late v1").get("gone"))
+        self.assertEqual(app.load_scores()["Abc-123"]["note"], "v2 note")
 
     def test_once_with_t3_it_cannot_be_taken_back_or_sent_twice(self):
         self.judge()

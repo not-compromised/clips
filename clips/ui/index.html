@@ -10,10 +10,11 @@
 <header>
   <h1>Clips</h1>
   <form class="make" id="makeForm" autocomplete="off">
-    <input class="link" id="mkLink" placeholder="Clip link, or drop a video" aria-label="Twitch clip link">
+    <input class="link" id="mkLink" placeholder="Twitch clip link, or drop a video" aria-label="Twitch clip link">
     <input class="title" id="mkTitle" maxlength="60" placeholder="Big text (optional)" aria-label="Big text on the video for its first 3 seconds, optional" title="Optional. Big words shown on the video for its first 3 seconds.">
-    <button class="btn primary" id="mkGo" type="submit">Make short</button>
-    <button class="btn" id="choose" type="button" title="Up to 3 minutes: made into a short now. Longer: sent to a T3 thread that picks the moments. You can also drop videos on the window.">Add file…</button>
+    <button class="btn" id="mkGo" type="submit">Make short</button>
+    <button class="btn" id="choose" type="button">Add file…</button>
+    <div class="makehint" id="makehint" role="note"><b>Making a short</b> A Twitch clip link is made into a short now, in about a minute. A video file you add or drop: up to 3 minutes is made now; longer goes to T3, where a thread picks the best moments and makes a short of each. Clips with Twitch's subtitles in them are skipped. Big text is optional: it shows on the video for its first 3 seconds.</div>
   </form>
   <div class="watch" id="watch">
     <button class="switch" id="sw" role="switch" aria-checked="false" aria-label="Watcher"></button>
@@ -31,7 +32,6 @@
       <button class="tab" role="tab" data-tab="judged"><span class="step">2</span>Judged <span class="count" id="nJudged">0</span></button>
       <button class="tab" role="tab" data-tab="posted"><span class="step">3</span>Posted <span class="count" id="nPosted">0</span></button>
     </nav>
-    <p class="next" id="next"></p>
     <div class="listhead" id="listhead"></div>
     <ul class="list" id="list"></ul>
     <div class="jobs" id="jobs" aria-live="polite"></div>
@@ -40,15 +40,21 @@
   </aside>
 
   <section class="stage" id="stage">
-    <div class="player" id="playerA">
-      <video id="video" controls preload="metadata" playsinline></video>
-      <button class="bigplay" id="bigplay" type="button" aria-label="Play">▶</button>
-      <div class="veil" id="veil"></div>
-      <div class="tag" id="tagA"></div>
+    <div class="pcol" id="colA">
+      <div class="player" id="playerA">
+        <video id="video" controls preload="metadata" playsinline></video>
+        <button class="bigplay" id="bigplay" type="button" aria-label="Play">▶</button>
+        <div class="veil" id="veil"></div>
+        <div class="tag" id="tagA"></div>
+      </div>
+      <ul class="vchanges" id="chgA"></ul>
     </div>
-    <div class="player" id="playerB" hidden>
-      <video id="videoB" controls preload="metadata" playsinline></video>
-      <div class="tag" id="tagB"></div>
+    <div class="pcol" id="colB" hidden>
+      <div class="player" id="playerB">
+        <video id="videoB" controls preload="metadata" playsinline></video>
+        <div class="tag" id="tagB"></div>
+      </div>
+      <ul class="vchanges" id="chgB"></ul>
     </div>
   </section>
 
@@ -61,9 +67,10 @@
 <div class="dropveil" id="dropveil" hidden>
   <div>
     <b>Drop to make a short</b>
-    <p>Up to 3 minutes: made now, with the big text from the box above if you typed some.<br>Longer: sent to a T3 thread that picks the moments. Clips with Twitch's subtitles are skipped.</p>
+    <p>Up to 3 minutes: made into a short now, with the big text from the box above (it shows for the first 3 seconds) if you typed some.<br>Longer: sent to T3, where a thread picks the best moments. Clips with Twitch's subtitles in them are skipped.</p>
   </div>
 </div>
+<script src="panel.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

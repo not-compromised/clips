@@ -50,6 +50,7 @@ _lock = threading.Lock()
 _one_at_a_time = threading.Lock()  # each make takes about 2 GB of memory; several dropped files wait in turn
 _asks = {}  # id -> a video file waiting for "remake it?"
 _jobs = {}  # id -> {"label", "state": running|done|failed|skipped, "line", "key", "step", "started"}
+_retry = {}  # job id -> what started it, so a failed one can be tried again from the window
 
 
 def _run(args):
@@ -195,13 +196,13 @@ def task_state():
 PLAIN_LOG = (
     (r"making one: (.+)", lambda m: "Started a short from " + (
         "a clip link" if "twitch" in m[1] else os.path.basename(m[1].replace("\\", "/")))),
-    (r"making: '(.*)' \(", lambda m: f"Started a short: {m[1]}"),
+    (r"making: (['\"])(.*)\1 \(", lambda m: f"Started a short: {m[2]}"),  # repr() quotes: '...', or "..." when the title has an apostrophe
     (r"ready: (.+)", lambda m: "Finished: " + os.path.splitext(re.split(r"[\\/]", m[1])[-1])[0]),
     (r"skipped: (.+)", lambda m: f"Skipped a clip: {m[1]}"),
     (r"(\d+) clips in the last \d+ days, (\d+) to make", lambda m: f"Checked Twitch: {m[1]} clips this week, {m[2]} new"),
-    (r"live on Twitch", lambda m: "You're live: working at lowest priority"),
-    (r"you went live", lambda m: "You went live: carrying on at lowest priority"),
-    (r"could not ask Twitch", lambda m: "Couldn't ask Twitch whether you're live: working at lowest priority"),
+    (r"live on Twitch", lambda m: "You're live: making shorts slowly in the background, so the game keeps its speed"),
+    (r"you went live", lambda m: "You went live: carrying on slowly in the background"),
+    (r"could not ask Twitch", lambda m: "Couldn't ask Twitch whether you're live: working slowly in the background"),
     (r"watcher switched (on|off)", lambda m: f"Watcher switched {m[1]}"),
     (r"failed \(try (\d+) of (\d+)\)", lambda m: f"A clip didn't work (try {m[1]} of {m[2]})"),
     (r"check failed", lambda m: "A check didn't work"),
@@ -210,7 +211,7 @@ PLAIN_LOG = (
 
 
 def plain_log(lines):
-    out = []
+    out, making = [], ""
     for line in lines:
         m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d\s+(.*)", line)
         if not m:
@@ -221,6 +222,14 @@ def plain_log(lines):
                 at = dt.datetime.fromisoformat(m[1])
                 day = "" if at.date() == dt.date.today() else f"{at:%b} {at.day}, "
                 said = words(found)
+                if said.startswith("Started a short: "):  # the watcher's own start; a make from the window
+                    making = said.split(": ", 1)[-1]          # ("Started a short from …") is shown in its own card
+                elif said.startswith(("Finished:", "Skipped")):
+                    making = ""  # that one is over: a later failure is another clip's
+                elif said.startswith("A clip didn't work"):
+                    if making:  # say which one: the clip started last, still unfinished
+                        said = said.replace("A clip didn't work", f"{making[:1].upper()}{making[1:]} didn't work", 1)
+                    making = ""
                 if said.startswith("Finished:"):  # its "Started" line has nothing more to say
                     started = next((i for i in range(len(out) - 1, -1, -1) if "  Started a short" in out[i]), None)
                     if started is not None:
@@ -464,7 +473,7 @@ def start_video_server():
 
 # The sentences the program writes on purpose. Anything else stays in the log.
 OWN_REASONS = ("Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
-               "a moment must be", "the new short was made, but")
+               "a moment must be", "the new short was made, but", "Windows wouldn't start")
 
 
 def why_failed(last):
@@ -473,7 +482,7 @@ def why_failed(last):
     if reason.startswith(OWN_REASONS):
         return reason
     if reason.endswith("is not installed"):
-        return f"a tool it needs is missing ({reason[:-len(' is not installed')]}). Ask your agent."
+        return f"a tool it needs is missing ({reason[:-len(' is not installed')]}). Ask an agent in T3 to fix it."
     if reason.startswith("could not read frames"):
         return "couldn't read that video. It may be damaged."
     if re.search(r"getaddrinfo|urlopen|timed out|connection", reason, re.I):
@@ -482,7 +491,7 @@ def why_failed(last):
         shorts.log(f"a job failed: {last}")
     except OSError:
         pass
-    return "something went wrong in the program. Try once more; if it happens again, ask your agent to look at the log."
+    return "something went wrong in the program. Try once more; if it happens again, ask an agent in T3 to look at the log."
 
 
 class Api:
@@ -506,20 +515,9 @@ class Api:
         found = {}
         for key, versions in files.items():
             s = scores.get(key, {})
-            top = max(v[0] for v in versions)
-            current = sorted((v for v in versions if v[0] == top), key=lambda v: (v[1], v[2]))
-            picked = ((s.get("ab") or {}).get(str(top)) or {}).get("picked")
-            if picked:
-                current = [v for v in current if v[1] == picked] or current[-1:]
-            pair, newest = None, {}
-            for v in current:  # a remade A sits beside the first try as "v2 A (2)": the newest of each counts
-                if v[1] in ("A", "B") and (v[1] not in newest or v[2] > newest[v[1]][2]):
-                    newest[v[1]] = v
-            if not picked and len(newest) == 2:
-                current = [newest["A"], newest["B"]]
-                pair = [self._shown(v, ((s.get("ab") or {}).get(str(top)) or {}).get(v[1]) or {}) for v in current]
-            else:
-                current = [max(current, key=lambda v: (v[2], v[1]))]  # one short per clip: the newest
+            current, paired = self._on_screen(versions, s)
+            top = current[0][0]
+            pair = [self._shown(v, ((s.get("ab") or {}).get(str(top)) or {}).get(v[1]) or {}) for v in current] if paired else None
             version, label, _, name, path, st, info = current[0]
             made = dt.datetime.fromtimestamp(st.st_mtime)
             # The judging on screen belongs to one version: a newer one (from a T3 thread, say) starts blank.
@@ -541,13 +539,13 @@ class Api:
         for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
             if e["key"] in by_key:
                 by_key[e["key"]]["talk" if e.get("kind") == "talk" else "reedit"] = dict(
-                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "version")},
+                    {k: e.get(k) for k in ("id", "status", "result", "why", "sent_at", "added", "due", "version", "name")},
                     stuck=e["status"] in ("sent", "working") and stuck(e))
         if not TRIAL:
             threading.Thread(target=self._send_due, daemon=True).start()
         now = time.time()
         with _lock:
-            jobs = [dict(v, id=k, seconds=int(now - v["started"]) if v["state"] == "running" else 0)
+            jobs = [dict(v, id=k, seconds=int(now - v["started"]) if v["state"] == "running" else 0, again=k in _retry)
                     for k, v in _jobs.items()]
             drops = list(reversed(load_drops()))[:8]
         for d in drops:  # only what the window shows
@@ -565,6 +563,24 @@ class Api:
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL,
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
+
+    @staticmethod
+    def _on_screen(versions, s):
+        """Which of a clip's files the window shows: the top version; of an A/B pair the newest A and the newest
+        B (a remade A sits beside the first try as "v2 A (2)") unless one was picked; else the newest file.
+        versions: (version, label, mtime, name, ...) tuples. Returns (those shown, whether they are a pair)."""
+        top = max(v[0] for v in versions)
+        current = sorted((v for v in versions if v[0] == top), key=lambda v: (v[1], v[2]))
+        picked = ((s.get("ab") or {}).get(str(top)) or {}).get("picked")
+        if picked:
+            current = [v for v in current if v[1] == picked] or current[-1:]
+        newest = {}
+        for v in current:
+            if v[1] in ("A", "B") and (v[1] not in newest or v[2] > newest[v[1]][2]):
+                newest[v[1]] = v
+        if not picked and len(newest) == 2:
+            return [newest["A"], newest["B"]], True
+        return [max(current, key=lambda v: (v[2], v[1]))], False
 
     @staticmethod
     def _shown(v, judging):
@@ -590,7 +606,7 @@ class Api:
         if p is not None and p.returncode != 0:
             shorts.log(f"watcher switch failed: {(p.stderr or p.stdout).strip()}")
             return {"ok": False, "error": "Windows wouldn't switch the watcher. Try once more; "
-                                          "if it happens again, ask your agent to look."}
+                                          "if it happens again, ask an agent in T3 to look."}
         shorts.log(f"watcher switched {'on' if on else 'off'} in the app")
         return {"ok": True}
 
@@ -621,7 +637,14 @@ class Api:
             show(line="waiting for its turn")
             with _one_at_a_time:
                 show(line="Starting", started=time.time())
-                code, last, ready = follow(run())
+                try:
+                    p = run()
+                except OSError as e:  # the program couldn't even start: a failure he can try again
+                    exe = os.path.basename(str(args[0]))
+                    code, last, ready = 1, (f"{exe} is not installed" if isinstance(e, FileNotFoundError)
+                                            else "failed: Windows wouldn't start the program that makes shorts. Try once more"), None
+                else:
+                    code, last, ready = follow(p)
             finish(code, last, ready)
 
         def follow(p):
@@ -656,10 +679,37 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return job_id
 
+    def _start(self, label, args, after=None, key=None):
+        """A job that can be tried again from the window if it fails."""
+        job_id = self._job(label, args, after, key)
+        with _lock:
+            _retry[job_id] = (label, args, after, key)
+        return job_id
+
+    def retry_job(self, job_id):
+        """Try again: the same make, remake or check as the one that failed."""
+        with _lock:  # one look, one taking: two presses can't both start it
+            job, again = _jobs.get(job_id), _retry.get(job_id)
+            if not job or not again or job.get("state") != "failed":
+                return {"ok": False, "error": "That one can't be tried again from here. Start it again above."}
+            if again[3] and any(j["state"] == "running" and j["key"] == again[3] for j in _jobs.values()):
+                return {"ok": False, "error": "That short is already being made."}
+            _jobs.pop(job_id, None)
+            _retry.pop(job_id, None)
+            # Held as being made until its job is registered, so a second card for the same clip waits.
+            _jobs[job_id] = {"label": again[0], "state": "running", "line": "Starting", "key": again[3], "step": 0,
+                             "started": time.time()}
+        try:
+            return {"ok": True, "job": self._start(*again)}
+        finally:
+            with _lock:
+                _jobs.pop(job_id, None)
+
     def dismiss_job(self, job_id):
         with _lock:
             if _jobs.get(job_id, {}).get("state") != "running":
                 _jobs.pop(job_id, None)
+                _retry.pop(job_id, None)
 
     @staticmethod
     def _busy(key):
@@ -669,7 +719,7 @@ class Api:
     def check_now(self):
         if TRIAL:  # the watcher writes to the real shorts folder
             return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
-        return self._job("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
+        return self._start("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
 
     @staticmethod
     def _keep_only_new(key):
@@ -727,8 +777,8 @@ class Api:
         link = (link or "").strip()
         slug = shorts.clip_slug(link)
         if not slug:
-            return {"ok": False, "error": "That isn't a Twitch clip link. Paste a link to one clip "
-                                          "(it has /clip/ in it), not to the channel or a stream."}
+            return {"ok": False, "error": "That isn't a link to one Twitch clip. Copy the clip's own link "
+                                          "(clips.twitch.tv/… or twitch.tv/…/clip/…), not the channel or a stream."}
         title = (title or "").strip()
         if len(title) > MAX_TITLE:
             return {"ok": False, "error": f"Keep the big text to {MAX_TITLE} letters or fewer so it reads on a phone."}
@@ -747,7 +797,7 @@ class Api:
             args.append("--no-trim")  # he had put the trimmed part back
         named = title or (self._called(old["info"]) if old else "")
         label = f"Short: {named}" if named else f"Short from your clip link ({dt.datetime.now().strftime('%I:%M %p').lstrip('0')})"
-        return {"ok": True, "key": slug, "job": self._job(label, args, self._keep_only_new(slug), slug)}
+        return {"ok": True, "key": slug, "job": self._start(label, args, self._keep_only_new(slug), slug)}
 
     @staticmethod
     def _called(info, fallback=""):
@@ -773,8 +823,8 @@ class Api:
             card = " It keeps its big text."
         return f"You already have a short from this {what}: \u201c{name}\u201d.{card} Your scores stay."
 
-    FINAL_FIXED = ("This is a re-edited version: its big text and cuts come from its edit plan. "
-                   "Put what to change in your note and send it for changes.")
+    FINAL_FIXED = ("This version was made by T3 from your notes, so its big text and cuts can't be changed here. "
+                   "Write what to change in the note and send it for changes.")
 
     def _remake(self, name, label, title=None, whole=False):
         info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
@@ -788,7 +838,7 @@ class Api:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
         called = self._called(info, name)
         label = label.replace("{short}", called) if "{short}" in label else f"{label}: {called}"
-        return {"ok": True, "job": self._job(label, args, self._keep_only_new(key), key)}
+        return {"ok": True, "job": self._start(label, args, self._keep_only_new(key), key)}
 
     def retitle(self, name, title):
         title = (title or "").strip()
@@ -816,7 +866,7 @@ class Api:
         args = remake_args(info, info.get("title") or None)
         if not args:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
-        return {"ok": True, "job": self._job(f"Trimming: {self._called(info, name)}", args, self._keep_only_new(key), key)}
+        return {"ok": True, "job": self._start(f"Trimming: {self._called(info, name)}", args, self._keep_only_new(key), key)}
 
     def untrim(self, name):
         """Put back what the trim cut: remake the short from the whole clip, same title."""
@@ -886,7 +936,7 @@ class Api:
             args += ["--title", title]
         if whole:
             args.append("--no-trim")
-        self._job(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
+        self._start(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
 
     def answer_ask(self, ask_id, yes):
         ask = _asks.pop(ask_id, None)
@@ -1003,10 +1053,39 @@ class Api:
         entry.pop("note", None)
         entry["version"] = version
 
+    GONE = {"ok": False, "gone": True, "error": "That version isn't the one on screen any more, so this wasn't saved."}
+
+    def _gone(self, key, name, which, entry):
+        """A judging write for a file the window doesn't show for this clip any more (picked away, set aside, a
+        newer version or a newer render of it, the other side of the pair), or one that would take the judging
+        back to an older version. Refused, so it can never land on another version's judging. Called under
+        _lock with the clip's scores entry, by the same rule state() uses to choose what to show."""
+        name = os.path.basename(name)
+        versions = []
+        for other in os.listdir(shorts.OUT_DIR):
+            if other.lower().endswith(".mp4") and not other.endswith(".part.mp4"):
+                info = self._txt(other)
+                if short_key(other, info) == key:
+                    try:
+                        mtime = os.stat(os.path.join(shorts.OUT_DIR, other)).st_mtime_ns
+                    except OSError:
+                        continue
+                    version, label = shorts.version_of(info)
+                    versions.append((version, label, mtime, other))
+        if not versions:
+            return True
+        current, paired = self._on_screen(versions, entry)
+        mine = next((v for v in current if v[3] == name), None)
+        if not mine or paired != (which in ("A", "B")) or (paired and mine[1] != which):
+            return True
+        return which in ("", "final") and mine[0] < entry.get("version", 1)
+
     def score(self, key, name, category, value, which=""):
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
+            if self._gone(key, name, which, entry):
+                return dict(self.GONE)
             if which == "":
                 self._roll(entry, name)
             info = self._txt(name)
@@ -1025,6 +1104,8 @@ class Api:
         with _lock:
             data = load_scores()
             entry = data.setdefault(key, {})
+            if self._gone(key, name, which, entry):
+                return dict(self.GONE)
             if which in ("", "final"):
                 self._roll(entry, name)
             entry.update({"file": os.path.basename(name), "updated": dt.datetime.now().isoformat(timespec="seconds")})
@@ -1166,21 +1247,29 @@ class Api:
             save_reedits(edits)
         return self._send_reedit(edit["id"])
 
-    def _send_reedit(self, edit_id):
-        kind = next((e.get("kind") for e in load_reedits() if e["id"] == edit_id), "changes")
+    def _send_reedit(self, edit_id, expect=None):
+        """Wake T3 for one entry. `expect` is the (status, sent_at) the sender left it in; if the entry has
+        moved on since (a T3 run already took it), nothing is sent and nothing is written."""
+        before = next(((e.get("kind"), e["status"], e.get("sent_at")) for e in load_reedits() if e["id"] == edit_id),
+                      ("changes", None, None))
+        if expect is not None and before[1:] != tuple(expect):
+            return {"ok": True}
+        kind = before[0]
         service, what = (TALK_SERVICE, "a clip to work on") if kind == "talk" else (REEDIT_SERVICE, "a short to re-edit")
         status = self._wake(service, {"talk" if kind == "talk" else "reedit": edit_id}, what) or "sent"
         with _lock:
             edits = load_reedits()
-            for e in edits:
-                if e["id"] == edit_id:
-                    e["status"] = status
-                    e["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
-            save_reedits(edits)
+            mine = next((e for e in edits if e["id"] == edit_id), None)
+            # Only if nothing moved it on meanwhile: a T3 run already at work may have taken it ("working").
+            # Then the file isn't written at all, so nothing T3 wrote can be put back.
+            if mine and (mine["status"], mine.get("sent_at")) == before[1:]:
+                mine["status"] = status
+                mine["sent_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_reedits(edits)
         if status == "sent":
             return {"ok": True}
         return {"ok": False, "error": {"not sent: trial run": "This is a trial run: nothing goes to T3.",
-                                       "not sent: T3 link missing": "The link to T3 is missing. Ask your agent.",
+                                       "not sent: T3 link missing": "The link to T3 is missing on this PC. Ask an agent in T3 to put it back, then press Send again.",
                                        }.get(status, "Couldn't reach T3. Try Send again in a moment.")}
 
     def resend_reedit(self, edit_id):
@@ -1206,20 +1295,23 @@ class Api:
             return
         try:
             now = "9999" if all_waiting else dt.datetime.now().isoformat(timespec="seconds")
-            scores = load_scores()
             due = []
             with _lock:
+                scores = load_scores()  # read under the lock, so an Undo can't land between this and the claim
                 edits, changed = load_reedits(), False
                 for e in edits:
                     if e["status"] == "waiting" and e["due"] <= now:
                         if e.get("kind") == "talk" or scores.get(e["key"], {}).get("changes"):
-                            due.append(e["id"])
+                            # Claimed for T3 before it is woken: from here Undo is refused, never "taken
+                            # back" while it still goes. A failed wake sets the "not sent" status after.
+                            e["status"], e["sent_at"], changed = "sent", dt.datetime.now().isoformat(timespec="seconds"), True
+                            due.append((e["id"], (e["status"], e["sent_at"])))
                         else:
                             e["status"], changed = "taken back", True
                 if changed:
                     save_reedits(edits)
-            for edit_id in due:
-                self._send_reedit(edit_id)
+            for edit_id, claimed in due:
+                self._send_reedit(edit_id, expect=claimed)
         finally:
             self._sending.release()
 
@@ -1252,7 +1344,8 @@ class Api:
         try:
             set_clipboard(str(text))
         except OSError as e:
-            return {"ok": False, "error": f"Could not copy: {e}."}
+            shorts.log(f"copy failed: {e}")
+            return {"ok": False, "error": "Couldn't copy: another program is holding the clipboard. Press the copy button again."}
         return {"ok": True}
 
     def set_post_title(self, key, name, text):

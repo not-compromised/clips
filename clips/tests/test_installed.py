@@ -101,32 +101,34 @@ class MovingOver(unittest.TestCase):
 
 def claimed():
     """What another process would see: whether updating.lock is held."""
-    import fcntl
-    with open(os.path.join(shorts.STATE, "updating.lock"), "a+") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-        fcntl.flock(f, fcntl.LOCK_UN)
+    f = updates._lock_file()
+    if updates._try_lock(f):
+        updates._unlock(f)
         return False
+    f.close()
+    return True
 
 
 class AnotherProcessClaims:
     def __enter__(self):
-        import fcntl
-        os.makedirs(shorts.STATE, exist_ok=True)
-        self.f = open(os.path.join(shorts.STATE, "updating.lock"), "a+")
-        fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.f = updates._lock_file()
+        assert updates._try_lock(self.f)
         return self
 
     def __exit__(self, *exc):
-        self.f.close()
+        if not self.f.closed:
+            updates._unlock(self.f)
 
 
-class Updating(Window):
+class LetsGoFirst:
+    def tearDown(self):
+        updates._let_go()
+        super().tearDown()
+
+
+class Updating(LetsGoFirst, Window):
     def setUp(self):
         super().setUp()
-        self.addCleanup(updates._let_go)
         self.handed = []
         self.closed = []
 
@@ -203,10 +205,9 @@ class Updating(Window):
         self.assertEqual(self.handed, [("1.0.1 package", True, True)])
 
 
-class OpeningWithAnUpdateWaiting(Window):
+class OpeningWithAnUpdateWaiting(LetsGoFirst, Window):
     def setUp(self):
         super().setUp()
-        self.addCleanup(updates._let_go)
         self.applied = []
 
         class Pending:
@@ -257,6 +258,21 @@ class OpeningWithAnUpdateWaiting(Window):
         self.stub(updates, _others=lambda: [])
         updates.apply_waiting()
         self.assertEqual(self.applied, ["1.0.2"])
+
+    def test_a_process_list_that_breaks_lets_go_of_the_claim(self):
+        def broken():
+            raise OSError("tasklist would not start")
+
+        self.stub(updates, _others=broken)
+        updates.apply_waiting()
+        self.assertEqual(self.applied, [])
+        self.assertFalse(claimed())
+
+    def test_two_starts_looking_at_once_dont_see_an_update(self):
+        with AnotherProcessClaims() as other:
+            import threading
+            threading.Timer(0.3, lambda: updates._unlock(other.f)).start()
+            self.assertFalse(updates.updating())
 
     def test_not_again_when_velopack_just_opened_it_after_a_swap(self):
         updates.apply_waiting(restarted=True)
@@ -310,6 +326,17 @@ class StartingDuringAnUpdate(Window):
             self.launch.main()
         self.assertEqual(stopped.exception.code, 75)
         self.assertEqual(self.opened, [])
+
+    def test_the_window_velopack_opens_after_the_swap_opens_while_its_updater_is_finishing(self):
+        class Restarting(sys.modules["velopack"].App):
+            def on_restarted(a, callback):
+                callback("0.1.1")
+                return a
+
+        sys.modules["velopack"].App = Restarting
+        sys.argv = ["Clips.exe"]
+        self.launch.main()
+        self.assertEqual(self.opened, ["window"])
 
     def test_with_no_update_going_in_both_start(self):
         self.stub(updates, updating=lambda: False)

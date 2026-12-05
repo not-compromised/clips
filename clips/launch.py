@@ -18,7 +18,7 @@ def main():
         .on_before_uninstall_fast_callback(leaving).run()
     import shorts
     import updates
-    if updates.updating():
+    if not restarted and updates.updating():  # Velopack's own reopening after a swap is the one to open
         if len(sys.argv) > 1:
             print("Clips is putting in an update. Try again in a couple of minutes.", file=sys.stderr)
             sys.exit(75)

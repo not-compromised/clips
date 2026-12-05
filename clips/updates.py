@@ -140,15 +140,21 @@ def updating():
     """True while an update is going in: while another Clips process holds the claim (it starts Velopack's
     updater before it exits), and while that updater runs. Commands and windows started then would be
     stopped partway, so they don't start."""
-    if not _claimed:
-        f = _lock_file()
-        free = _try_lock(f)
-        if free:
-            _unlock(f)
-        else:
-            f.close()
-            return True
+    if not _claimed and not _lock_free():
+        return True
     return shorts.INSTALLED and _updater_running()
+
+
+def _lock_free():
+    """Another start looking at the lock holds it for a moment; a claim holds it for seconds."""
+    for _ in range(5):
+        f = _lock_file()
+        if _try_lock(f):
+            _unlock(f)
+            return True
+        f.close()
+        time.sleep(0.2)
+    return False
 
 
 def _others():
@@ -165,7 +171,12 @@ def _hold():
     started before the claim is in the process list, anything after it sees the claim and doesn't start."""
     if not _claim():
         return False
-    if shorts.checking() or _others() or (shorts.INSTALLED and _updater_running()):
+    try:
+        busy = shorts.checking() or _others() or (shorts.INSTALLED and _updater_running())
+    except Exception:
+        _let_go()
+        raise
+    if busy:
         _let_go()
         return False
     return True

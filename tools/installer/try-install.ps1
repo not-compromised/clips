@@ -141,8 +141,17 @@ if (-not (Find 'Remove')) {
   if (-not $more) { Fail "no More fold in the window (folds: $((@($folds) | ForEach-Object { $_.Current.Name }) -join ' | '))" }
   $more.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
 }
-Press 'Remove'
-Press 'Yes, remove it'
+$confirmed = $false
+for ($try = 0; $try -lt 5 -and -not $confirmed; $try++) {
+  Press 'Remove'
+  $until = (Get-Date).AddSeconds(4)
+  while ((Get-Date) -lt $until -and -not $confirmed) {
+    $yes = Find 'Yes, remove it'
+    if ($yes) { $yes.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $confirmed = $true }
+    else { Start-Sleep -Milliseconds 300 }
+  }
+}
+if (-not $confirmed) { Fail 'Remove never asked "Yes, remove it"' }
 Wait-Until 30 'the window started clips-cli.exe to remake the short' { Get-Process clips-cli -ErrorAction SilentlyContinue }
 Pass 'Remove started a remake in clips-cli.exe from the window'
 Shot '03-remaking'

@@ -4,6 +4,7 @@ Start it with "Clips" in the Start menu, or: .venv\\Scripts\\pythonw.exe app.py
 """
 import datetime as dt
 import hashlib
+import html
 import http.server
 import json
 import os
@@ -21,6 +22,7 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import shorts  # noqa: E402
+import updates  # noqa: E402
 
 TASK = "Inviser clip watcher"
 EVERY_MINUTES = 15
@@ -40,9 +42,17 @@ VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".flv", ".m4v", ".avi", ".ts")
 CATEGORIES = ["Moment", "Hook", "Framing", "Captions", "Title", "Overall"]
 PLATFORMS = ("youtube", "tiktok")
 ASIDE = shorts.ASIDE  # nothing in it is deleted
-PYTHONW = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
-PYTHON = os.path.join(HERE, ".venv", "Scripts", "python.exe")
-SCRIPT = os.path.join(HERE, "shorts.py")
+if shorts.INSTALLED:  # Clips.exe has no console; clips-cli.exe does, so a make's progress can be read
+    EXE_DIR = os.path.dirname(sys.executable)
+    SHORTS = [os.path.join(EXE_DIR, "clips-cli.exe")]
+    WATCH_EXE = os.path.join(EXE_DIR, "Clips.exe")
+    WATCH_ARGS = "watch"
+    WATCH_CMD = f'"{WATCH_EXE}" {WATCH_ARGS}'
+else:
+    SHORTS = [os.path.join(HERE, ".venv", "Scripts", "python.exe"), os.path.join(HERE, "shorts.py")]
+    WATCH_EXE = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
+    WATCH_ARGS = f'"{os.path.join(HERE, "shorts.py")}" watch'
+    WATCH_CMD = f'"{WATCH_EXE}" {WATCH_ARGS}'
 NO_WINDOW = shorts.NO_WINDOW
 TRIAL = False  # set by use_folder: a trial run never touches the watcher, Twitch checks or T3
 
@@ -73,9 +83,9 @@ def short_key(name, info):
 def remake_args(info, title=None, whole=False):
     """The command that makes this short again, from its Twitch clip or its source file."""
     if info.get("url"):
-        args = [PYTHON, SCRIPT, "make", info["url"]]
+        args = [*SHORTS, "make", info["url"]]
     elif info.get("source") and os.path.isfile(info["source"]):
-        args = [PYTHON, SCRIPT, "make", info["source"]]
+        args = [*SHORTS, "make", info["source"]]
         m = re.match(r"([\d.]+) s to ([\d.]+) s", info.get("moment", ""))
         if m:
             args += ["--start", m.group(1), "--end", m.group(2)]
@@ -190,6 +200,48 @@ def task_state():
     status = d.get("Scheduled Task State") or d.get("Status") or ""
     return {"exists": True, "on": status.strip().lower() != "disabled",
             "next": d.get("Next Run Time", ""), "last": d.get("Last Run Time", "")}
+
+
+def _watcher_xml():
+    p = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
+    return p.stdout.replace("\x00", "") if p.returncode == 0 else None
+
+
+def watcher_program(xml=None):
+    """The program the watcher task starts, read from its XML, whose names are the same in every Windows
+    language; None when there is no watcher task."""
+    xml = _watcher_xml() if xml is None else xml
+    if xml is None:
+        return None
+    m = re.search(r"<Command>(.*?)</Command>", xml, re.S)
+    return os.path.normcase(html.unescape(m.group(1)).strip().strip('"')) if m else ""
+
+
+def watcher_runs_this_copy():
+    """The watcher task made for another copy of Clips (the one before the installer) runs this one from now
+    on. The task is made again from its own XML with only the program changed, so its times and its on or
+    off stay; schtasks /change /tr would ask for the account's password."""
+    xml = before = _watcher_xml()
+    if xml is None or watcher_program(xml) == os.path.normcase(WATCH_EXE):
+        return
+    action = f"<Command>{html.escape(WATCH_EXE)}</Command><Arguments>{html.escape(WATCH_ARGS)}</Arguments>"
+    xml = re.sub(r"<Command>.*?</Command>(\s*<Arguments>.*?</Arguments>)?", lambda m: action, xml, count=1, flags=re.S)
+    path = os.path.join(shorts.STATE, "watcher-task.xml")
+    os.makedirs(shorts.STATE, exist_ok=True)
+    with open(path, "w", encoding="utf-16") as f:
+        f.write(xml)
+    if _watcher_xml() != before:
+        return  # switched on or off meanwhile: the next start points it
+    p = _run(["schtasks", "/create", "/tn", TASK, "/xml", path, "/f"])
+    if p.returncode != 0:
+        shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")
+
+
+def watcher_leaves_with_this_copy():
+    """Uninstalling: a watcher task that runs this copy would run a program that is gone, so it goes too.
+    Switching the watcher on in another copy makes it again."""
+    if watcher_program() == os.path.normcase(WATCH_EXE):
+        _run(["schtasks", "/delete", "/tn", TASK, "/f"])
 
 
 # How a log line reads in the window. The log file itself keeps everything.
@@ -561,7 +613,7 @@ class Api:
             aside = []
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
-                "stats": stats(scores), "aside": aside, "trial": TRIAL,
+                "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
 
     @staticmethod
@@ -596,9 +648,8 @@ class Api:
             return {"ok": False, "error": "This is a trial run on another folder: the watcher is left as it is."}
         if on:
             if not task_state()["exists"]:
-                cmd = f'"{PYTHONW}" "{SCRIPT}" watch'
                 p = _run(["schtasks", "/create", "/tn", TASK, "/sc", "minute", "/mo", str(EVERY_MINUTES),
-                          "/tr", cmd, "/f"])
+                          "/tr", WATCH_CMD, "/f"])
             else:
                 p = _run(["schtasks", "/change", "/tn", TASK, "/enable"])
         else:
@@ -705,6 +756,18 @@ class Api:
             with _lock:
                 _jobs.pop(job_id, None)
 
+    def restart_to_update(self):
+        with _lock:
+            making = any(j["state"] == "running" for j in _jobs.values())
+        handed = "busy" if making else updates.apply()
+        if handed == "busy":
+            return {"ok": False, "error": "A short is being made or Twitch is being checked. Restart once it's done."}
+        if handed == "failed":
+            return {"ok": False, "error": "The update couldn't start. Close Clips and open it again to put it in."}
+        if handed == "handed":
+            self._window.destroy()
+        return {"ok": True}
+
     def dismiss_job(self, job_id):
         with _lock:
             if _jobs.get(job_id, {}).get("state") != "running":
@@ -719,7 +782,7 @@ class Api:
     def check_now(self):
         if TRIAL:  # the watcher writes to the real shorts folder
             return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
-        return self._start("Check Twitch for new clips", [PYTHON, SCRIPT, "watch", "--once"])
+        return self._start("Check Twitch for new clips", [*SHORTS, "watch", "--once"])
 
     @staticmethod
     def _keep_only_new(key):
@@ -790,7 +853,7 @@ class Api:
             title = old["info"].get("title", "")  # a remake keeps the title card it had
         if old and not replace:
             return {"ok": False, "key": slug, "confirm": self._replace_words(old, title, typed)}
-        args = [PYTHON, SCRIPT, "make", link, "--out", shorts.OUT_DIR]
+        args = [*SHORTS, "make", link, "--out", shorts.OUT_DIR]
         if title:
             args += ["--title", title]
         if old and old["info"].get("trimmed", "").startswith("off"):
@@ -931,7 +994,7 @@ class Api:
     def _make_file(self, path, title="", whole=False, called=""):
         name = os.path.basename(path)
         key = short_key(name, {"source": path})
-        args = [PYTHON, SCRIPT, "make", path, "--out", shorts.OUT_DIR]
+        args = [*SHORTS, "make", path, "--out", shorts.OUT_DIR]
         if title:
             args += ["--title", title]
         if whole:
@@ -1494,6 +1557,9 @@ def main(title="Clips", window_size=(1380, 900), private=False, after_start=None
     if out:
         use_folder(out)
     migrate_scores()
+    if shorts.INSTALLED and not TRIAL:
+        watcher_runs_this_copy()
+        updates.start()
     start_video_server()
     api = Api()
     window = webview.create_window(title, os.path.join(HERE, "ui", "index.html"), js_api=api,

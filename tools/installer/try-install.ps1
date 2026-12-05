@@ -6,7 +6,8 @@
 #   3. The installed clips-cli.exe makes a short from a video with speech in it.
 #   4. In the window, Clips downloads the second version. Removing the short's big text remakes it, and
 #      Restart now is refused until that is done; then Restart now puts the update in and reopens Clips.
-#   5. A third version is added to the feed; Clips downloads it and puts it in when its window closes.
+#   5. A third version is added to the feed; Clips downloads it, and it goes in when Clips is next opened,
+#      straight after closing.
 #   6. Uninstalling removes the program and keeps the shorts and the data.
 # The window is pressed through Windows UI Automation, as a screen reader would. Screenshots and logs
 # go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh), with vpk.
@@ -165,15 +166,16 @@ Start-Sleep -Seconds 8
 Shot '06-after-restart'
 Close-Clips
 
-# 5. A newer version in the feed, downloaded while open and put in when the window closes.
+# 5. A newer version in the feed, downloaded while open and put in the next time Clips opens.
 Pack '0.1.2'
 Open-Clips
 Wait-Until 180 'Clips downloaded 0.1.2' { (Log-Count 'update 0.1.2 downloaded') -ge 1 }
 Close-Clips
-Wait-Until 120 'closing Clips put in 0.1.2' { (Installed-Version) -eq '0.1.2' }
-Pass 'Clips 0.1.1 downloaded 0.1.2, and closing the window put it in'
+if ((Installed-Version) -ne '0.1.1') { Fail 'closing Clips changed the version' }
 Open-Clips
-Shot '07-after-update-on-close'
+if ((Installed-Version) -ne '0.1.2' -or (Log-Count 'update 0.1.2 goes in as Clips opens') -lt 1) { Fail 'opening Clips again did not put in 0.1.2' }
+Pass 'Clips 0.1.1 downloaded 0.1.2, and opening it again straight after closing put it in and showed the window'
+Shot '07-after-update-on-open'
 if ((Shorts-Left) -lt 1) { Fail 'the short is gone after the updates' }
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the judging is gone after the updates' }
 Pass 'the short and the judging are still there after both updates'

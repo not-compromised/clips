@@ -10,7 +10,7 @@ The app was built for the Twitch channel inviserlive and copied here from that s
 
 `Clips-win-Setup.exe`, from this repository's GitHub releases, installs Clips for one Windows user. It needs no admin rights and nothing else installed first: Python, FFmpeg and yt-dlp come inside. The program goes in `%LOCALAPPDATA%\Clips`. The judging, log and speech model go in `%LOCALAPPDATA%\Clips data`, which updates and uninstalling leave alone.
 
-The installed Clips checks for a newer release when it opens and every 6 hours, and downloads it in the background. A row in the window says when one is ready. It goes in when the window is closed, or straight away with Restart now, but never while a short is being made. On a PC that ran the copy from `tools\release-clips.ps1`, the first start copies that copy's judging and speech model, and the watcher runs the installed Clips from then on.
+The installed Clips checks for a newer release when it opens and every 6 hours, and downloads it in the background. A row in the window says when one is ready. It goes in the next time the window opens, or straight away with Restart now, but never while a short is being made. On a PC that ran the copy from `tools\release-clips.ps1`, the first start copies that copy's judging and speech model, and the watcher runs the installed Clips from then on.
 
 A release is made by pushing a tag such as `v1.2.0`: `.github/workflows/installer.yml` runs the tests, builds Setup.exe and publishes the release. Every push that changes Clips also builds the installer and tries it on a clean Windows runner (`tools/installer/try-install.ps1`): install, make a short, update, uninstall. To build by hand on Windows: `tools\installer\build.ps1 -Version 1.2.0`, with Velopack's `vpk` installed.
 

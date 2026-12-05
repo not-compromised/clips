@@ -1,6 +1,7 @@
-"""Updates for the installed Clips: a newer release is downloaded in the background and goes in only
-when Clips is closed or restarted from its window, never while something is being made."""
+"""Updates for the installed Clips: a newer release is downloaded in the background and goes in when
+the window next opens, or on Restart now, never while a short is being made or Twitch is being checked."""
 import os
+import subprocess
 import threading
 import time
 
@@ -50,18 +51,39 @@ def _watch():
         time.sleep(CHECK_EVERY)
 
 
+def _making():
+    p = subprocess.run(["tasklist", "/fi", "imagename eq clips-cli.exe", "/fo", "csv", "/nh"],
+                       capture_output=True, text=True, creationflags=shorts.NO_WINDOW)
+    return "clips-cli.exe" in p.stdout.lower()
+
+
+def apply_waiting():
+    """Before the window opens: an update downloaded earlier goes in, and Velopack opens Clips again on it.
+    Velopack stops every Clips process when it swaps versions, so while anything is running it waits for a later start."""
+    if not shorts.INSTALLED:
+        return
+    try:
+        m = _manager()
+        pending = m.get_update_pending_restart()
+        if pending and not shorts.checking() and not _making():
+            shorts.log(f"update {pending.Version} goes in as Clips opens")
+            m.apply_updates_and_restart(pending)
+    except Exception as e:
+        shorts.log(f"update could not go in: {e}")
+
+
 def ready():
     with _lock:
         return _ready.get("version")
 
 
-def apply(restart):
-    """Hand the downloaded release to Velopack's updater, which puts it in once this process has exited."""
+def apply():
+    """Restart now: Velopack's updater puts the downloaded release in once this process has exited, then opens Clips."""
     with _lock:
         if not _ready or _ready.get("handed"):
             return False
         _ready["handed"] = True
         m, info = _ready["manager"], _ready["update"]
-    m.wait_exit_then_apply_updates(info, silent=True, restart=restart)
-    shorts.log(f"update {_ready['version']} goes in as Clips closes")
+    m.wait_exit_then_apply_updates(info, silent=True, restart=True)
+    shorts.log(f"update {_ready['version']} goes in as Clips restarts")
     return True

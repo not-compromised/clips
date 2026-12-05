@@ -113,9 +113,51 @@ class Updating(Window):
         self.assertEqual(self.handed, [])
 
     def test_an_update_is_handed_over_once(self):
-        self.assertTrue(updates.apply(restart=False))
-        self.assertFalse(updates.apply(restart=True))
-        self.assertEqual(self.handed, [("1.0.1 package", True, False)])
+        self.assertTrue(updates.apply())
+        self.assertFalse(updates.apply())
+        self.assertEqual(self.handed, [("1.0.1 package", True, True)])
+
+
+class OpeningWithAnUpdateWaiting(unittest.TestCase):
+    def setUp(self):
+        self.applied = []
+        self.saved = {(shorts, "INSTALLED"): shorts.INSTALLED, (shorts, "checking"): shorts.checking,
+                      (shorts, "log"): shorts.log, (updates, "_manager"): updates._manager,
+                      (updates, "_making"): updates._making}
+
+        class Pending:
+            Version = "1.0.2"
+
+        class Manager:
+            def get_update_pending_restart(m):
+                return Pending
+
+            def apply_updates_and_restart(m, update):
+                self.applied.append(update.Version)
+
+        shorts.INSTALLED = True
+        shorts.checking = lambda: False
+        shorts.log = lambda line: None
+        updates._manager = Manager
+        updates._making = lambda: False
+
+    def tearDown(self):
+        for (target, name), value in self.saved.items():
+            setattr(target, name, value)
+
+    def test_the_update_goes_in_before_the_window_opens(self):
+        updates.apply_waiting()
+        self.assertEqual(self.applied, ["1.0.2"])
+
+    def test_not_while_a_short_is_being_made(self):
+        updates._making = lambda: True
+        updates.apply_waiting()
+        self.assertEqual(self.applied, [])
+
+    def test_not_while_twitch_is_being_checked(self):
+        shorts.checking = lambda: True
+        updates.apply_waiting()
+        self.assertEqual(self.applied, [])
 
 
 class Watcher(Window):

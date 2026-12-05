@@ -721,7 +721,7 @@ class Api:
             making = any(j["state"] == "running" for j in _jobs.values())
         if making or shorts.checking():
             return {"ok": False, "error": "A short is being made or Twitch is being checked. Restart once it's done."}
-        if updates.apply(restart=True):
+        if updates.apply():
             self._window.destroy()
         return {"ok": True}
 
@@ -1530,10 +1530,6 @@ def main(title="Clips", window_size=(1380, 900), private=False, after_start=None
         # answer never holds the window open.
         if not TRIAL:
             threading.Thread(target=api._send_due, kwargs={"all_waiting": True}, daemon=False).start()
-        with _lock:
-            making = any(j["state"] == "running" for j in _jobs.values())
-        if not making and not shorts.checking():
-            updates.apply(restart=False)
 
     window.events.closing += closing
 

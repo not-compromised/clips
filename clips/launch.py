@@ -14,6 +14,8 @@ def main():
     if len(sys.argv) > 1:
         shorts.main()
         return
+    import updates
+    updates.apply_waiting()
     import app
     app.main()
 

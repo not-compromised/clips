@@ -89,20 +89,27 @@ def _updater_running():
                        capture_output=True, text=True, creationflags=shorts.NO_WINDOW)
     if p.returncode != 0:
         return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     for row in csv.reader(line for line in p.stdout.splitlines() if line.strip()):
         if len(row) < 2 or not row[1].isdigit():
             continue
-        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(row[1]))
+        h = kernel32.OpenProcess(0x1100, False, int(row[1]))  # query limited information, synchronize
         if not h:
+            if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: it has gone since tasklist
+                continue
             return True
         try:
+            if kernel32.WaitForSingleObject(h, 0) == 0:  # it has exited since tasklist
+                continue
             buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
-            if not ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                 return True
             if os.path.normcase(buf.value) == mine and velopack_verb(_command_line(h)) != "patch":
-                return True
+                # a patch that ends while its command line is read counts as gone, not as an update
+                if kernel32.WaitForSingleObject(h, 0) != 0:
+                    return True
         finally:
-            ctypes.windll.kernel32.CloseHandle(h)
+            kernel32.CloseHandle(h)
     return False
 
 

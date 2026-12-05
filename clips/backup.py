@@ -1,10 +1,10 @@
 """Copy the clip app's data to the other PC, so a dead disk here loses no scores, seen clips or shorts.
 
 The scheduled task "Inviser clips backup" starts it every hour, as the person, through their own
-`ssh stream` sign-in, with no window:   .venv\\Scripts\\pythonw.exe backup.py
+`ssh stream` sign-in, with no window:   Clips.exe backup   (a copy from source: .venv\\Scripts\\pythonw.exe backup.py)
 It copies once a day: a run after the day's copy is done stops at once. While the stream is live on
 Twitch, or Twitch cannot be asked, it waits for the next hour: the copy reads the stream PC's
-recording disk. By hand:                 .venv\\Scripts\\python.exe backup.py --again
+recording disk. By hand:                 Clips.exe backup --again   (from source: .venv\\Scripts\\python.exe backup.py --again)
 
 On the other PC, under D:\\Backups\\clips, it keeps:
   state\\<date>.zip     this copy's state folder (seen clips, scores, drops, transcripts, log), one a
@@ -35,8 +35,10 @@ import tempfile
 import time
 import zipfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(HERE, "state")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shorts  # noqa: E402
+
+STATE = shorts.STATE  # the installed Clips keeps it in "Clips data", a copy from source beside its code
 VIDEOS = os.path.join(os.path.expanduser("~"), "Videos")
 FOLDERS = ["shorts to post", "uploaded shorts"]
 LEAVE_OUT = {"webview", "thumbs"}  # the window's browser cache and list pictures, rebuilt by themselves
@@ -300,7 +302,6 @@ def one_at_a_time():
 def live_now():
     """True while live on Twitch, and when Twitch cannot be asked."""
     try:
-        import shorts
         return shorts.is_live()
     except Exception:
         return True

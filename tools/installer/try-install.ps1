@@ -8,7 +8,7 @@
 #      Restart now is greyed out until that is done; then Restart now puts the update in and reopens Clips.
 #   5. A third version is added to the feed; Clips downloads it, and it goes in when Clips is next opened,
 #      straight after closing.
-#   6. Uninstalling removes the program and its watcher task, and keeps the shorts and the data.
+#   6. Uninstalling removes the program and its watcher and backup tasks, and keeps the shorts and the data.
 # The window is pressed through Windows UI Automation, as a screen reader would. Screenshots and logs
 # go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh), with vpk.
 param(
@@ -118,12 +118,16 @@ if (-not (Test-Path "$current\_internal\bin\ffmpeg.exe")) { Fail 'FFmpeg is not 
 Pass 'FFmpeg is in _internal\bin, where the T3 task prompts look'
 Pack '0.1.1'
 
-# The watcher task the old copy made, switched off so it never asks Twitch on this runner.
+# The watcher and daily backup tasks the old copy made, switched off so they never run on this runner.
 $task = 'Inviser clip watcher'
+$backupTask = 'Inviser clips backup'
 & schtasks /create /tn $task /sc minute /mo 15 /tr 'C:\old\pythonw.exe C:\old\shorts.py watch' /f | Out-Null
 & schtasks /change /tn $task /disable | Out-Null
-function Task-Xml { [xml]((& schtasks /query /tn $task /xml 2>$null) -join "`n") }
-function Task-Runs { $x = Task-Xml; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
+& schtasks /create /tn $backupTask /sc hourly /tr 'C:\old\pythonw.exe C:\old\backup.py' /f | Out-Null
+& schtasks /change /tn $backupTask /disable | Out-Null
+function Task-Xml($name = $task) { [xml]((& schtasks /query /tn $name /xml 2>$null) -join "`n") }
+function Task-Runs($name = $task) { $x = Task-Xml $name; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
+$backupWas = Task-Xml $backupTask
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -137,12 +141,41 @@ Pass "clips-cli.exe made $($made.Name) in $([int]((Get-Date) - $started).TotalSe
 # 4. The window: the old copy's judging, an update downloaded, a remake, and Restart now.
 Open-Clips
 Shot '02-first-start'
+# 0.1.1 comes as a delta: the download runs Update.exe patch to rebuild it, which stops nothing, so
+# Clips commands keep working meanwhile (they took it for an update going in and stopped with 75).
+$until = (Get-Date).AddSeconds(180); $patching = $null
+$updater = Join-Path $root 'Update.exe'
+while (-not $patching -and (Get-Date) -lt $until -and (Log-Count 'update 0.1.1 downloaded') -lt 1) {
+  $patching = Get-CimInstance Win32_Process -Filter "Name='Update.exe'" | Where-Object { $_.ExecutablePath -eq $updater -and $_.CommandLine -match '\spatch\s' } | Select-Object -First 1
+  if (-not $patching) { Start-Sleep -Milliseconds 250 }
+}
+$overlap = $false
+if ($patching) {
+  & "$current\clips-cli.exe" make --help *> $null
+  $code = $LASTEXITCODE
+  $overlap = [bool](Get-CimInstance Win32_Process -Filter "ProcessId=$($patching.ProcessId)" | Where-Object { $_.ExecutablePath -eq $updater })
+  if ($code -ne 0) { Fail "clips-cli.exe make --help ended with $code, started while Update.exe patch rebuilt the download" }
+}
+if ($overlap) { Pass "a Clips command ran while this install's Update.exe patch (pid $($patching.ProcessId)) rebuilt the download, and it was still running after" } else { "SKIP  no Clips command ran wholly inside Update.exe patch" | Tee-Object -Append (Join-Path $Evidence 'checks.txt') }
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
 if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
 Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'
 if ((Task-Runs).Trim('"') -notin "$current\Clips.exe watch", "$current\Clips.exe`" watch") { Fail "the watcher task still runs $(Task-Runs)" }
 if ((Task-Xml).Task.Settings.Enabled -ne 'false') { Fail 'pointing the watcher task at the installed Clips switched it on' }
 Pass 'the window pointed the old copy''s watcher task at the installed Clips, and it stayed off'
+if ((Task-Runs $backupTask).Trim('"') -notin "$current\Clips.exe backup", "$current\Clips.exe`" backup") { Fail "the backup task still runs $(Task-Runs $backupTask)" }
+$backupNow = Task-Xml $backupTask
+if ($backupNow.Task.Settings.Enabled -ne 'false') { Fail 'pointing the backup task at the installed Clips switched it on' }
+if ($backupNow.Task.Triggers.OuterXml -ne $backupWas.Task.Triggers.OuterXml -or $backupNow.Task.Principals.OuterXml -ne $backupWas.Task.Principals.OuterXml) { Fail 'pointing the backup task at the installed Clips changed when or as whom it runs' }
+Pass 'the window pointed the old copy''s backup task at the installed Clips, with its times, account and off kept'
+$backupLog = Join-Path $data 'state\backup.log'
+$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup', '--again', '--to', 'ssh://127.0.0.1:1' -PassThru
+$null = $b.Handle  # without it PowerShell may report no exit code
+if (-not $b.WaitForExit(180000)) { Fail 'Clips.exe backup did not finish in 3 minutes' }
+$last = if (Test-Path $backupLog) { Get-Content -LiteralPath $backupLog -Tail 1 } else { '(no backup.log)' }
+Copy-Item $backupLog (Join-Path $Evidence 'backup-log.txt') -ErrorAction SilentlyContinue
+if ($b.ExitCode -ne 1 -or $last -notmatch '  NOT BACKED UP  the other PC did not answer') { Fail "Clips.exe backup --again ended with $($b.ExitCode) and wrote '$last' to $backupLog" }
+Pass "Clips.exe backup zipped Clips data and asked the other PC over ssh (a port where nothing listens): $last"
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '
@@ -226,7 +259,9 @@ if (-not (Test-Path (Join-Path $data 'state\scores.json'))) { Fail 'uninstalling
 Pass 'uninstalling removed Clips and kept the shorts and the judging'
 & schtasks /query /tn $task 2>$null | Out-Null
 if ($LASTEXITCODE -eq 0) { Fail 'the watcher task still points at the uninstalled Clips' }
-Pass 'uninstalling removed the watcher task that ran the installed Clips'
+& schtasks /query /tn $backupTask 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Fail 'the backup task still points at the uninstalled Clips' }
+Pass 'uninstalling removed the watcher and backup tasks that ran the installed Clips'
 Copy-Logs
 'ALL PASSED'
 exit 0

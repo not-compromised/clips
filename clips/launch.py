@@ -1,5 +1,5 @@
-"""The installed Clips: Clips.exe opens the window, and `Clips.exe watch` or `clips-cli.exe make ...`
-run shorts.py's commands, as `python shorts.py ...` does in a source copy."""
+"""The installed Clips: Clips.exe opens the window, `Clips.exe watch` or `clips-cli.exe make ...` run
+shorts.py's commands, as `python shorts.py ...` does in a source copy, and `Clips.exe backup` runs backup.py."""
 import os
 import sys
 
@@ -12,7 +12,7 @@ def main():
 
     def leaving(version):
         import app
-        app.watcher_leaves_with_this_copy()
+        app.tasks_leave_with_this_copy()
 
     velopack.App().set_auto_apply_on_startup(False).on_restarted(restarted.append) \
         .on_before_uninstall_fast_callback(leaving).run()
@@ -25,6 +25,9 @@ def main():
         return  # a window: Velopack opens Clips itself once the update is in
     shorts.bring_in_old_copy()
     if len(sys.argv) > 1:
+        if sys.argv[1] == "backup":
+            import backup
+            sys.exit(backup.main(sys.argv[2:]))
         shorts.main()
         return
     updates.apply_waiting(restarted=bool(restarted))

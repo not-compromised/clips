@@ -91,6 +91,11 @@ def log(msg):
         f.write(line + "\n")
 
 
+# Not brought in from the old copy: its locks, and the backup's log, which says what was backed up from
+# the old copy's state; brought in, it would tell the installed backup that today's copy is already done.
+NOT_BROUGHT = {"running.lock", "backup.lock", "backup.log"}
+
+
 def bring_in_old_copy(old=OLD_COPY, data=DATA):
     """Once, before the installed Clips first does anything: every file of the old copy's judging, log
     and speech model that the new place doesn't have yet is copied in, so nothing is judged twice or
@@ -103,7 +108,7 @@ def bring_in_old_copy(old=OLD_COPY, data=DATA):
         src = os.path.join(old, part)
         for folder, _dirs, files in os.walk(src):
             for name in files:
-                if name == "running.lock":
+                if name in NOT_BROUGHT:
                     continue
                 dst = os.path.join(data, part, os.path.relpath(os.path.join(folder, name), src))
                 if os.path.exists(dst):

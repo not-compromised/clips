@@ -1,12 +1,15 @@
 """Tests for the installed Clips: moving over from the copy tools/release-clips.ps1 kept, and updates
 that never land while something is being made. No internet, no window."""
+import html
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -64,6 +67,14 @@ class MovingOver(unittest.TestCase):
         write(os.path.join(self.data, "state", "scores.json"), json.dumps({"Abc-123": {"note": "newer"}}))
         self.bring()
         self.assertIn("newer", read(os.path.join(self.data, "state", "scores.json")))
+
+    def test_the_installed_backup_still_copies_on_the_day_it_moves_over(self):
+        import backup
+        today = time.strftime("%Y-%m-%d")
+        write(os.path.join(self.old, "state", "backup.log"), f"{today} 02:00:00  BACKED UP  77 files\n")
+        self.bring()
+        with mock.patch.object(backup, "LOG", os.path.join(self.data, "state", "backup.log")):
+            self.assertFalse(backup.done_today(today))
 
     def test_it_happens_once(self):
         self.bring()
@@ -338,6 +349,15 @@ class StartingDuringAnUpdate(Window):
         self.launch.main()
         self.assertEqual(self.opened, ["window"])
 
+    def test_the_backup_command_runs_the_daily_backup(self):
+        import backup
+        self.stub(updates, updating=lambda: False)
+        self.stub(backup, main=lambda argv: self.opened.append(["backup", *argv]) or 0)
+        sys.argv = ["Clips.exe", "backup", "--again"]
+        with self.assertRaises(SystemExit) as ended:
+            self.launch.main()
+        self.assertEqual((ended.exception.code, self.opened), (0, [["backup", "--again"]]))
+
     def test_with_no_update_going_in_both_start(self):
         self.stub(updates, updating=lambda: False)
         sys.argv = ["Clips.exe"]
@@ -347,13 +367,12 @@ class StartingDuringAnUpdate(Window):
         self.assertEqual(self.opened, ["window", "command"])
 
 
-def task_runs(program):
+def task_runs(program, action='<Arguments>"C:\\old\\shorts.py" watch</Arguments>'):
     class Task:
         returncode = 0
         stderr = ""
         stdout = (f'<?xml version="1.0" encoding="UTF-16"?><Task><Settings><Enabled>false</Enabled></Settings>'
-                  f'<Actions Context="Author"><Exec><Command>"{program}"</Command>'
-                  f'<Arguments>"C:\\old\\shorts.py" watch</Arguments></Exec></Actions></Task>')
+                  f'<Actions Context="Author"><Exec><Command>"{program}"</Command>{action}</Exec></Actions></Task>')
     return Task
 
 
@@ -363,27 +382,28 @@ class NoTask:
 
 
 class Watcher(Window):
-    def schtasks(self, program):
+    def schtasks(self, program, backup=None):
         ran = []
 
         def run(args):
             ran.append(args)
             if args[1] != "/query":
                 return task_runs("")
-            return task_runs(program) if program else NoTask
+            runs = program if args[3] == app.TASK else backup
+            return task_runs(runs) if runs else NoTask
 
         self.stub(app, _run=run)
         return ran
 
     def test_the_watcher_made_for_the_old_copy_runs_the_installed_one_and_stays_off(self):
         ran = self.schtasks(r"C:\old\pythonw.exe")
-        app.watcher_runs_this_copy()
-        path = os.path.join(app.shorts.STATE, "watcher-task.xml")
-        self.assertEqual(ran[2:], [["schtasks", "/create", "/tn", app.TASK, "/xml", path, "/f"]])
+        app.tasks_run_this_copy()
+        path = os.path.join(app.shorts.STATE, app.TASK + ".xml")
+        self.assertEqual([a for a in ran if a[1] != "/query"], [["schtasks", "/create", "/tn", app.TASK, "/xml", path, "/f"]])
         with open(path, encoding="utf-16") as f:
             made = f.read()
         self.assertIn("<Enabled>false</Enabled>", made)
-        self.assertEqual(app.watcher_program(made), os.path.normcase(app.WATCH_EXE))
+        self.assertEqual(app.task_program(app.TASK, made), os.path.normcase(app.WATCH_EXE))
         self.assertEqual(made.count("<Arguments>"), 1)
         self.assertNotIn("C:\\old", made)
 
@@ -391,36 +411,87 @@ class Watcher(Window):
         ran = self.schtasks(r"C:\old\pythonw.exe")
         answers = [task_runs(r"C:\old\pythonw.exe"), task_runs(r"C:\old\pythonw.exe")]
         answers[1].stdout = answers[1].stdout.replace("<Enabled>false</Enabled>", "<Enabled>true</Enabled>")
-        self.stub(app, _run=lambda args: ran.append(args) or (answers.pop(0) if answers else task_runs("")))
-        app.watcher_runs_this_copy()
-        self.assertEqual([a[1] for a in ran], ["/query", "/query"])
+        self.stub(app, _run=lambda args: ran.append(args) or (
+            (answers.pop(0) if answers else task_runs("")) if args[3] == app.TASK else NoTask))
+        app.tasks_run_this_copy()
+        self.assertEqual([a[1] for a in ran], ["/query", "/query", "/query"])
 
     def test_a_watcher_already_running_this_copy_is_left_alone(self):
         ran = self.schtasks(app.WATCH_EXE)
-        app.watcher_runs_this_copy()
-        self.assertEqual(len(ran), 1)
+        app.tasks_run_this_copy()
+        self.assertEqual([a[1] for a in ran], ["/query", "/query"])
 
     def test_no_watcher_task_means_nothing_to_point(self):
         ran = self.schtasks(None)
-        app.watcher_runs_this_copy()
-        app.watcher_leaves_with_this_copy()
-        self.assertEqual(len(ran), 2)
+        app.tasks_run_this_copy()
+        app.tasks_leave_with_this_copy()
+        self.assertEqual([a[1] for a in ran], ["/query"] * 4)
 
     def test_uninstalling_removes_a_watcher_that_runs_this_copy(self):
         ran = self.schtasks(app.WATCH_EXE)
-        app.watcher_leaves_with_this_copy()
-        self.assertEqual(ran[1:], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
+        app.tasks_leave_with_this_copy()
+        self.assertEqual([a for a in ran if a[1] != "/query"], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
 
     def test_a_watcher_in_a_folder_with_an_ampersand_is_recognised(self):
         self.stub(app, WATCH_EXE=r"C:\Users\Tom & Kyle\AppData\Local\Clips\current\Clips.exe")
         ran = self.schtasks(r"C:\Users\Tom &amp; Kyle\AppData\Local\Clips\current\Clips.exe")
-        app.watcher_leaves_with_this_copy()
-        self.assertEqual(ran[1:], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
+        app.tasks_leave_with_this_copy()
+        self.assertEqual([a for a in ran if a[1] != "/query"], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
 
     def test_uninstalling_leaves_a_watcher_that_runs_another_copy(self):
         ran = self.schtasks(r"C:\old\pythonw.exe")
-        app.watcher_leaves_with_this_copy()
-        self.assertEqual(len(ran), 1)
+        app.tasks_leave_with_this_copy()
+        self.assertEqual([a[1] for a in ran], ["/query", "/query"])
+
+    def test_the_daily_backup_made_for_the_old_copy_runs_the_installed_one(self):
+        ran = []
+        old = task_runs(r"C:\old\.venv\Scripts\pythonw.exe",
+                        '<Arguments>"C:\\old\\backup.py"</Arguments><WorkingDirectory>C:\\old</WorkingDirectory>')
+        self.stub(app, _run=lambda args: ran.append(args) or (
+            (old if args[3] == app.BACKUP_TASK else NoTask) if args[1] == "/query" else task_runs("")))
+        app.tasks_run_this_copy()
+        path = os.path.join(app.shorts.STATE, app.BACKUP_TASK + ".xml")
+        self.assertEqual([a for a in ran if a[1] != "/query"],
+                         [["schtasks", "/create", "/tn", app.BACKUP_TASK, "/xml", path, "/f"]])
+        with open(path, encoding="utf-16") as f:
+            made = f.read()
+        self.assertIn(f"<Exec><Command>{html.escape(app.WATCH_EXE)}</Command><Arguments>{html.escape(app.BACKUP_ARGS)}</Arguments></Exec>", made)
+        self.assertIn("<Enabled>false</Enabled>", made)
+        self.assertNotIn("C:\\old", made)
+
+    def test_uninstalling_removes_a_daily_backup_that_runs_this_copy(self):
+        ran = self.schtasks(None, backup=app.WATCH_EXE)
+        app.tasks_leave_with_this_copy()
+        self.assertEqual([a for a in ran if a[1] != "/query"], [["schtasks", "/delete", "/tn", app.BACKUP_TASK, "/f"]])
+
+
+class TheUpdater(unittest.TestCase):
+    def test_a_download_rebuilding_an_update_is_not_an_update_going_in(self):
+        root = r'"C:\Users\Kyle\AppData\Local\Clips\Update.exe"'
+        self.assertEqual(updates.velopack_verb(root + r' patch --old C:\p\Clips-0.1.0-full.nupkg --output x'), "patch")
+        self.assertEqual(updates.velopack_verb(root + " apply --waitPid 4242 --restart"), "apply")
+        self.assertEqual(updates.velopack_verb(None), "")  # Windows wouldn't say: not taken for a download
+
+    @unittest.skipUnless(os.name == "nt", "reads a Windows process's command line")
+    def test_a_process_command_line_is_read_from_windows(self):
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, os.getpid())
+        try:
+            line = updates._command_line(h)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+        self.assertIn(os.path.basename(sys.executable).lower(), line.lower())
+
+
+class TheDailyBackup(unittest.TestCase):
+    def test_the_installed_backup_copies_the_installed_data(self):
+        with tempfile.TemporaryDirectory() as local:
+            code = ("import sys; sys.frozen = True; sys.path.insert(0, sys.argv[1]); import backup; "
+                    "print(backup.STATE); print(backup.LOG)")
+            out = subprocess.run([sys.executable, "-I", "-c", code, HERE], capture_output=True, text=True,
+                                 env={**os.environ, "LOCALAPPDATA": local}, check=True).stdout.split("\n")
+        self.assertEqual(out[0], os.path.join(local, "Clips data", "state"))
+        self.assertEqual(out[1], os.path.join(local, "Clips data", "state", "backup.log"))
 
 
 if __name__ == "__main__":

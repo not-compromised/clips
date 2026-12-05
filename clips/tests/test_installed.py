@@ -2,6 +2,7 @@
 that never land while something is being made. No internet, no window."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -69,6 +70,29 @@ class MovingOver(unittest.TestCase):
         self.assertEqual(self.bring(), [])
         self.assertFalse(os.path.exists(os.path.join(self.data, "state", "seen.json")))
 
+    def test_a_save_made_while_the_old_copy_is_being_copied_is_kept(self):
+        newer = json.dumps({"Abc-123": {"note": "judged while copying"}})
+        real_copy = shutil.copy2
+
+        def copy_while_the_window_saves(src, dst):
+            if src.endswith("scores.json"):
+                write(os.path.join(self.data, "state", "scores.json"), newer)
+            return real_copy(src, dst)
+
+        shutil.copy2 = copy_while_the_window_saves
+        try:
+            self.bring()
+        finally:
+            shutil.copy2 = real_copy
+        self.assertEqual(read(os.path.join(self.data, "state", "scores.json")), newer)
+        self.assertEqual([n for n in os.listdir(os.path.join(self.data, "state")) if n.endswith(".copying")], [])
+
+    def test_an_old_copy_with_nothing_to_bring_starts_cleanly(self):
+        shutil.rmtree(self.old)
+        os.makedirs(self.old)
+        self.assertEqual(self.bring(), [])
+        self.assertEqual(self.bring(), [])
+
     def test_a_pc_that_never_had_the_old_copy_starts_empty(self):
         self.assertEqual(shorts.bring_in_old_copy(os.path.join(self.tmp.name, "nowhere"), self.data), [])
         self.assertFalse(os.path.exists(self.data))
@@ -88,17 +112,19 @@ class Updating(Window):
             def destroy(w):
                 self.closed.append(True)
 
-        self.stub(updates, _ready={"manager": Manager(), "update": "1.0.1 package", "version": "1.0.1"})
+        self.stub(updates, _ready={"manager": Manager(), "update": "1.0.1 package", "version": "1.0.1"},
+                  _others=lambda: [])
         self.stub(app.shorts, checking=lambda: False)
         self.api._window = Win()
 
     def test_the_window_says_which_update_is_ready(self):
         self.assertEqual(self.api.state()["update"], "1.0.1")
 
-    def test_restart_now_hands_the_update_over_and_closes_the_window(self):
+    def test_restart_now_hands_the_update_over_closes_the_window_and_holds_new_commands(self):
         self.assertTrue(self.api.restart_to_update()["ok"])
         self.assertEqual(self.handed, [("1.0.1 package", True, True)])
         self.assertEqual(self.closed, [True])
+        self.assertTrue(updates.updating())
 
     def test_no_update_while_a_short_is_being_made(self):
         app._jobs["1"] = {"label": "Make", "state": "running", "line": "", "key": "Abc-123", "step": 0, "started": 0}
@@ -107,23 +133,27 @@ class Updating(Window):
         self.assertIn("being made", r["error"])
         self.assertEqual((self.handed, self.closed), ([], []))
 
+    def test_no_update_while_a_make_started_elsewhere_runs(self):
+        self.stub(updates, _others=lambda: [["clips-cli.exe", "4242"]])
+        self.assertFalse(self.api.restart_to_update()["ok"])
+        self.assertEqual((self.handed, self.closed), ([], []))
+        self.assertFalse(updates.updating())
+
     def test_no_update_while_twitch_is_being_checked(self):
         self.stub(app.shorts, checking=lambda: True)
         self.assertFalse(self.api.restart_to_update()["ok"])
         self.assertEqual(self.handed, [])
 
     def test_an_update_is_handed_over_once(self):
-        self.assertTrue(updates.apply())
-        self.assertFalse(updates.apply())
+        self.assertEqual(updates.apply(), "handed")
+        self.assertEqual(updates.apply(), "none")
         self.assertEqual(self.handed, [("1.0.1 package", True, True)])
 
 
-class OpeningWithAnUpdateWaiting(unittest.TestCase):
+class OpeningWithAnUpdateWaiting(Window):
     def setUp(self):
+        super().setUp()
         self.applied = []
-        self.saved = {(shorts, "INSTALLED"): shorts.INSTALLED, (shorts, "checking"): shorts.checking,
-                      (shorts, "log"): shorts.log, (updates, "_manager"): updates._manager,
-                      (updates, "_making"): updates._making}
 
         class Pending:
             Version = "1.0.2"
@@ -135,43 +165,60 @@ class OpeningWithAnUpdateWaiting(unittest.TestCase):
             def apply_updates_and_restart(m, update):
                 self.applied.append(update.Version)
 
-        shorts.INSTALLED = True
-        shorts.checking = lambda: False
-        shorts.log = lambda line: None
-        updates._manager = Manager
-        updates._making = lambda: False
-
-    def tearDown(self):
-        for (target, name), value in self.saved.items():
-            setattr(target, name, value)
+        self.stub(shorts, INSTALLED=True, checking=lambda: False)
+        self.stub(updates, _manager=Manager, _others=lambda: [])
 
     def test_the_update_goes_in_before_the_window_opens(self):
         updates.apply_waiting()
         self.assertEqual(self.applied, ["1.0.2"])
+        self.assertTrue(updates.updating())
 
-    def test_not_while_a_short_is_being_made(self):
-        updates._making = lambda: True
+    def test_not_while_anything_else_of_clips_runs(self):
+        self.stub(updates, _others=lambda: [["Clips.exe", "4242"]])
         updates.apply_waiting()
         self.assertEqual(self.applied, [])
+        self.assertFalse(updates.updating())
 
     def test_not_while_twitch_is_being_checked(self):
-        shorts.checking = lambda: True
+        self.stub(shorts, checking=lambda: True)
         updates.apply_waiting()
         self.assertEqual(self.applied, [])
+
+    def test_not_again_when_velopack_just_opened_it_after_a_swap(self):
+        updates.apply_waiting(restarted=True)
+        self.assertEqual(self.applied, [])
+
+
+class Done:
+    returncode = 0
+    stdout = stderr = ""
 
 
 class Watcher(Window):
     def test_the_watcher_made_for_the_old_copy_runs_the_installed_one(self):
         ran = []
         self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": r'"C:\old\pythonw.exe" "C:\old\shorts.py" watch'},
-                  _run=lambda args: ran.append(args))
+                  _run=lambda args: ran.append(args) or Done)
         app.watcher_runs_this_copy()
         self.assertEqual(ran, [["schtasks", "/change", "/tn", app.TASK, "/tr", app.WATCH_CMD]])
 
     def test_a_watcher_already_running_this_copy_is_left_alone(self):
         ran = []
-        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": app.WATCH_CMD}, _run=lambda args: ran.append(args))
+        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": app.WATCH_CMD}, _run=lambda args: ran.append(args) or Done)
         app.watcher_runs_this_copy()
+        self.assertEqual(ran, [])
+
+    def test_uninstalling_removes_a_watcher_that_runs_this_copy(self):
+        ran = []
+        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": app.WATCH_CMD}, _run=lambda args: ran.append(args) or Done)
+        app.watcher_leaves_with_this_copy()
+        self.assertEqual(ran, [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
+
+    def test_uninstalling_leaves_a_watcher_that_runs_another_copy(self):
+        ran = []
+        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": r'"C:\old\pythonw.exe" "C:\old\shorts.py" watch'},
+                  _run=lambda args: ran.append(args) or Done)
+        app.watcher_leaves_with_this_copy()
         self.assertEqual(ran, [])
 
 

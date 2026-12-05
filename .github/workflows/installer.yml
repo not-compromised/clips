@@ -48,12 +48,12 @@ jobs:
           name: installer-evidence
           path: ${{ runner.temp }}/evidence
 
-  release:
+  release-build:
     if: github.ref_type == 'tag' || inputs.draft
     runs-on: windows-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -68,7 +68,8 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      - name: Build and publish
+      - name: Build
+        id: build
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -77,15 +78,41 @@ jobs:
           RUN: ${{ github.run_number }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          $publish = $env:REF_TYPE -eq 'tag'
-          $version = if ($publish) { $env:TAG -replace '^v', '' } else { "0.0.$env:RUN" }
+          $version = if ($env:REF_TYPE -eq 'tag') { $env:TAG -replace '^v', '' } else { "0.0.$env:RUN" }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "tag $env:TAG is not vX.Y.Z" }
           $out = "$env:RUNNER_TEMP\installer"
           vpk download github --repoUrl $env:REPO --token $env:GH_TOKEN --outputDir "$out\releases"
           if ($LASTEXITCODE -ne 0) { "No earlier release to make a smaller update from; this one is a full download." }
           tools/installer/build.ps1 -Version $version -Out $out
-          $upload = @('upload', 'github', '--repoUrl', $env:REPO, '--token', $env:GH_TOKEN, '--outputDir', "$out\releases",
-                      '--releaseName', "Clips $version", '--tag', "v$version", '--merge')
-          if ($publish) { $upload += '--publish' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: releases
+          path: ${{ runner.temp }}/installer/releases
+
+  release-publish:
+    needs: release-build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: releases
+          path: releases
+      - run: dotnet tool install -g vpk --version 1.2.161
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          VERSION: ${{ needs.release-build.outputs.version }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "no version from the build" }
+          $upload = @('upload', 'github', '--repoUrl', $env:REPO, '--token', $env:GH_TOKEN, '--outputDir', 'releases',
+                      '--releaseName', "Clips $env:VERSION", '--tag', "v$env:VERSION")
+          if ($env:REF_TYPE -eq 'tag') { $upload += '--publish', '--merge' }
           vpk @upload
           if ($LASTEXITCODE -ne 0) { throw 'vpk upload failed' }

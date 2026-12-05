@@ -201,7 +201,17 @@ def watcher_runs_this_copy():
     """The watcher task made for another copy of Clips (the one before the installer) runs this one from now on."""
     t = task_state()
     if t["exists"] and t["runs"].strip() != WATCH_CMD:
-        _run(["schtasks", "/change", "/tn", TASK, "/tr", WATCH_CMD])
+        p = _run(["schtasks", "/change", "/tn", TASK, "/tr", WATCH_CMD])
+        if p.returncode != 0:
+            shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")
+
+
+def watcher_leaves_with_this_copy():
+    """Uninstalling: a watcher task that runs this copy would run a program that is gone, so it goes too.
+    Switching the watcher on in another copy makes it again."""
+    t = task_state()
+    if t["exists"] and t["runs"].strip() == WATCH_CMD:
+        _run(["schtasks", "/delete", "/tn", TASK, "/f"])
 
 
 # How a log line reads in the window. The log file itself keeps everything.
@@ -719,9 +729,10 @@ class Api:
     def restart_to_update(self):
         with _lock:
             making = any(j["state"] == "running" for j in _jobs.values())
-        if making or shorts.checking():
+        handed = "busy" if making else updates.apply()
+        if handed == "busy":
             return {"ok": False, "error": "A short is being made or Twitch is being checked. Restart once it's done."}
-        if updates.apply():
+        if handed == "handed":
             self._window.destroy()
         return {"ok": True}
 

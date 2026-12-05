@@ -8,7 +8,7 @@
 #      Restart now is greyed out until that is done; then Restart now puts the update in and reopens Clips.
 #   5. A third version is added to the feed; Clips downloads it, and it goes in when Clips is next opened,
 #      straight after closing.
-#   6. Uninstalling removes the program and keeps the shorts and the data.
+#   6. Uninstalling removes the program and its watcher task, and keeps the shorts and the data.
 # The window is pressed through Windows UI Automation, as a screen reader would. Screenshots and logs
 # go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh), with vpk.
 param(
@@ -114,7 +114,15 @@ Pass "Setup.exe installed Clips 0.1.0 in $current"
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Clips.lnk'
 if (-not (Test-Path $lnk)) { Fail 'no Clips in the Start menu' }
 Pass 'Clips is in the Start menu'
+if (-not (Test-Path "$current\_internal\bin\ffmpeg.exe")) { Fail 'FFmpeg is not where the T3 task prompts say' }
+Pass 'FFmpeg is in _internal\bin, where the T3 task prompts look'
 Pack '0.1.1'
+
+# The watcher task the old copy made, switched off so it never asks Twitch on this runner.
+$task = 'Inviser clip watcher'
+& schtasks /create /tn $task /sc minute /mo 15 /tr '"C:\old\pythonw.exe" "C:\old\shorts.py" watch' /f | Out-Null
+& schtasks /change /tn $task /disable | Out-Null
+function Task-Runs { ((& schtasks /query /tn $task /fo csv /v 2>$null | ConvertFrom-Csv) | Select-Object -First 1).'Task To Run' }
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -131,6 +139,8 @@ Shot '02-first-start'
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
 if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
 Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'
+if ((Task-Runs) -ne "`"$current\Clips.exe`" watch") { Fail "the watcher task still runs $(Task-Runs)" }
+Pass 'the window pointed the old copy''s watcher task at the installed Clips'
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '
@@ -167,6 +177,15 @@ Wait-Until 300 'the remake finished' { (Log-Count 'ready: ') -gt $ready -and -no
 Pass 'the remake from the window finished'
 Start-Sleep -Seconds 4
 Shot '05-update-ready'
+$cli = Start-Process "$current\clips-cli.exe" -ArgumentList 'make', "`"$clip`"", '--title', 'Made outside the window' -PassThru -WindowStyle Hidden
+Wait-Until 30 'a make started outside the window' { Get-Process clips-cli -ErrorAction SilentlyContinue }
+Press 'Restart now'
+Wait-Until 20 'Restart now said why it waits' { Find "A short is being made or Twitch is being checked. Restart once it's done." }
+Shot '05b-restart-waits-for-a-make-outside-the-window'
+if ((Installed-Version) -ne '0.1.0' -or -not (Window) -or $cli.HasExited) { Fail 'Restart now updated while a make started outside the window ran' }
+Pass 'Restart now waited for a make started outside the window, and said why'
+Wait-Until 300 'the make outside the window finished' { $cli.HasExited }
+Start-Sleep -Seconds 3
 Press 'Restart now'
 Wait-Until 120 'Restart now put in 0.1.1' { (Installed-Version) -eq '0.1.1' }
 Wait-Until 90 'Clips opened again after Restart now' { Window }
@@ -198,5 +217,8 @@ if (Test-Path $lnk) { Fail 'the Start menu entry is still there' }
 if ((Shorts-Left) -lt 1) { Fail 'uninstalling deleted the short' }
 if (-not (Test-Path (Join-Path $data 'state\scores.json'))) { Fail 'uninstalling deleted the judging' }
 Pass 'uninstalling removed Clips and kept the shorts and the judging'
+& schtasks /query /tn $task 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Fail 'the watcher task still points at the uninstalled Clips' }
+Pass 'uninstalling removed the watcher task that ran the installed Clips'
 Copy-Logs
 'ALL PASSED'

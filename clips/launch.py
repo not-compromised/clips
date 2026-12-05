@@ -8,14 +8,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def main():
     import velopack
-    velopack.App().set_auto_apply_on_startup(False).run()
+    restarted = []
+
+    def leaving(version):
+        import app
+        app.watcher_leaves_with_this_copy()
+
+    velopack.App().set_auto_apply_on_startup(False).on_restarted(restarted.append) \
+        .on_before_uninstall_fast_callback(leaving).run()
     import shorts
+    import updates
     shorts.bring_in_old_copy()
     if len(sys.argv) > 1:
+        if updates.updating():
+            print("Clips is putting in an update. Try again in a couple of minutes.", file=sys.stderr)
+            sys.exit(75)
         shorts.main()
         return
-    import updates
-    updates.apply_waiting()
+    updates.apply_waiting(restarted=bool(restarted))
     import app
     app.main()
 

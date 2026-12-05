@@ -109,9 +109,16 @@ def bring_in_old_copy(old=OLD_COPY, data=DATA):
                 if os.path.exists(dst):
                     continue
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(os.path.join(folder, name), dst + ".copying")
-                os.replace(dst + ".copying", dst)
-                brought.append(os.path.relpath(dst, data))
+                copying = f"{dst}.{os.getpid()}.copying"
+                shutil.copy2(os.path.join(folder, name), copying)
+                try:
+                    os.link(copying, dst)  # never replaces: the window or watcher may have written it meanwhile
+                    brought.append(os.path.relpath(dst, data))
+                except FileExistsError:
+                    pass
+                finally:
+                    os.remove(copying)
+    os.makedirs(data, exist_ok=True)
     with open(mark, "w", encoding="utf-8") as f:
         f.write(f"{dt.datetime.now().isoformat(timespec='seconds')}  {len(brought)} files from {old}\n")
     return brought

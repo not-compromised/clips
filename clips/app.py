@@ -44,10 +44,12 @@ ASIDE = shorts.ASIDE  # nothing in it is deleted
 if shorts.INSTALLED:  # Clips.exe has no console; clips-cli.exe does, so a make's progress can be read
     EXE_DIR = os.path.dirname(sys.executable)
     SHORTS = [os.path.join(EXE_DIR, "clips-cli.exe")]
-    WATCH_CMD = f'"{os.path.join(EXE_DIR, "Clips.exe")}" watch'
+    WATCH_EXE = os.path.join(EXE_DIR, "Clips.exe")
+    WATCH_CMD = f'"{WATCH_EXE}" watch'
 else:
     SHORTS = [os.path.join(HERE, ".venv", "Scripts", "python.exe"), os.path.join(HERE, "shorts.py")]
-    WATCH_CMD = f'"{os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")}" "{os.path.join(HERE, "shorts.py")}" watch'
+    WATCH_EXE = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
+    WATCH_CMD = f'"{WATCH_EXE}" "{os.path.join(HERE, "shorts.py")}" watch'
 NO_WINDOW = shorts.NO_WINDOW
 TRIAL = False  # set by use_folder: a trial run never touches the watcher, Twitch checks or T3
 
@@ -194,13 +196,23 @@ def task_state():
     d = dict(zip(head, row))
     status = d.get("Scheduled Task State") or d.get("Status") or ""
     return {"exists": True, "on": status.strip().lower() != "disabled",
-            "next": d.get("Next Run Time", ""), "last": d.get("Last Run Time", ""), "runs": d.get("Task To Run", "")}
+            "next": d.get("Next Run Time", ""), "last": d.get("Last Run Time", "")}
+
+
+def watcher_program():
+    """The program the watcher task starts, read from its XML, whose names are the same in every Windows
+    language; None when there is no watcher task."""
+    p = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
+    if p.returncode != 0:
+        return None
+    m = re.search(r"<Command>(.*?)</Command>", p.stdout.replace("\x00", ""), re.S)
+    return os.path.normcase(m.group(1).strip().strip('"')) if m else ""
 
 
 def watcher_runs_this_copy():
     """The watcher task made for another copy of Clips (the one before the installer) runs this one from now on."""
-    t = task_state()
-    if t["exists"] and t["runs"].strip() != WATCH_CMD:
+    runs = watcher_program()
+    if runs is not None and runs != os.path.normcase(WATCH_EXE):
         p = _run(["schtasks", "/change", "/tn", TASK, "/tr", WATCH_CMD])
         if p.returncode != 0:
             shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")
@@ -209,8 +221,7 @@ def watcher_runs_this_copy():
 def watcher_leaves_with_this_copy():
     """Uninstalling: a watcher task that runs this copy would run a program that is gone, so it goes too.
     Switching the watcher on in another copy makes it again."""
-    t = task_state()
-    if t["exists"] and t["runs"].strip() == WATCH_CMD:
+    if watcher_program() == os.path.normcase(WATCH_EXE):
         _run(["schtasks", "/delete", "/tn", TASK, "/f"])
 
 
@@ -732,6 +743,8 @@ class Api:
         handed = "busy" if making else updates.apply()
         if handed == "busy":
             return {"ok": False, "error": "A short is being made or Twitch is being checked. Restart once it's done."}
+        if handed == "failed":
+            return {"ok": False, "error": "The update couldn't start. Close Clips and open it again to put it in."}
         if handed == "handed":
             self._window.destroy()
         return {"ok": True}

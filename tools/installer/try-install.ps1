@@ -177,7 +177,7 @@ Wait-Until 300 'the remake finished' { (Log-Count 'ready: ') -gt $ready -and -no
 Pass 'the remake from the window finished'
 Start-Sleep -Seconds 4
 Shot '05-update-ready'
-$cli = Start-Process "$current\clips-cli.exe" -ArgumentList 'make', "`"$clip`"", '--title', 'Made outside the window' -PassThru -WindowStyle Hidden
+$cli = Start-Process "$current\clips-cli.exe" -ArgumentList "make `"$clip`" --title `"Made outside the window`"" -PassThru -WindowStyle Hidden
 Wait-Until 30 'a make started outside the window' { Get-Process clips-cli -ErrorAction SilentlyContinue }
 Press 'Restart now'
 Wait-Until 20 'Restart now said why it waits' { Find "A short is being made or Twitch is being checked. Restart once it's done." }
@@ -185,11 +185,16 @@ Shot '05b-restart-waits-for-a-make-outside-the-window'
 if ((Installed-Version) -ne '0.1.0' -or -not (Window) -or $cli.HasExited) { Fail 'Restart now updated while a make started outside the window ran' }
 Pass 'Restart now waited for a make started outside the window, and said why'
 Wait-Until 300 'the make outside the window finished' { $cli.HasExited }
+if ($cli.ExitCode -ne 0 -or -not (Test-Path (Join-Path $shortsDir 'Made outside the window.mp4'))) { Fail "the make outside the window ended with $($cli.ExitCode) and no short" }
+Pass 'the make outside the window finished its short'
 Start-Sleep -Seconds 3
 Press 'Restart now'
 Wait-Until 120 'Restart now put in 0.1.1' { (Installed-Version) -eq '0.1.1' }
 Wait-Until 90 'Clips opened again after Restart now' { Window }
 Pass 'Restart now put in 0.1.1 and opened Clips again'
+& "$current\clips-cli.exe" make --help *> $null
+if ($LASTEXITCODE -ne 0) { Fail "straight after the update, clips-cli.exe still refused to start ($LASTEXITCODE)" }
+Pass 'straight after the update, Clips commands start again'
 Fit-Window
 Start-Sleep -Seconds 8
 Shot '06-after-restart'

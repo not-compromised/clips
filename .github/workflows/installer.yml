@@ -81,8 +81,10 @@ jobs:
           $version = if ($env:REF_TYPE -eq 'tag') { $env:TAG -replace '^v', '' } else { "0.0.$env:RUN" }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "tag $env:TAG is not vX.Y.Z" }
           $out = "$env:RUNNER_TEMP\installer"
-          vpk download github --repoUrl $env:REPO --token $env:GH_TOKEN --outputDir "$out\releases"
-          if ($LASTEXITCODE -ne 0) { "No earlier release to make a smaller update from; this one is a full download." }
+          if ($env:REF_TYPE -eq 'tag') {
+            vpk download github --repoUrl $env:REPO --token $env:GH_TOKEN --outputDir "$out\releases"
+            if ($LASTEXITCODE -ne 0) { "No earlier release to make a smaller update from; this one is a full download." }
+          }
           tools/installer/build.ps1 -Version $version -Out $out
           "version=$version" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4

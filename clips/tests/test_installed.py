@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -144,6 +145,33 @@ class Updating(Window):
         self.assertFalse(self.api.restart_to_update()["ok"])
         self.assertEqual(self.handed, [])
 
+    def test_an_updater_that_wont_take_it_lets_go_and_can_be_tried_again(self):
+        fails = [RuntimeError("package missing")]
+
+        class Flaky:
+            def wait_exit_then_apply_updates(m, update, silent=False, restart=True):
+                if fails:
+                    raise fails.pop()
+                self.handed.append((update, silent, restart))
+
+        updates._ready["manager"] = Flaky()
+        r = self.api.restart_to_update()
+        self.assertFalse(r["ok"])
+        self.assertIn("couldn't start", r["error"])
+        self.assertFalse(updates.updating())
+        self.assertTrue(self.api.restart_to_update()["ok"])
+        self.assertEqual(self.handed, [("1.0.1 package", True, True)])
+
+    def test_when_windows_wont_list_processes_nothing_is_updated(self):
+        class Refused:
+            returncode = 1
+            stdout = ""
+
+        self.stub(updates, _others=self.saved[(updates, "_others")])
+        self.stub(updates.subprocess, run=lambda *a, **k: Refused)
+        self.assertFalse(self.api.restart_to_update()["ok"])
+        self.assertEqual(self.handed, [])
+
     def test_an_update_is_handed_over_once(self):
         self.assertEqual(updates.apply(), "handed")
         self.assertEqual(updates.apply(), "none")
@@ -171,7 +199,6 @@ class OpeningWithAnUpdateWaiting(Window):
     def test_the_update_goes_in_before_the_window_opens(self):
         updates.apply_waiting()
         self.assertEqual(self.applied, ["1.0.2"])
-        self.assertTrue(updates.updating())
 
     def test_not_while_anything_else_of_clips_runs(self):
         self.stub(updates, _others=lambda: [["Clips.exe", "4242"]])
@@ -184,42 +211,77 @@ class OpeningWithAnUpdateWaiting(Window):
         updates.apply_waiting()
         self.assertEqual(self.applied, [])
 
+    def test_a_second_window_leaves_an_update_another_one_is_putting_in(self):
+        os.makedirs(app.shorts.STATE, exist_ok=True)
+        write(os.path.join(app.shorts.STATE, "updating"), "4242")
+        updates.apply_waiting()
+        self.assertEqual(self.applied, [])
+        self.assertTrue(updates.updating())
+
+    def test_a_claim_nobody_let_go_of_is_taken_over(self):
+        write(os.path.join(app.shorts.STATE, "updating"), "4242")
+        old = time.time() - updates.HOLD - 1
+        os.utime(os.path.join(app.shorts.STATE, "updating"), (old, old))
+        updates.apply_waiting()
+        self.assertEqual(self.applied, ["1.0.2"])
+
     def test_not_again_when_velopack_just_opened_it_after_a_swap(self):
         updates.apply_waiting(restarted=True)
         self.assertEqual(self.applied, [])
 
 
-class Done:
-    returncode = 0
+def task_runs(program):
+    class Task:
+        returncode = 0
+        stderr = ""
+        stdout = (f'<?xml version="1.0" encoding="UTF-16"?><Task><Actions Context="Author"><Exec>'
+                  f'<Command>"{program}"</Command><Arguments>watch</Arguments></Exec></Actions></Task>')
+    return Task
+
+
+class NoTask:
+    returncode = 1
     stdout = stderr = ""
 
 
 class Watcher(Window):
-    def test_the_watcher_made_for_the_old_copy_runs_the_installed_one(self):
+    def schtasks(self, program):
         ran = []
-        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": r'"C:\old\pythonw.exe" "C:\old\shorts.py" watch'},
-                  _run=lambda args: ran.append(args) or Done)
+
+        def run(args):
+            ran.append(args)
+            if args[1] != "/query":
+                return task_runs("")
+            return task_runs(program) if program else NoTask
+
+        self.stub(app, _run=run)
+        return ran
+
+    def test_the_watcher_made_for_the_old_copy_runs_the_installed_one(self):
+        ran = self.schtasks(r"C:\old\pythonw.exe")
         app.watcher_runs_this_copy()
-        self.assertEqual(ran, [["schtasks", "/change", "/tn", app.TASK, "/tr", app.WATCH_CMD]])
+        self.assertEqual(ran[1:], [["schtasks", "/change", "/tn", app.TASK, "/tr", app.WATCH_CMD]])
 
     def test_a_watcher_already_running_this_copy_is_left_alone(self):
-        ran = []
-        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": app.WATCH_CMD}, _run=lambda args: ran.append(args) or Done)
+        ran = self.schtasks(app.WATCH_EXE)
         app.watcher_runs_this_copy()
-        self.assertEqual(ran, [])
+        self.assertEqual(len(ran), 1)
+
+    def test_no_watcher_task_means_nothing_to_point(self):
+        ran = self.schtasks(None)
+        app.watcher_runs_this_copy()
+        app.watcher_leaves_with_this_copy()
+        self.assertEqual(len(ran), 2)
 
     def test_uninstalling_removes_a_watcher_that_runs_this_copy(self):
-        ran = []
-        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": app.WATCH_CMD}, _run=lambda args: ran.append(args) or Done)
+        ran = self.schtasks(app.WATCH_EXE)
         app.watcher_leaves_with_this_copy()
-        self.assertEqual(ran, [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
+        self.assertEqual(ran[1:], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
 
     def test_uninstalling_leaves_a_watcher_that_runs_another_copy(self):
-        ran = []
-        self.stub(app, task_state=lambda: {"exists": True, "on": True, "runs": r'"C:\old\pythonw.exe" "C:\old\shorts.py" watch'},
-                  _run=lambda args: ran.append(args) or Done)
+        ran = self.schtasks(r"C:\old\pythonw.exe")
         app.watcher_leaves_with_this_copy()
-        self.assertEqual(ran, [])
+        self.assertEqual(len(ran), 1)
 
 
 if __name__ == "__main__":

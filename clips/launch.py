@@ -18,6 +18,8 @@ def main():
         .on_before_uninstall_fast_callback(leaving).run()
     import shorts
     import updates
+    if restarted:
+        updates.release()
     shorts.bring_in_old_copy()
     if len(sys.argv) > 1:
         if updates.updating():

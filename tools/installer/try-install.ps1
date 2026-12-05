@@ -128,9 +128,6 @@ $backupTask = 'Inviser clips backup'
 function Task-Xml($name = $task) { [xml]((& schtasks /query /tn $name /xml 2>$null) -join "`n") }
 function Task-Runs($name = $task) { $x = Task-Xml $name; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
 $backupWas = Task-Xml $backupTask
-# The backup's "ssh stream" goes to a port where nothing listens, so a run gets as far as asking the other PC.
-New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE '.ssh') | Out-Null
-"Host stream`n  HostName 127.0.0.1`n  Port 1`n" | Set-Content -Encoding ascii (Join-Path $env:USERPROFILE '.ssh\config')
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -156,13 +153,13 @@ if ($backupNow.Task.Settings.Enabled -ne 'false') { Fail 'pointing the backup ta
 if ($backupNow.Task.Triggers.OuterXml -ne $backupWas.Task.Triggers.OuterXml -or $backupNow.Task.Principals.OuterXml -ne $backupWas.Task.Principals.OuterXml) { Fail 'pointing the backup task at the installed Clips changed when or as whom it runs' }
 Pass 'the window pointed the old copy''s backup task at the installed Clips, with its times, account and off kept'
 $backupLog = Join-Path $data 'state\backup.log'
-$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup', '--again' -PassThru
+$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup', '--again', '--to', 'ssh://127.0.0.1:1' -PassThru
 $null = $b.Handle  # without it PowerShell may report no exit code
 if (-not $b.WaitForExit(180000)) { Fail 'Clips.exe backup did not finish in 3 minutes' }
-$last = if (Test-Path $backupLog) { (Get-Content $backupLog)[-1] } else { '' }
+$last = if (Test-Path $backupLog) { Get-Content -LiteralPath $backupLog -Tail 1 } else { '(no backup.log)' }
 Copy-Item $backupLog (Join-Path $Evidence 'backup-log.txt') -ErrorAction SilentlyContinue
 if ($b.ExitCode -ne 1 -or $last -notmatch '  NOT BACKED UP  the other PC did not answer') { Fail "Clips.exe backup --again ended with $($b.ExitCode) and wrote '$last' to $backupLog" }
-Pass "Clips.exe backup zipped Clips data and asked the other PC over ssh, which isn't there on this runner: $last"
+Pass "Clips.exe backup zipped Clips data and asked the other PC over ssh (a port where nothing listens): $last"
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '

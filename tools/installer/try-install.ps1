@@ -69,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { Fail 'could not make the test video' }
 # 2. Install with nothing but Windows on PATH: no Python, FFmpeg or yt-dlp to lean on.
 $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:CLIPS_UPDATE_FEED = $Feed
-foreach ($t in 'python', 'py', 'ffmpeg', 'yt-dlp') { if (Get-Command $t -ErrorAction SilentlyContinue) { Fail "$t is still on PATH" } }
+foreach ($t in 'python', 'python3', 'ffmpeg', 'ffprobe', 'yt-dlp') { if (Get-Command $t -ErrorAction SilentlyContinue) { Fail "$t is still on PATH" } }
 Pass 'no Python, FFmpeg or yt-dlp on PATH'
 $p = Start-Process $Setup -ArgumentList '--silent' -Wait -PassThru
 if ($p.ExitCode -ne 0) { Fail "Setup.exe ended with $($p.ExitCode)" }

@@ -1,14 +1,14 @@
 name: installer
 
-# Pull requests and manual runs build the installer, then install, use, update and uninstall it on a
+# A push that changes Clips builds the installer, then installs, uses, updates and uninstalls it on a
 # clean Windows runner (tools/installer/try-install.ps1). A pushed tag vX.Y.Z publishes that version
 # as a GitHub release, which installed copies of Clips update from. A manual run with "draft" makes
 # an unpublished release instead, to try the publishing step.
 on:
-  pull_request:
-    paths: ["clips/**", "tools/installer/**", ".github/workflows/installer.yml"]
   push:
+    branches: ["**"]
     tags: ["v*"]
+    paths: ["clips/**", "tools/installer/**", ".github/workflows/installer.yml"]
   workflow_dispatch:
     inputs:
       draft:
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   try:
-    if: github.event_name != 'push'
+    if: github.ref_type != 'tag'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -57,7 +57,7 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   release:
-    if: github.event_name == 'push' || inputs.draft
+    if: github.ref_type == 'tag' || inputs.draft
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -80,12 +80,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
           RUN: ${{ github.run_number }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          $publish = $env:EVENT -eq 'push'
+          $publish = $env:REF_TYPE -eq 'tag'
           $version = if ($publish) { $env:TAG -replace '^v', '' } else { "0.0.$env:RUN" }
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "tag $env:TAG is not vX.Y.Z" }
           $out = "$env:RUNNER_TEMP\installer"

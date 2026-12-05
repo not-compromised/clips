@@ -432,7 +432,7 @@ class Packages(unittest.TestCase):
             listed = {line.split("==")[0].strip().lower() for line in f if line.strip()}
         local = {os.path.splitext(n)[0] for n in os.listdir(HERE) if n.endswith(".py")}
         wanted = set()
-        for source in ("app.py", "shorts.py", "camfind.py", "gametext.py"):
+        for source in ("app.py", "shorts.py", "camfind.py", "gametext.py", "updates.py", "launch.py"):
             with open(os.path.join(HERE, source), encoding="utf-8") as f:
                 for node in ast.walk(ast.parse(f.read())):
                     if isinstance(node, ast.Import):

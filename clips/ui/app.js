@@ -238,6 +238,7 @@ function renderStrip() {
   if (orphans.length) rows.push(`<div class="note-row error"><b>From last time</b><span>${orphans.length === 1 ? `A ${orphans[0].what}` : "Some words"} you typed didn't save, and that short has changed since, so ${orphans.length === 1 ? "it wasn't" : "they weren't"} put back.</span><button class="btn" data-strip-act="copyorphans">Copy the words</button><button class="btn quiet" data-strip-act="droporphans">Dismiss</button></div>`);
   const unsaved = [...drafts.values()].filter(d => d.failed);
   if (unsaved.length) rows.push(`<div class="note-row error"><b>Not saved</b><span>The ${[...new Set(unsaved.map(d => d.what))].join(" and ")} didn't save. Your words are still in the box.</span><button class="btn" data-strip-act="retrysave">Retry save</button></div>`);
+  if (S.update) rows.push(`<div class="note-row"><b>Update ready</b><span>Clips ${esc(S.update)} is downloaded. It goes in when you close Clips, or now.</span><button class="btn" data-strip-act="update">Restart now</button></div>`);
   if (errorText) rows.push(`<div class="note-row error"><b>Didn't work</b><span>${esc(errorText)}</span>${errorAct ? `<button class="btn" data-strip-act="${errorAct.act}">${esc(errorAct.label)}</button>` : ""}<button class="btn quiet" data-clear="1">Dismiss</button></div>`);
   put("strip", rows.join(""));
   mkRed();
@@ -798,6 +799,7 @@ $("strip").addEventListener("click", async e => {
   else if (d.clear) showError("");
   else if (d.stripAct === "folder") api().open_folder();
   else if (d.stripAct === "retrysave") retrySaves();
+  else if (d.stripAct === "update") { e.target.disabled = true; const r = await api().restart_to_update(); if (!r.ok) { showError(r.error); e.target.disabled = false; } }
   else if (d.stripAct === "copyorphans") { const r = await api().copy(orphans.map(o => o.text).join("\n\n")); if (r.ok) toast("Copied: paste them where they belong."); else showError(r.error); }
   else if (d.stripAct === "droporphans") { orphans = []; keepDrafts(); renderStrip(); }
   else if (d.stripAct === "link") { showError(""); $("mkLink").focus(); $("mkLink").select(); }

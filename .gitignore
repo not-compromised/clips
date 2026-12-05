@@ -6,3 +6,6 @@ clips/state/
 # Judging saved by old versions inside the code folder: personal data, kept off GitHub.
 clips/scores.json
 __pycache__/
+# The installer build: pinned downloads, PyInstaller output and Velopack releases.
+tools/installer/bin/
+tools/installer/out/

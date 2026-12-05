@@ -36,10 +36,12 @@ import gametext  # noqa: E402
 
 CHANNEL = "inviserlive"
 OUT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "shorts to post")
-WORK = os.path.join(HERE, "work")
-STATE = os.path.join(HERE, "state")
+INSTALLED = getattr(sys, "frozen", False)  # the installed app: its code folder is replaced by each update
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "Clips data") if INSTALLED else HERE
+WORK = os.path.join(DATA, "work")
+STATE = os.path.join(DATA, "state")
 ASSETS = os.path.join(HERE, "assets")
-MODELS = os.path.join(HERE, "models")
+MODELS = os.path.join(DATA, "models")
 SEEN = os.path.join(STATE, "seen.json")
 LOG = os.path.join(STATE, "log.txt")
 LOCK = os.path.join(STATE, "running.lock")
@@ -89,6 +91,9 @@ def log(msg):
 
 
 def tool(name):
+    bundled = os.path.join(HERE, "bin", name + ".exe")  # the installed app carries the versions it was tested with
+    if os.path.isfile(bundled):
+        return bundled
     found = shutil.which(name)
     if found:
         return found
@@ -733,21 +738,26 @@ def mark_seen(slug, entry):
     save_seen(seen)
 
 
+def checking():
+    """True while a check of Twitch (the watcher's or Check now) is running."""
+    try:
+        with open(LOCK) as f:
+            pid = int(f.read().strip() or 0)
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if h:
+            code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(h)
+            return code.value == 259  # STILL_ACTIVE
+    except (ValueError, OSError):
+        pass
+    return False
+
+
 def take_lock():
     os.makedirs(STATE, exist_ok=True)
-    if os.path.exists(LOCK):
-        try:
-            with open(LOCK) as f:
-                pid = int(f.read().strip() or 0)
-            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # still running?
-            if h:
-                code = ctypes.c_ulong()
-                ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-                ctypes.windll.kernel32.CloseHandle(h)
-                if code.value == 259:  # STILL_ACTIVE
-                    return False
-        except (ValueError, OSError):
-            pass
+    if checking():
+        return False
     with open(LOCK, "w") as f:
         f.write(str(os.getpid()))
     return True

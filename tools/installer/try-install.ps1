@@ -229,3 +229,4 @@ if ($LASTEXITCODE -eq 0) { Fail 'the watcher task still points at the uninstalle
 Pass 'uninstalling removed the watcher task that ran the installed Clips'
 Copy-Logs
 'ALL PASSED'
+exit 0

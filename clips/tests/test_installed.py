@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -66,6 +67,14 @@ class MovingOver(unittest.TestCase):
         write(os.path.join(self.data, "state", "scores.json"), json.dumps({"Abc-123": {"note": "newer"}}))
         self.bring()
         self.assertIn("newer", read(os.path.join(self.data, "state", "scores.json")))
+
+    def test_the_installed_backup_still_copies_on_the_day_it_moves_over(self):
+        import backup
+        today = time.strftime("%Y-%m-%d")
+        write(os.path.join(self.old, "state", "backup.log"), f"{today} 02:00:00  BACKED UP  77 files\n")
+        self.bring()
+        with mock.patch.object(backup, "LOG", os.path.join(self.data, "state", "backup.log")):
+            self.assertFalse(backup.done_today(today))
 
     def test_it_happens_once(self):
         self.bring()

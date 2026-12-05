@@ -127,6 +127,10 @@ $backupTask = 'Inviser clips backup'
 & schtasks /change /tn $backupTask /disable | Out-Null
 function Task-Xml($name = $task) { [xml]((& schtasks /query /tn $name /xml 2>$null) -join "`n") }
 function Task-Runs($name = $task) { $x = Task-Xml $name; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
+$backupWas = Task-Xml $backupTask
+# The backup's "ssh stream" goes to a port where nothing listens, so a run gets as far as asking the other PC.
+New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE '.ssh') | Out-Null
+"Host stream`n  HostName 127.0.0.1`n  Port 1`n" | Set-Content -Encoding ascii (Join-Path $env:USERPROFILE '.ssh\config')
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -147,13 +151,18 @@ if ((Task-Runs).Trim('"') -notin "$current\Clips.exe watch", "$current\Clips.exe
 if ((Task-Xml).Task.Settings.Enabled -ne 'false') { Fail 'pointing the watcher task at the installed Clips switched it on' }
 Pass 'the window pointed the old copy''s watcher task at the installed Clips, and it stayed off'
 if ((Task-Runs $backupTask).Trim('"') -notin "$current\Clips.exe backup", "$current\Clips.exe`" backup") { Fail "the backup task still runs $(Task-Runs $backupTask)" }
-if ((Task-Xml $backupTask).Task.Settings.Enabled -ne 'false') { Fail 'pointing the backup task at the installed Clips switched it on' }
+$backupNow = Task-Xml $backupTask
+if ($backupNow.Task.Settings.Enabled -ne 'false') { Fail 'pointing the backup task at the installed Clips switched it on' }
+if ($backupNow.Task.Triggers.OuterXml -ne $backupWas.Task.Triggers.OuterXml -or $backupNow.Task.Principals.OuterXml -ne $backupWas.Task.Principals.OuterXml) { Fail 'pointing the backup task at the installed Clips changed when or as whom it runs' }
+Pass 'the window pointed the old copy''s backup task at the installed Clips, with its times, account and off kept'
 $backupLog = Join-Path $data 'state\backup.log'
-$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup' -PassThru
+$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup', '--again' -PassThru
+$null = $b.Handle  # without it PowerShell may report no exit code
 if (-not $b.WaitForExit(180000)) { Fail 'Clips.exe backup did not finish in 3 minutes' }
-if (-not (Select-String -Quiet -Path $backupLog -Pattern 'BACKED UP|WAITING')) { Fail "Clips.exe backup wrote no result to $backupLog" }
-Copy-Item $backupLog (Join-Path $Evidence 'backup-log.txt')
-Pass "the old copy's backup task runs the installed Clips, and Clips.exe backup reports in Clips data: $((Get-Content $backupLog)[-1])"
+$last = if (Test-Path $backupLog) { (Get-Content $backupLog)[-1] } else { '' }
+Copy-Item $backupLog (Join-Path $Evidence 'backup-log.txt') -ErrorAction SilentlyContinue
+if ($b.ExitCode -ne 1 -or $last -notmatch '  NOT BACKED UP  the other PC did not answer') { Fail "Clips.exe backup --again ended with $($b.ExitCode) and wrote '$last' to $backupLog" }
+Pass "Clips.exe backup zipped Clips data and asked the other PC over ssh, which isn't there on this runner: $last"
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '

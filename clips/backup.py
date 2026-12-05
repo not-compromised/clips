@@ -4,7 +4,7 @@ The scheduled task "Inviser clips backup" starts it every hour, as the person, t
 `ssh stream` sign-in, with no window:   Clips.exe backup   (a copy from source: .venv\\Scripts\\pythonw.exe backup.py)
 It copies once a day: a run after the day's copy is done stops at once. While the stream is live on
 Twitch, or Twitch cannot be asked, it waits for the next hour: the copy reads the stream PC's
-recording disk. By hand:                 .venv\\Scripts\\python.exe backup.py --again
+recording disk. By hand:                 Clips.exe backup --again   (from source: .venv\\Scripts\\python.exe backup.py --again)
 
 On the other PC, under D:\\Backups\\clips, it keeps:
   state\\<date>.zip     this copy's state folder (seen clips, scores, drops, transcripts, log), one a

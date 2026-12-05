@@ -8,7 +8,7 @@
 #      Restart now is greyed out until that is done; then Restart now puts the update in and reopens Clips.
 #   5. A third version is added to the feed; Clips downloads it, and it goes in when Clips is next opened,
 #      straight after closing.
-#   6. Uninstalling removes the program and its watcher task, and keeps the shorts and the data.
+#   6. Uninstalling removes the program and its watcher and backup tasks, and keeps the shorts and the data.
 # The window is pressed through Windows UI Automation, as a screen reader would. Screenshots and logs
 # go to -Evidence. Any failed check stops it with "FAILED". Runs in PowerShell 7 (pwsh), with vpk.
 param(
@@ -118,12 +118,15 @@ if (-not (Test-Path "$current\_internal\bin\ffmpeg.exe")) { Fail 'FFmpeg is not 
 Pass 'FFmpeg is in _internal\bin, where the T3 task prompts look'
 Pack '0.1.1'
 
-# The watcher task the old copy made, switched off so it never asks Twitch on this runner.
+# The watcher and daily backup tasks the old copy made, switched off so they never run on this runner.
 $task = 'Inviser clip watcher'
+$backupTask = 'Inviser clips backup'
 & schtasks /create /tn $task /sc minute /mo 15 /tr 'C:\old\pythonw.exe C:\old\shorts.py watch' /f | Out-Null
 & schtasks /change /tn $task /disable | Out-Null
-function Task-Xml { [xml]((& schtasks /query /tn $task /xml 2>$null) -join "`n") }
-function Task-Runs { $x = Task-Xml; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
+& schtasks /create /tn $backupTask /sc hourly /tr 'C:\old\pythonw.exe C:\old\backup.py' /f | Out-Null
+& schtasks /change /tn $backupTask /disable | Out-Null
+function Task-Xml($name = $task) { [xml]((& schtasks /query /tn $name /xml 2>$null) -join "`n") }
+function Task-Runs($name = $task) { $x = Task-Xml $name; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -143,6 +146,14 @@ Pass 'the first start copied the old copy''s judging into Clips data and left th
 if ((Task-Runs).Trim('"') -notin "$current\Clips.exe watch", "$current\Clips.exe`" watch") { Fail "the watcher task still runs $(Task-Runs)" }
 if ((Task-Xml).Task.Settings.Enabled -ne 'false') { Fail 'pointing the watcher task at the installed Clips switched it on' }
 Pass 'the window pointed the old copy''s watcher task at the installed Clips, and it stayed off'
+if ((Task-Runs $backupTask).Trim('"') -notin "$current\Clips.exe backup", "$current\Clips.exe`" backup") { Fail "the backup task still runs $(Task-Runs $backupTask)" }
+if ((Task-Xml $backupTask).Task.Settings.Enabled -ne 'false') { Fail 'pointing the backup task at the installed Clips switched it on' }
+$backupLog = Join-Path $data 'state\backup.log'
+$b = Start-Process (Join-Path $current 'Clips.exe') -ArgumentList 'backup' -PassThru
+if (-not $b.WaitForExit(180000)) { Fail 'Clips.exe backup did not finish in 3 minutes' }
+if (-not (Select-String -Quiet -Path $backupLog -Pattern 'BACKED UP|WAITING')) { Fail "Clips.exe backup wrote no result to $backupLog" }
+Copy-Item $backupLog (Join-Path $Evidence 'backup-log.txt')
+Pass "the old copy's backup task runs the installed Clips, and Clips.exe backup reports in Clips data: $((Get-Content $backupLog)[-1])"
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '
@@ -226,7 +237,9 @@ if (-not (Test-Path (Join-Path $data 'state\scores.json'))) { Fail 'uninstalling
 Pass 'uninstalling removed Clips and kept the shorts and the judging'
 & schtasks /query /tn $task 2>$null | Out-Null
 if ($LASTEXITCODE -eq 0) { Fail 'the watcher task still points at the uninstalled Clips' }
-Pass 'uninstalling removed the watcher task that ran the installed Clips'
+& schtasks /query /tn $backupTask 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) { Fail 'the backup task still points at the uninstalled Clips' }
+Pass 'uninstalling removed the watcher and backup tasks that ran the installed Clips'
 Copy-Logs
 'ALL PASSED'
 exit 0

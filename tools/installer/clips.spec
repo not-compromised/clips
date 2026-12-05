@@ -8,7 +8,7 @@ root = os.path.abspath(os.path.join(SPECPATH, "..", "..", "clips"))
 datas = [(os.path.join(root, "ui"), "ui"), (os.path.join(root, "assets"), "assets"),
          (os.path.join(SPECPATH, "bin"), "bin")]
 binaries = []
-hiddenimports = ["app", "shorts", "camfind", "gametext", "updates"] + collect_submodules("winrt")
+hiddenimports = ["app", "shorts", "camfind", "gametext", "updates", "backup"] + collect_submodules("winrt")
 for package in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "av", "webview", "pythonnet",
                 "clr_loader", "velopack", "keyring", "hf_xet", "winrt"):
     d, b, h = collect_all(package)

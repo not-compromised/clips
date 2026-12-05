@@ -154,7 +154,7 @@ if ($patching) {
   & "$current\clips-cli.exe" make --help *> $null
   $code = $LASTEXITCODE
   $overlap = [bool](Get-CimInstance Win32_Process -Filter "ProcessId=$($patching.ProcessId)" | Where-Object { $_.ExecutablePath -eq $updater })
-  if ($overlap -and $code -ne 0) { Fail "clips-cli.exe make --help ended with $code while Update.exe patch rebuilt the download" }
+  if ($code -ne 0) { Fail "clips-cli.exe make --help ended with $code, started while Update.exe patch rebuilt the download" }
 }
 if ($overlap) { Pass "a Clips command ran while this install's Update.exe patch (pid $($patching.ProcessId)) rebuilt the download, and it was still running after" } else { "SKIP  no Clips command ran wholly inside Update.exe patch" | Tee-Object -Append (Join-Path $Evidence 'checks.txt') }
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }

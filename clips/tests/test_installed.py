@@ -114,7 +114,7 @@ class Updating(Window):
                 self.closed.append(True)
 
         self.stub(updates, _ready={"manager": Manager(), "update": "1.0.1 package", "version": "1.0.1"},
-                  _others=lambda: [])
+                  _others=lambda: [], _updater_running=lambda: False)
         self.stub(app.shorts, checking=lambda: False)
         self.api._window = Win()
 
@@ -194,7 +194,7 @@ class OpeningWithAnUpdateWaiting(Window):
                 self.applied.append(update.Version)
 
         self.stub(shorts, INSTALLED=True, checking=lambda: False)
-        self.stub(updates, _manager=Manager, _others=lambda: [])
+        self.stub(updates, _manager=Manager, _others=lambda: [], _updater_running=lambda: False)
 
     def test_the_update_goes_in_before_the_window_opens(self):
         updates.apply_waiting()
@@ -218,24 +218,99 @@ class OpeningWithAnUpdateWaiting(Window):
         self.assertEqual(self.applied, [])
         self.assertTrue(updates.updating())
 
-    def test_a_claim_nobody_let_go_of_is_taken_over(self):
+    def claimed_long_ago(self):
         write(os.path.join(app.shorts.STATE, "updating"), "4242")
-        old = time.time() - updates.HOLD - 1
+        old = time.time() - updates.GRACE - 1
         os.utime(os.path.join(app.shorts.STATE, "updating"), (old, old))
+
+    def test_a_claim_whose_updater_is_gone_is_taken_over(self):
+        self.claimed_long_ago()
         updates.apply_waiting()
         self.assertEqual(self.applied, ["1.0.2"])
+
+    def test_nothing_starts_however_long_the_updater_takes(self):
+        self.claimed_long_ago()
+        self.stub(updates, _updater_running=lambda: True)
+        self.assertTrue(updates.updating())
+        updates.apply_waiting()
+        self.assertEqual(self.applied, [])
+
+    def test_backing_off_never_removes_another_process_claim(self):
+        write(os.path.join(app.shorts.STATE, "updating"), "4242")
+        updates.release(os.getpid())
+        self.assertTrue(updates.updating())
+        updates.release()
+        self.assertFalse(updates.updating())
 
     def test_not_again_when_velopack_just_opened_it_after_a_swap(self):
         updates.apply_waiting(restarted=True)
         self.assertEqual(self.applied, [])
 
 
+class StartingDuringAnUpdate(Window):
+    def setUp(self):
+        super().setUp()
+        import launch
+        self.launch = launch
+        self.opened = []
+
+        class FakeApp:
+            def set_auto_apply_on_startup(a, v):
+                return a
+
+            def on_restarted(a, callback):
+                return a
+
+            def on_before_uninstall_fast_callback(a, callback):
+                return a
+
+            def run(a):
+                pass
+
+        self.velopack = sys.modules.get("velopack")
+        sys.modules["velopack"] = type(sys)("velopack")
+        sys.modules["velopack"].App = FakeApp
+        self.argv = sys.argv
+        self.stub(updates, updating=lambda: True, apply_waiting=lambda restarted=False: None)
+        self.stub(shorts, bring_in_old_copy=lambda: [], main=lambda: self.opened.append("command"))
+        self.stub(app, main=lambda: self.opened.append("window"))
+
+    def tearDown(self):
+        sys.argv = self.argv
+        if self.velopack is None:
+            sys.modules.pop("velopack", None)
+        else:
+            sys.modules["velopack"] = self.velopack
+        super().tearDown()
+
+    def test_a_window_opened_during_an_update_steps_aside(self):
+        sys.argv = ["Clips.exe"]
+        self.launch.main()
+        self.assertEqual(self.opened, [])
+
+    def test_a_command_started_during_an_update_says_so_and_does_nothing(self):
+        sys.argv = ["clips-cli.exe", "make", "clip.mp4"]
+        with self.assertRaises(SystemExit) as stopped:
+            self.launch.main()
+        self.assertEqual(stopped.exception.code, 75)
+        self.assertEqual(self.opened, [])
+
+    def test_with_no_update_going_in_both_start(self):
+        self.stub(updates, updating=lambda: False)
+        sys.argv = ["Clips.exe"]
+        self.launch.main()
+        sys.argv = ["clips-cli.exe", "make", "clip.mp4"]
+        self.launch.main()
+        self.assertEqual(self.opened, ["window", "command"])
+
+
 def task_runs(program):
     class Task:
         returncode = 0
         stderr = ""
-        stdout = (f'<?xml version="1.0" encoding="UTF-16"?><Task><Actions Context="Author"><Exec>'
-                  f'<Command>"{program}"</Command><Arguments>watch</Arguments></Exec></Actions></Task>')
+        stdout = (f'<?xml version="1.0" encoding="UTF-16"?><Task><Settings><Enabled>false</Enabled></Settings>'
+                  f'<Actions Context="Author"><Exec><Command>"{program}"</Command>'
+                  f'<Arguments>"C:\\old\\shorts.py" watch</Arguments></Exec></Actions></Task>')
     return Task
 
 
@@ -257,10 +332,17 @@ class Watcher(Window):
         self.stub(app, _run=run)
         return ran
 
-    def test_the_watcher_made_for_the_old_copy_runs_the_installed_one(self):
+    def test_the_watcher_made_for_the_old_copy_runs_the_installed_one_and_stays_off(self):
         ran = self.schtasks(r"C:\old\pythonw.exe")
         app.watcher_runs_this_copy()
-        self.assertEqual(ran[1:], [["schtasks", "/change", "/tn", app.TASK, "/tr", app.WATCH_CMD]])
+        path = os.path.join(app.shorts.STATE, "watcher-task.xml")
+        self.assertEqual(ran[1:], [["schtasks", "/create", "/tn", app.TASK, "/xml", path, "/f"]])
+        with open(path, encoding="utf-16") as f:
+            made = f.read()
+        self.assertIn("<Enabled>false</Enabled>", made)
+        self.assertEqual(app.watcher_program(made), os.path.normcase(app.WATCH_EXE))
+        self.assertEqual(made.count("<Arguments>"), 1)
+        self.assertNotIn("C:\\old", made)
 
     def test_a_watcher_already_running_this_copy_is_left_alone(self):
         ran = self.schtasks(app.WATCH_EXE)
@@ -275,6 +357,12 @@ class Watcher(Window):
 
     def test_uninstalling_removes_a_watcher_that_runs_this_copy(self):
         ran = self.schtasks(app.WATCH_EXE)
+        app.watcher_leaves_with_this_copy()
+        self.assertEqual(ran[1:], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
+
+    def test_a_watcher_in_a_folder_with_an_ampersand_is_recognised(self):
+        self.stub(app, WATCH_EXE=r"C:\Users\Tom & Kyle\AppData\Local\Clips\current\Clips.exe")
+        ran = self.schtasks(r"C:\Users\Tom &amp; Kyle\AppData\Local\Clips\current\Clips.exe")
         app.watcher_leaves_with_this_copy()
         self.assertEqual(ran[1:], [["schtasks", "/delete", "/tn", app.TASK, "/f"]])
 

@@ -4,6 +4,7 @@ Start it with "Clips" in the Start menu, or: .venv\\Scripts\\pythonw.exe app.py
 """
 import datetime as dt
 import hashlib
+import html
 import http.server
 import json
 import os
@@ -45,11 +46,13 @@ if shorts.INSTALLED:  # Clips.exe has no console; clips-cli.exe does, so a make'
     EXE_DIR = os.path.dirname(sys.executable)
     SHORTS = [os.path.join(EXE_DIR, "clips-cli.exe")]
     WATCH_EXE = os.path.join(EXE_DIR, "Clips.exe")
-    WATCH_CMD = f'"{WATCH_EXE}" watch'
+    WATCH_ARGS = "watch"
+    WATCH_CMD = f'"{WATCH_EXE}" {WATCH_ARGS}'
 else:
     SHORTS = [os.path.join(HERE, ".venv", "Scripts", "python.exe"), os.path.join(HERE, "shorts.py")]
     WATCH_EXE = os.path.join(HERE, ".venv", "Scripts", "pythonw.exe")
-    WATCH_CMD = f'"{WATCH_EXE}" "{os.path.join(HERE, "shorts.py")}" watch'
+    WATCH_ARGS = f'"{os.path.join(HERE, "shorts.py")}" watch'
+    WATCH_CMD = f'"{WATCH_EXE}" {WATCH_ARGS}'
 NO_WINDOW = shorts.NO_WINDOW
 TRIAL = False  # set by use_folder: a trial run never touches the watcher, Twitch checks or T3
 
@@ -199,23 +202,37 @@ def task_state():
             "next": d.get("Next Run Time", ""), "last": d.get("Last Run Time", "")}
 
 
-def watcher_program():
+def _watcher_xml():
+    p = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
+    return p.stdout.replace("\x00", "") if p.returncode == 0 else None
+
+
+def watcher_program(xml=None):
     """The program the watcher task starts, read from its XML, whose names are the same in every Windows
     language; None when there is no watcher task."""
-    p = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
-    if p.returncode != 0:
+    xml = _watcher_xml() if xml is None else xml
+    if xml is None:
         return None
-    m = re.search(r"<Command>(.*?)</Command>", p.stdout.replace("\x00", ""), re.S)
-    return os.path.normcase(m.group(1).strip().strip('"')) if m else ""
+    m = re.search(r"<Command>(.*?)</Command>", xml, re.S)
+    return os.path.normcase(html.unescape(m.group(1)).strip().strip('"')) if m else ""
 
 
 def watcher_runs_this_copy():
-    """The watcher task made for another copy of Clips (the one before the installer) runs this one from now on."""
-    runs = watcher_program()
-    if runs is not None and runs != os.path.normcase(WATCH_EXE):
-        p = _run(["schtasks", "/change", "/tn", TASK, "/tr", WATCH_CMD])
-        if p.returncode != 0:
-            shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")
+    """The watcher task made for another copy of Clips (the one before the installer) runs this one from now
+    on. The task is made again from its own XML with only the program changed, so its times and its on or
+    off stay; schtasks /change /tr would ask for the account's password."""
+    xml = _watcher_xml()
+    if xml is None or watcher_program(xml) == os.path.normcase(WATCH_EXE):
+        return
+    action = f"<Command>{html.escape(WATCH_EXE)}</Command><Arguments>{html.escape(WATCH_ARGS)}</Arguments>"
+    xml = re.sub(r"<Command>.*?</Command>(\s*<Arguments>.*?</Arguments>)?", lambda m: action, xml, count=1, flags=re.S)
+    path = os.path.join(shorts.STATE, "watcher-task.xml")
+    os.makedirs(shorts.STATE, exist_ok=True)
+    with open(path, "w", encoding="utf-16") as f:
+        f.write(xml)
+    p = _run(["schtasks", "/create", "/tn", TASK, "/xml", path, "/f"])
+    if p.returncode != 0:
+        shorts.log(f"the watcher still runs another copy of Clips: {(p.stderr or p.stdout).strip()}")
 
 
 def watcher_leaves_with_this_copy():

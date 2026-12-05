@@ -20,11 +20,13 @@ def main():
     import updates
     if restarted:
         updates.release()
-    shorts.bring_in_old_copy()
-    if len(sys.argv) > 1:
-        if updates.updating():
+    if updates.updating():
+        if len(sys.argv) > 1:
             print("Clips is putting in an update. Try again in a couple of minutes.", file=sys.stderr)
             sys.exit(75)
+        return  # a window: Velopack opens Clips itself once the update is in
+    shorts.bring_in_old_copy()
+    if len(sys.argv) > 1:
         shorts.main()
         return
     updates.apply_waiting(restarted=bool(restarted))

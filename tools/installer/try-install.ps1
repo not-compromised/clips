@@ -120,9 +120,10 @@ Pack '0.1.1'
 
 # The watcher task the old copy made, switched off so it never asks Twitch on this runner.
 $task = 'Inviser clip watcher'
-& schtasks /create /tn $task /sc minute /mo 15 /tr '"C:\old\pythonw.exe" "C:\old\shorts.py" watch' /f | Out-Null
+& schtasks /create /tn $task /sc minute /mo 15 /tr 'C:\old\pythonw.exe C:\old\shorts.py watch' /f | Out-Null
 & schtasks /change /tn $task /disable | Out-Null
-function Task-Runs { ((& schtasks /query /tn $task /fo csv /v 2>$null | ConvertFrom-Csv) | Select-Object -First 1).'Task To Run' }
+function Task-Xml { [xml]((& schtasks /query /tn $task /xml 2>$null) -join "`n") }
+function Task-Runs { $x = Task-Xml; "$($x.Task.Actions.Exec.Command) $($x.Task.Actions.Exec.Arguments)".Trim() }
 
 # 3. A short made by the installed program, with its own FFmpeg and the speech model it downloads.
 $started = Get-Date
@@ -139,8 +140,9 @@ Shot '02-first-start'
 if (-not (Select-String -Quiet -Path (Join-Path $data 'state\scores.json') -Pattern 'brought over from the old copy')) { Fail 'the old copy''s judging was not brought in' }
 if (-not (Test-Path (Join-Path $old 'scores.json'))) { Fail 'the old copy''s judging was moved instead of copied' }
 Pass 'the first start copied the old copy''s judging into Clips data and left the old copy'
-if ((Task-Runs) -ne "`"$current\Clips.exe`" watch") { Fail "the watcher task still runs $(Task-Runs)" }
-Pass 'the window pointed the old copy''s watcher task at the installed Clips'
+if ((Task-Runs).Trim('"') -notin "$current\Clips.exe watch", "$current\Clips.exe`" watch") { Fail "the watcher task still runs $(Task-Runs)" }
+if ((Task-Xml).Task.Settings.Enabled -ne 'false') { Fail 'pointing the watcher task at the installed Clips switched it on' }
+Pass 'the window pointed the old copy''s watcher task at the installed Clips, and it stayed off'
 Wait-Until 180 'Clips downloaded 0.1.1' { (Log-Count 'update 0.1.1 downloaded') -ge 1 }
 Pass 'Clips 0.1.0 downloaded 0.1.1 while open'
 $ready = Log-Count 'ready: '

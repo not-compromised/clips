@@ -3,6 +3,7 @@ the window next opens, or on Restart now, never while a short is being made or T
 import csv
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -10,7 +11,8 @@ import shorts
 
 FEED = os.environ.get("CLIPS_UPDATE_FEED") or "https://github.com/not-compromised/clips"
 CHECK_EVERY = 6 * 3600
-HOLD = 300  # seconds an update claim lasts if the updater never opens Clips again
+GRACE = 30  # seconds a claim holds before Velopack's updater has started
+ROOT = os.path.dirname(os.path.dirname(sys.executable))  # %LOCALAPPDATA%\Clips when installed
 
 _lock = threading.Lock()
 _ready = {}  # "manager", "update" (the downloaded release) and "version", once one is downloaded
@@ -57,35 +59,61 @@ def _mark():
     return os.path.join(shorts.STATE, "updating")
 
 
+def _updater_running():
+    """True while Velopack's updater for this install runs: it stops every Clips process before and after
+    it swaps versions. If Windows won't say, it counts as running."""
+    import ctypes
+    from ctypes import wintypes
+    mine = os.path.normcase(os.path.join(ROOT, "Update.exe"))
+    p = subprocess.run(["tasklist", "/fi", "imagename eq Update.exe", "/fo", "csv", "/nh"],
+                       capture_output=True, text=True, creationflags=shorts.NO_WINDOW)
+    if p.returncode != 0:
+        return True
+    for row in csv.reader(line for line in p.stdout.splitlines() if line.strip()):
+        if len(row) < 2 or not row[1].isdigit():
+            continue
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(row[1]))
+        if not h:
+            return True
+        try:
+            buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if not ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return True
+            if os.path.normcase(buf.value) == mine:
+                return True
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    return False
+
+
 def updating():
-    """True while an update is going in: commands started then would be stopped by Velopack partway, so
-    they don't start. The process that claimed it lets go once Velopack has opened Clips again, or the
-    hand-over failed; HOLD only covers an updater that never came back."""
+    """True while an update is going in: from the moment a Clips process claims it until Velopack's updater
+    has finished. Commands and windows started then would be stopped partway, so they don't start."""
     try:
-        return time.time() - os.path.getmtime(_mark()) < HOLD
+        age = time.time() - os.path.getmtime(_mark())
     except OSError:
         return False
+    return age < GRACE or _updater_running()
 
 
-def release():
+def release(owner=None):
+    """Lets go of the claim. Clips reopened by Velopack lets go of any; a process backing off only of its own."""
     try:
+        if owner is not None:
+            with open(_mark(), encoding="utf-8") as f:
+                if f.read().strip() != str(owner):
+                    return
         os.remove(_mark())
     except OSError:
         pass
 
 
 def _claim():
-    """One process at a time may put an update in; an old claim nobody let go of is taken over."""
     os.makedirs(shorts.STATE, exist_ok=True)
     if updating():
         return False
-    release()
-    try:
-        fd = os.open(_mark(), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return False
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
+    with open(_mark(), "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
     return True
 
 
@@ -99,11 +127,12 @@ def _others():
 
 
 def _hold():
-    """Claims the update first, so nothing new starts, then makes sure nothing of Clips is running."""
+    """Claims the update first, so nothing new starts, then makes sure nothing of Clips is running. Two
+    windows claiming at the same moment each see the other here, and both back off."""
     if not _claim():
         return False
     if shorts.checking() or _others():
-        release()
+        release(os.getpid())
         return False
     return True
 
@@ -122,7 +151,7 @@ def apply_waiting(restarted=False):
             try:
                 m.apply_updates_and_restart(pending)
             finally:
-                release()
+                release(os.getpid())
     except Exception as e:
         shorts.log(f"update could not go in: {e}")
 
@@ -144,7 +173,7 @@ def apply():
         try:
             _ready["manager"].wait_exit_then_apply_updates(_ready["update"], silent=True, restart=True)
         except Exception as e:
-            release()
+            release(os.getpid())
             shorts.log(f"update could not go in: {e}")
             return "failed"
         _ready["handed"] = True

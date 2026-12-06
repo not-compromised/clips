@@ -369,8 +369,9 @@ class Folders(unittest.TestCase):
         self.assertTrue(backup.done_today(backup.dt.date.today().isoformat()))
 
     def test_twitch_not_answering_counts_as_live(self):
-        with mock.patch.dict(sys.modules, {"shorts": mock.Mock(is_live=mock.Mock(side_effect=OSError("no network")))}):
+        with mock.patch.object(backup.shorts, "is_live", side_effect=OSError("no network")) as asked:
             self.assertTrue(backup.live_now())
+        asked.assert_called_once()
 
     def test_a_failed_run_is_written_to_the_log(self):
         with mock.patch.object(backup, "backup", side_effect=RuntimeError("the other PC did not answer (timed out)")), \

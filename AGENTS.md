@@ -1,0 +1,25 @@
+# Working on Clips
+
+Clips is the Windows app in `clips/`. The person installs it once from this repository's GitHub releases, and it updates itself from them. So a change reaches the person only through a release: nothing is copied to a PC by hand.
+
+Read `notes/clips.md` (how everything works, with dates) and the `decisions/` a change touches before changing it.
+
+## From a branch to the installed Clips
+
+1. Work on a branch, never on `main` directly.
+2. Run the tests (`README.md`, "Tests"). Every bug a review or the person finds gets a test that fails without the fix.
+3. Push and open a pull request into `main`. GitHub runs the Windows tests (`clips.yml`). When the push changes `clips/` or `tools/installer/`, it also builds the installer and tries it on a clean Windows runner (`installer.yml`): install, make a short, update, uninstall. Both must pass.
+4. Merge, and release, only when the person you work for asks for it.
+5. To release, push a tag one version above the newest release (`gh release list --repo not-compromised/clips`), such as `v1.0.2`, on the merged `main`. The tag build runs the tests, builds Setup.exe and publishes the release. Check that it appears in `gh release list` with its assets.
+6. The installed Clips finds the release when it opens and every 6 hours, downloads it in the background, and puts it in the next time its window opens (or at once with Restart now in the window). It never puts one in while a short is being made.
+
+## Never
+
+- Never run `tools/release-clips.ps1` on a PC with the installed Clips (`%LOCALAPPDATA%\Clips\Update.exe` exists). It would point the watcher back at the old copy in `%USERPROFILE%\apps\clips`.
+- Never edit files in `%LOCALAPPDATA%\Clips`: each update replaces them. `%LOCALAPPDATA%\Clips data` holds the person's judging; change it only through the app or as a T3 task prompt in `tools/` says.
+- Never make shorts or run speech-to-text while the person is live: run their live check first where the PC has one (`%USERPROFILE%\kit\bin\live.cmd`).
+- This repository and its releases are public. Commit no links, keys, passwords, or the person's own clips or judging.
+
+## The T3 tasks
+
+The prompts of the T3 tasks the app wakes are in `tools/t3-*-prompt.md`. Each T3 task keeps its own copy of its prompt, so after a change to one is released, paste the new text into its task. The tasks' links live in Windows Credential Manager, never in this repository.

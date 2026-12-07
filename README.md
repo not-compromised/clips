@@ -34,7 +34,7 @@ clips\.venv\Scripts\pythonw.exe clips\app.py
 
 To make one short without the window: `clips\.venv\Scripts\python.exe clips\shorts.py make <clip link> --title "..."`. Finished shorts go to `Videos\shorts to post`, each with a text file of what to paste.
 
-For everyday use, `tools\release-clips.ps1` installs a separate copy in `%USERPROFILE%\apps\clips`. It tests the newest commit first, then points the Start menu's "Clips" at that copy. The copy keeps its own data in `state\`, so editing this folder never touches the copy in use. It expects this folder to sit directly in your user folder, such as `%USERPROFILE%\clips`.
+On a PC without the installed Clips, `tools\release-clips.ps1` installs a separate copy in `%USERPROFILE%\apps\clips`. It tests the newest commit first, then points the Start menu's "Clips" at that copy. The copy keeps its own data in `state\`, so editing this folder never touches the copy in use. It expects this folder to sit directly in your user folder, such as `%USERPROFILE%\clips`.
 
 ## Tests
 
@@ -52,6 +52,7 @@ They need no internet, FFmpeg or speech model. GitHub runs them on Windows on ev
 
 ## More
 
+- `AGENTS.md` is how a change gets from a branch to the installed Clips. Agents working on Clips read it first.
 - `notes/clips.md` is how everything works, with dates. It calls this folder "the stream folder", because the app lived inside one.
 - `decisions/` says why it is built the way it is.
 - Branch `your-notes` holds unfinished work: hook first, punch-ins, evened sound and a second caption pass. It has not been compared or tested on screen.

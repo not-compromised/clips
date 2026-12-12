@@ -204,7 +204,7 @@ class DropArea(Stubbed):
     def setUp(self):
         super().setUp()
         self.stub(app, DROPS=os.path.join(self.tmp.name, "state", "drops.json"),
-                  WEBHOOK_SERVICE="clips-test-no-such-entry")
+                  WEBHOOK_SERVICE="clips-test-no-such-entry", task_state=lambda: {"exists": False, "on": False})
         self.video = os.path.join(self.tmp.name, "stream.mp4")
         open(self.video, "w").close()
         self.jobs = []

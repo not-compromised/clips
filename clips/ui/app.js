@@ -500,11 +500,15 @@ async function finish(it) {
 
 async function pickSide(it, label) {
   if (picking) return;  // one pick at a time
-  if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); side = p.label; renderShort(true); showMissing(p.scores); return; }
+  if (!it.pair.every(p => full(p.scores))) { const p = it.pair.find(x => !full(x.scores)); selectSide(it, p.label); showMissing(p.scores); return; }
   // Both notes saved first (the other version's file moves to "other versions"), with the note boxes
   // frozen until the pick has gone through, so what is kept is what he sees.
   const before = orphans.length;
-  const freeze = on => { picking = on ? it.key : null; $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; }); };
+  const freeze = on => {
+    picking = on ? it.key : null;
+    $("panel").querySelectorAll("textarea.note").forEach(n => { n.readOnly = on; });
+    $("panel").querySelectorAll(".moment").forEach(menu => { menu.disabled = on; });
+  };
   freeze(true);
   let r;
   try {
@@ -545,7 +549,7 @@ function mainAction(it) {
       arm(it, keepOf(it)); return;
     }
     if (!full(open.scores)) showMissing(open.scores);
-    else { side = it.pair.find(p => !full(p.scores)).label; cur = firstUnscored(it); renderShort(true); }
+    else selectSide(it, it.pair.find(p => !full(p.scores)).label);
   } else if (finishing === it.key) finish(it);
   else sendChanges(it);
 }
@@ -665,7 +669,7 @@ $("panel").addEventListener("click", e => {
     const v = +b.dataset.v;
     cur = S.categories.indexOf(b.dataset.cat);
     setScore(it, b.dataset.cat, (scoresOf(it) || {})[b.dataset.cat] === v && !it.sent ? null : v);  // the rows on screen, A, B or Finished
-  } else if (b.dataset.side) { if (picking !== it.key) { side = b.dataset.side; armed = null; cur = firstUnscored(it); renderShort(true); } }
+  } else if (b.dataset.side) { selectSide(it, b.dataset.side); }
   else if (b.dataset.pick) {
     const label = b.dataset.pick;
     if (e.detail) { armed = null; pickSide(it, label); }
@@ -873,10 +877,49 @@ const video = $("video");
 $("bigplay").onclick = () => { video.play(); };
 video.addEventListener("play", () => { $("bigplay").hidden = true; });
 video.addEventListener("click", () => { $("bigplay").hidden = true; });
-[["playerA", "A"], ["playerB", "B"]].forEach(([id, label]) => $(id).addEventListener("pointerdown", () => {
-  const it = selected();
-  if (it && it.pair && side !== label && picking !== it.key) { side = label; armed = null; cur = firstUnscored(it); renderShort(true); }
-}));
+const videoB = $("videoB");
+const activeVideo = it => it.pair && side === "B" ? videoB : video;
+
+function selectSide(it, label) {
+  if (picking === it.key) return;
+  if (side !== label) activeVideo(it).pause();
+  side = label;
+  armed = null;
+  cur = firstUnscored(it);
+  renderShort(true);
+}
+
+for (const [id, label, player] of [["playerA", "A", video], ["playerB", "B", videoB]]) {
+  const choose = () => {
+    const it = selected();
+    if (it && it.pair && side !== label) selectSide(it, label);
+  };
+  $(id).addEventListener("pointerdown", choose);
+  // Playback from the native controls can start without a pointer press.
+  player.addEventListener("play", () => { if (!player.paused) choose(); });
+}
+
+// Times refer to the rendered short. A teaser or a cut can put the source at a different time.
+$("panel").addEventListener("pointerdown", e => {
+  if (e.target.matches(".moment")) activeVideo(selected()).pause();
+});
+$("panel").addEventListener("change", e => {
+  const it = selected(), menu = e.target;
+  if (!it || !menu.matches(".moment") || !menu.value || picking === it.key) return;
+  const note = $("panel").querySelector("textarea.note"), player = activeVideo(it);
+  player.pause();
+  const tenths = Math.floor(player.currentTime * 10);
+  const time = mmss(Math.floor(tenths / 10)) + "." + tenths % 10;
+  const label = it.pair ? " " + side : "";
+  const change = menu.value === "custom" ? "" : menu.value;
+  menu.selectedIndex = 0;
+  note.value += (note.value && !note.value.endsWith("\n") ? "\n" : "") +
+    `[Short v${it.version}${label} @ ${time}] ${change}`;
+  note.dispatchEvent(new Event("input", {bubbles: true}));
+  note.focus();
+  note.setSelectionRange(note.value.length, note.value.length);
+  note.scrollTop = note.scrollHeight;
+});
 
 // Drop area. The drop itself is handled in Python (it gets the files' full paths); this only shows it.
 let dragDepth = 0;
@@ -915,13 +958,21 @@ document.addEventListener("keydown", e => {
     cur = (cur + (e.key === "ArrowDown" ? 1 : S.categories.length - 1)) % S.categories.length;
     markCur();
   } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-    e.preventDefault(); (it.pair && side === "B" ? $("videoB") : video).currentTime += e.key === "ArrowRight" ? 3 : -3;
+    e.preventDefault(); activeVideo(it).currentTime += e.key === "ArrowRight" ? 3 : -3;
   } else if (e.key === " " && !e.target.matches("button, video, summary")) {
-    e.preventDefault(); const v = it.pair && side === "B" ? $("videoB") : video; if (v.paused) v.play(); else v.pause();
+    e.preventDefault(); const v = activeVideo(it); if (v.paused) v.play(); else v.pause();
   } else if ((e.key === "a" || e.key === "A" || e.key === "b" || e.key === "B") && it.pair && picking !== it.key) {
-    side = e.key.toUpperCase(); armed = null; cur = firstUnscored(it); renderShort(true);
+    selectSide(it, e.key.toUpperCase());
   } else if (e.key === "Enter" && !e.target.matches("button, summary") && !it.sent && !it.changes) {
     e.preventDefault(); if (!e.repeat) mainAction(it);  // a held Enter is one press
+  } else if (e.key.toLowerCase() === "m" && !e.repeat) {
+    const menu = $("panel").querySelector(".moment:enabled");
+    if (menu) {
+      e.preventDefault();
+      activeVideo(it).pause();
+      menu.focus();
+      menu.showPicker?.();
+    }
   } else if ((e.key === "n" || e.key === "N") && rowsOpen(it) && !it.sent) {
     const note = $("panel").querySelector("textarea.note");
     if (note) { e.preventDefault(); note.focus(); note.setSelectionRange(note.value.length, note.value.length); }  // carry on at the end

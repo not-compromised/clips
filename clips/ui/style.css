@@ -173,6 +173,9 @@ body:has(textarea:focus, input:focus, select:focus) .score.cur .lab { color: var
 .dots button.sel { background: var(--yellow); color: #111; border-color: var(--yellow); font-weight: 800; }
 textarea { resize: none; width: 100%; font-size: 13px; }
 textarea.note { height: 52px; }
+.note-edit { display: flex; gap: 5px; min-width: 0; }
+.moment { width: 82px; flex: none; padding: 2px 4px; font-size: 12px; cursor: pointer; }
+.moment:hover, .moment:focus { border-color: var(--yellow); }
 textarea.caption { height: 52px; }
 .finish { display: grid; gap: 8px; }
 .judge textarea.note, .post textarea.posttitle, .post textarea.caption { height: 46px; line-height: 17px; padding: 5px 8px; }
@@ -293,7 +296,7 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
   body:has(.note-row.error) .panel:has(.box.post) .head .meta details.said { display: none; }
   .score { padding-top: 0; padding-bottom: 0; }
   .scores { gap: 1px; }
-  .finish { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+  .finish { gap: 4px; }
   .finish textarea.note { height: 100%; min-height: 34px; }
   .finish .btn.wide { min-height: 34px; font-size: 12px; line-height: 1.25; padding: 2px 4px; }
   textarea.note { height: 34px; }

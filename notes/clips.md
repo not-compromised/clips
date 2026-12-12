@@ -25,6 +25,8 @@ One short is on screen at a time: its video, and what can be done with it beside
 2. **Judged** (finished, ready to post), best Finished Overall first: an editable YouTube title and caption with copy buttons, "Copy for TikTok", copy the file's path, show the file, and ticks for YouTube and TikTok that the person sets by hand. Nothing is uploaded.
 3. **Posted**: ticked on both.
 
+While judging (2026-12-12), use **Mark (M)** beside the note to pause at a moment. Choose a request such as “Use this as the hook” or “Keep this for context”, or write your own. Each mark appends an editable line like `[Short v2 B @ 0:12.4] Keep the reaction`. The time is in the short on screen, which may have cuts or a teaser. Find that moment in the source before making an edit. Switching between A and B pauses the previous player. Each side keeps its own position and note.
+
 Also in the window:
 
 - a box for a Twitch clip link with optional "big text" (the words on the video for its first 3 seconds; the person did not know the name "title card", 2026-11-28, so the window does not use it), "Add file…" and drop anywhere. A clip or video that already has a short is asked about first, and keeps its big text;

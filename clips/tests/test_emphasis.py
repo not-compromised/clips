@@ -131,6 +131,11 @@ class OneReaction(unittest.TestCase):
 
 
 class OnScreen(Stubbed):
+    def setUp(self):
+        super().setUp()
+        # The command is captured below. No executable lookup on the test machine.
+        self.stub(shorts, tool=lambda name: name)
+
     def graph_for(self, stressed, face=(250, 720, 80, 80)):
         ran = []
         self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), run=lambda args, **kw: ran.append(args))

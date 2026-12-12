@@ -32,6 +32,7 @@ sys.path.insert(0, HERE)
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import camfind  # noqa: E402
+import emphasis  # noqa: E402
 import gametext  # noqa: E402
 
 CHANNEL = "inviserlive"
@@ -60,16 +61,17 @@ GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 # Layout of the 1080x1920 short: cam on top, game below. Positions copied from Inviser's CapCut edits.
 W, H = 1080, 1920
 CAM_H = 608
+BODY_CAM_H = 840  # the cam's height while a big body moment is shown bigger
 GAME_H = H - CAM_H
 # Clips carrying the stream's live captions (Twitch's subtitles) are skipped (the person's rule,
 # decisions/0009), so the game part uses the picture's full height.
 GAME_SRC_ROWS = 1.0
 TAG_TEXT = "TWITCH @INVISERLIVE"
-TAG_X, TAG_Y = 390, 608
-TITLE_Y = 820
+TAG_X, TAG_Y = W // 2, CAM_H
+TITLE_Y = 928
 TITLE_SECONDS = 3.0
 TITLE_WIDEN = 130   # Bangers is narrow; widened to look like CapCut's SpeedLines
-TITLE_PITCH = 150   # distance between title lines, in pixels
+TITLE_PITCH = 162   # distance between title lines, in pixels
 CAPTION_Y = 1500
 YELLOW = "&H0000EBF0&"  # CapCut's caption yellow, #F0EB00
 WHITE = "&H00FFFFFF&"
@@ -171,6 +173,9 @@ def lower_priority():
     set_priority(BELOW_NORMAL)
 
 
+LIGHT = False  # set while the stream is live (or Twitch cannot be asked): only the work a short needs
+
+
 def match_priority_to_stream():
     """The watcher works while live too, at the lowest priority, so the game keeps the PC (decision
     2026-11-28-clip-watcher-works-while-live). If Twitch can't be asked, it is treated as live."""
@@ -179,6 +184,8 @@ def match_priority_to_stream():
     except Exception:
         live = "unknown"
     set_priority(BELOW_NORMAL if live == "offline" else LOWEST)
+    global LIGHT
+    LIGHT = live != "offline"
     return live
 
 
@@ -218,7 +225,8 @@ def read_txt(path):
     for key, field in (("Title", "title"), ("Game", "game"), ("Twitch clip", "url"), ("Said in it", "said"),
                        ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
-                       ("Changes", "changes")):
+                       ("Changes", "changes"), ("Hook", "hook"), ("Opening", "opening"),
+                       ("Timeline", "timeline")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
             info[field] = m.group(1).strip()
@@ -364,6 +372,29 @@ def decode_audio(video):
     return np.frombuffer(raw, np.float32)
 
 
+# Lines speech-to-text likes to invent over music or silence.
+MADE_UP = re.compile(r"see you (next time|in the next)|thanks? (you )?for watching|subscribe", re.I)
+
+
+def fill_gaps(first, lines, sure=0.5):
+    """The first listen's words, with a line of the second listen put in where the first heard (almost)
+    nothing of it: "Did y'all see that?" where the first heard only "that" (2026-11-28). lines: the
+    second listen, a list of words per line. Elsewhere the first listen stands, so the second only adds
+    what was missed, and adds less game talk than taking it whole would (decision 0010).
+    Returns (words, the words added)."""
+    out, added = list(first), []
+    for line in lines:
+        if not line:
+            continue
+        a, b = line[0]["start"], line[-1]["end"]
+        inside = [w for w in out if w["end"] > a + 0.05 and w["start"] < b - 0.05]
+        heard = [w for w in line if w.get("p", 0.0) >= sure]
+        if len(heard) >= 2 * len(inside) + 2:
+            out = [w for w in out if w not in inside] + line
+            added += line
+    return sorted(out, key=lambda w: w["start"]), added
+
+
 def transcribe(video, audio=None):
     from faster_whisper import WhisperModel
     if audio is None:
@@ -380,8 +411,22 @@ def transcribe(video, audio=None):
         for s in segments:
             for w in s.words or []:
                 if w.probability >= 0.2:
-                    out.append({"start": float(w.start), "end": float(w.end), "raw": w.word.strip()})
+                    out.append({"start": float(w.start), "end": float(w.end), "raw": w.word.strip(),
+                                "p": float(w.probability)})
         return out
+
+    def without_filter():
+        # Without the voice filter it can hear lines the filter swallows ("Did y'all see that?",
+        # 2026-11-28), and it can also make things up on quiet audio, so doubtful parts are dropped.
+        segments, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=False,
+                                       condition_on_previous_text=False)
+        lines = []
+        for s in segments:
+            if s.avg_logprob < -1.0 or s.no_speech_prob > 0.6 or MADE_UP.search(s.text):
+                continue
+            lines.append([{"start": float(w.start), "end": float(w.end), "raw": w.word.strip(), "p": float(w.probability)}
+                          for w in s.words or [] if w.probability >= 0.2])
+        return lines
 
     def words_spread():
         # Last resort: segment timings only, words spread evenly across each segment.
@@ -399,10 +444,24 @@ def transcribe(video, audio=None):
     # find_alignment); trying again without the voice filter, then with plain segments, gets past it.
     for attempt in (lambda: words_from(True), lambda: words_from(False), words_spread):
         try:
-            return attempt()
+            heard = attempt()
+            break
         except IndexError as e:
             log(f"  speech-to-text hiccup ({e.__class__.__name__}), trying another way")
-    return []
+    else:
+        heard = []
+    # Long recordings are scanned once for candidate moments. Recheck only the selected clips.
+    if LIGHT or audio.size > 16000 * (MAX_CLIP_SECONDS + 1) or not audio.any():
+        return heard
+    try:
+        other = without_filter()
+    except (IndexError, RuntimeError) as exc:
+        log(f"  second listen failed ({type(exc).__name__}), keeping the first captions")
+        return heard
+    merged, added = fill_gaps(heard, other)
+    if added:
+        log(f"  captions: the second listen added {len(added)} missed words")
+    return merged
 
 
 # ---------------------------------------------------------------- trimming slow starts
@@ -468,6 +527,9 @@ def clean_word(raw):
     return censor(w).upper()
 
 
+GLUED = {"'ALL", "'S", "'RE", "'VE", "'LL", "'D", "'T", "'M"}
+
+
 def chunk_words(words):
     """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them."""
     chunks, cur = [], []
@@ -476,11 +538,17 @@ def chunk_words(words):
         if not text:
             continue
         item = dict(w, text=text)
+        if cur and w.get("piece") == cur[-1].get("piece") and text in GLUED:
+            # The speech model splits "y'all" into "y" + "'all": one word on screen. "'cause" and
+            # "'em" are words of their own.
+            cur[-1] = dict(cur[-1], text=cur[-1]["text"] + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
+            continue
         if cur:
             gap = w["start"] - cur[-1]["end"]
             ended = cur[-1]["raw"].endswith((".", "?", "!"))
             chars = sum(len(x["text"]) + 1 for x in cur) + len(text)
-            if len(cur) >= 3 or gap > 0.6 or ended or w["end"] - cur[0]["start"] > 1.8 or chars > 18:
+            cut = w.get("piece", 0) != cur[-1].get("piece", 0)  # never one caption across a cut
+            if len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 18:
                 chunks.append(cur)
                 cur = []
         cur.append(item)
@@ -514,18 +582,23 @@ def wrap_title(title, width=12):
         if cur:
             lines.append(cur)
         if len(lines) <= 3:
+            # Avoid a single short word hanging below a much longer line.
+            for i in reversed(range(1, len(lines))):
+                left, _, last = lines[i - 1].rpartition(" ")
+                right = last + " " + lines[i]
+                if left and len(right) < len(lines[i - 1]) and len(left) >= len(lines[i]):
+                    lines[i - 1], lines[i] = left, right
             return lines
         width += 2
 
 
-def build_ass(words, duration, title):
+def build_ass(words, duration, title, big=(), bodies=()):
     styles = [
         # name, font, size, primary, outline colour, back colour, outline, shadow, alignment
         ("Cap", "Montserrat Black", 128, "&H00FFFFFF", "&H00000000", "&H96000000", 8, 4, 5),
-        ("Title", "Bangers", 220, "&H00FFFFFF", "&H000A0A8C", "&H00000000", 4, 0, 5),
-        ("Glow", "Bangers", 220, "&H001E1EFF", "&H000000E6", "&H00000000", 18, 0, 5),
-        ("Tag", "Bangers", 118, "&H00FFFFFF", "&H000A0A8C", "&H00000000", 3, 0, 5),
-        ("TagGlow", "Bangers", 118, "&H001E1EFF", "&H000000E6", "&H00000000", 12, 0, 5),
+        ("Title", "Bangers", 220, "&H00FFFFFF", "&H00191112", "&H00000000", 10, 0, 5),
+        ("Offset", "Bangers", 220, "&H004130F5", "&H004130F5", "&H00000000", 14, 0, 5),
+        ("Tag", "Bangers", 112, "&H00FFFFFF", "&H00000000", "&H00000000", 0, 0, 5),
         ("Bar", "Arial", 20, "&H00000060", "&H00000000", "&H00000000", 0, 0, 7),
     ]
     out = [
@@ -544,24 +617,45 @@ def build_ass(words, duration, title):
         out.append(f"Dialogue: {layer},{ass_time(a)},{ass_time(b)},{style},,0,0,0,,{text}")
 
     end = duration + 1
-    tag_from = TITLE_SECONDS if title else 0.0
-    # Dark red band across the join of cam and game, under the Twitch tag.
-    ev(0, tag_from, end, "Bar",
-       r"{\pos(0,%d)\p1\alpha&H50&\blur8}m 0 0 l %d 0 l %d 56 l 0 56{\p0}" % (TAG_Y - 28, W, W))
-    ev(1, tag_from, end, "TagGlow", r"{\pos(%d,%d)\blur10\alpha&H30&}%s" % (TAG_X, TAG_Y, TAG_TEXT))
-    ev(2, tag_from, end, "Tag", r"{\pos(%d,%d)}%s" % (TAG_X, TAG_Y, TAG_TEXT))
-    if title:
+    tag_from = TITLE_SECONDS if title and title.strip() else 0.0
+    # The handle follows the seam when the camera grows for a reaction.
+    marks, at = [], tag_from
+    for a, b in sorted(bodies):
+        a, b = max(a, tag_from), min(b, end)
+        if b <= a:
+            continue
+        if a > at:
+            marks.append((at, a, TAG_Y))
+        marks.append((a, b, BODY_CAM_H))
+        at = b
+    if at < end:
+        marks.append((at, end, TAG_Y))
+    for a, b, y in marks:
+        # Slanted end caps echo the title shadow. Keep the sides of the game visible.
+        for colour, dx, shape in (
+            ("&H100E17&", 0, "m 164 0 l 946 0 916 94 134 94"),
+            ("&H4130F5&", 0, "m 164 0 l 460 0 430 94 134 94"),
+            ("&H4130F5&", -22, "m 164 0 l 177 0 147 94 134 94"),
+            ("&H4130F5&", 796, "m 164 0 l 177 0 147 94 134 94"),
+        ):
+            ev(0, a, b, "Bar", r"{\pos(%d,%d)\p1\c%s}%s{\p0}" % (dx, y - 47, colour, shape))
+        ev(2, a, b, "Tag", r"{\pos(%d,%d)\fsp2\fscx118\q2}%s" % (TAG_X, y, TAG_TEXT))
+    if title and title.strip():
         lines = wrap_title(ass_escape(title))
-        longest = max(len(l) for l in lines)
-        # About 12 letters fit across at full size; longer lines are drawn smaller.
-        scale = min(100, int(100 * 12 / max(longest, 1)))
+        # Bangers has broad Ws and Ms. A character count alone can clip both edges.
+        widest = max(sum(1.6 if c in "WM" else 1 for c in line) for line in lines)
+        scale = min(100, int(1100 / widest))
         sx, sy = int(TITLE_WIDEN * scale / 100), scale
         pitch = TITLE_PITCH * scale / 100
         for i, line in enumerate(lines):
             y = TITLE_Y + (i - (len(lines) - 1) / 2) * pitch
             # \q2: never let the renderer wrap a line itself, or it would land on the next one.
-            ev(3, 0, TITLE_SECONDS, "Glow", r"{\q2\pos(540,%d)\fscx%d\fscy%d\blur14\alpha&H20&}%s" % (y, sx, sy, line))
-            ev(4, 0, TITLE_SECONDS, "Title", r"{\q2\pos(540,%d)\fscx%d\fscy%d}%s" % (y, sx, sy, line))
+            # Both layers share the same pivot so the offset stays aligned as the title settles.
+            motion = (r"\q2\org(540,%d)\frz3\fscx%d\fscy%d\t(0,145,\fscx%d\fscy%d)"
+                      % (TITLE_Y, sx * 0.88, sy * 0.88, sx, sy))
+            accent = r"\c&H38E7FF&" if len(lines) > 1 and i == len(lines) - 1 else ""
+            ev(3, 0, TITLE_SECONDS, "Offset", r"{\pos(547,%d)%s}%s" % (y + 11, motion, line))
+            ev(4, 0, TITLE_SECONDS, "Title", r"{\pos(540,%d)%s%s}%s" % (y, motion, accent, line))
 
     chunks = chunk_words(words)
     spans = []  # (from, to, chunk, which word is lit)
@@ -587,7 +681,11 @@ def build_ass(words, duration, title):
                 parts.append(r"{\c%s\fscx112\fscy112\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" % (YELLOW, text, WHITE))
             else:
                 parts.append(text)
-        ev(5, a, b, "Cap", r"{\pos(540,%d)}" % CAPTION_Y + " ".join(parts))
+        size = 150 if any(x - 0.1 <= a < y for x, y in big) else 128
+        # Leave room for the highlighted word to pop without wrapping onto another line.
+        letters = sum(len(w["text"]) for w in chunk)
+        size = min(size, int(1190 / max(1, letters)))
+        ev(5, a, b, "Cap", r"{\q2\pos(540,%d)\fs%d}" % (CAPTION_Y, size) + " ".join(parts))
     return "\n".join(out) + "\n"
 
 
@@ -601,24 +699,81 @@ def probe(video):
     return int(s["width"]), int(s["height"]), float(j["format"]["duration"])
 
 
-def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False):
+def zoom_graph(label, out, width, height, centre, windows):
+    """[label] with hard punch-ins toward centre during the windows [(start, end)], as [out]."""
+    z = emphasis.ZOOM
+    w, h = int(width / z) // 2 * 2, int(height / z) // 2 * 2
+    x = int(min(max(centre[0] - w / 2, 0), width - w))
+    y = int(min(max(centre[1] - h / 2, 0), height - h))
+    return (f"[{label}]split=2[{label}1][{label}2];"
+            f"[{label}2]crop={w}:{h}:{x}:{y},scale={width}:{height}:flags=lanczos,setsar=1[{label}z];"
+            f"[{label}1][{label}z]overlay=0:0:enable='{during(windows)}'[{out}];")
+
+
+def during(windows):
+    """FFmpeg's test for "now is inside one of these windows"."""
+    return "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in windows)
+
+
+def windows_of(emphasis_list, kind):
+    return [(a, b) for a, b, k in emphasis_list if k == kind]
+
+
+def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=None):
     sw, sh, duration = probe(src)
     end = duration if end is None else end
     cut = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"] if (start > 0 or end < duration) else []
+    plan = plan or {}
+    pieces = plan.get("pieces")  # [(from, to)] in the clip's own seconds, in the order shown
+    stressed = plan.get("emphasis") or []  # [(from, to, "face" or "body")] on the short's own timeline
+    if pieces:
+        inputs = [x for a, b in pieces for x in ("-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", src)]
+    else:
+        inputs = cut + ["-i", src]
+    several = len(pieces or []) > 1
+    source = "[vin]" if several else "[0:v]"
+    joined = "".join(f"[{i}:v]" for i in range(len(pieces or []))) + f"concat=n={len(pieces or [])}:v=1:a=0[vin];"
     if cam:
         cx, cy, cw, ch = cam
         gh = int(sh * GAME_SRC_ROWS) // 2 * 2
         gw = int(round(gh * W / GAME_H / 2)) * 2
+        face = plan.get("face")
+        faces, bodies = windows_of(stressed, "face"), windows_of(stressed, "body")
+        fx_mid = (face[0] + face[2] / 2) if face else cx + cw / 2
+        zoom = ""
+        camera = "cam"
+        if faces and face:
+            fx, fy, fw, fh = face
+            centre = ((fx_mid - cx) / cw * W, (fy + fh / 2 - cy) / ch * CAM_H)
+            camera = "cam0"
+            zoom = zoom_graph("cam0", "cam", W, CAM_H, centre, faces)
         graph = (
-            f"[0:v]split=2[a][b];"
-            f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[cam];"
+            f"{source}split={3 if bodies else 2}[a][b]{'[c]' if bodies else ''};"
+            f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[{camera}];"
+            f"{zoom}"
             f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{GAME_H}:flags=lanczos,setsar=1[game];"
-            f"[cam][game]vstack=2,"
         )
+        if bodies:
+            # The whole person bigger: the cam panel grows down over the game, keeping the cam's full
+            # height (hands on the head stay in) and centred on the person; the game shows less, smaller.
+            bw = min(cw, int(round(ch * W / BODY_CAM_H / 2)) * 2)
+            bx = int(min(max(fx_mid - bw / 2, cx), cx + cw - bw))
+            game_h = H - BODY_CAM_H
+            gw2 = min(gw, int(round(gh * W / game_h / 2)) * 2)
+            graph += (
+                f"[c]split=2[c1][c2];"
+                f"[c1]crop={bw}:{ch}:{bx}:{cy},scale={W}:{BODY_CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[bcam];"
+                f"[c2]crop={gw2}:{gh}:{(sw - gw2) // 2}:0,scale={W}:{game_h}:flags=lanczos,setsar=1[bgame];"
+                f"[bcam][bgame]vstack=2[bodyview];"
+                f"[cam][game]vstack=2[stack];"
+                f"[stack][bodyview]overlay=0:0:enable='{during(bodies)}',"
+            )
+        else:
+            graph += "[cam][game]vstack=2,"
     else:
         # No face found: the whole picture in the middle, a blurred copy behind it.
         graph = (
-            f"[0:v]split=2[a][b];"
+            f"{source}split=2[a][b];"
             f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=20:2,"
             f"eq=brightness=-0.08,setsar=1[bg];"
             f"[b]scale={W}:-2:flags=lanczos,setsar=1[fg];"
@@ -627,10 +782,21 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False):
     rel_ass = os.path.relpath(ass_file, WORK).replace("\\", "/")
     rel_fonts = os.path.relpath(ASSETS, WORK).replace("\\", "/")
     graph += f"ass={rel_ass}:fontsdir={rel_fonts},format=yuv420p[v]"
-    common = ["-filter_complex", graph, "-map", "[v]", "-map", "0:a?", "-r", "60",
-              "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
-    if level:
-        common += ["-af", LEVEL_AUDIO]
+    if several:
+        graph = joined + graph
+    sound = ["-map", "0:a?"]
+    if plan.get("audio"):  # the evened sound, already cut and joined the same way as the picture
+        sound_index = len(pieces) if pieces else 1
+        inputs += ["-f", "f32le", "-ar", str(emphasis.RATE), "-ac", "2", "-i", plan["audio"]]
+        sound = ["-map", f"{sound_index}:a", "-af", plan["loudness"]]
+    else:
+        if several and has_sound(src):  # the pieces' own sound, joined like the picture
+            graph = "".join(f"[{i}:a]" for i in range(len(pieces))) + f"concat=n={len(pieces)}:v=0:a=1[aout];" + graph
+            sound = ["-map", "[aout]"]
+        if level:
+            sound += ["-af", LEVEL_AUDIO]
+    common = ["-filter_complex", graph, "-map", "[v]"] + sound + [
+        "-r", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
     encoders = [
         ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
          "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
@@ -640,7 +806,7 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False):
     last = None
     for enc in encoders:
         try:
-            run([tool("ffmpeg"), "-v", "error", "-y"] + cut + ["-i", src] + common + enc + [tmp], cwd=WORK)
+            run([tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + [tmp], cwd=WORK)
             os.replace(tmp, out_file)
             return
         except RuntimeError as e:
@@ -648,6 +814,117 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False):
             if os.path.exists(tmp):
                 os.remove(tmp)
     raise last
+
+
+def sound_track(src, start, end):
+    """The kept part's sound as (n, 2) samples, or None when the video has none."""
+    raw = run([tool("ffmpeg"), "-v", "error", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", src,
+               "-vn", "-ac", "2", "-ar", str(emphasis.RATE), "-f", "f32le", "-"]).stdout
+    return np.frombuffer(raw, np.float32).reshape(-1, 2) if raw else None
+
+
+def loudness_of(path):
+    """Integrated loudness (LUFS) of a raw sound file."""
+    p = run([tool("ffmpeg"), "-hide_banner", "-nostats", "-f", "f32le", "-ar", str(emphasis.RATE), "-ac", "2",
+             "-i", path, "-af", "ebur128", "-f", "null", "-"])
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else p.stderr)
+    if not found:
+        raise RuntimeError("FFmpeg did not report loudness")
+    return float(found[-1])
+
+
+def find_emphasis(src, start, end, words, cam):
+    """The person's big moments in src between start and end, as [(from, to, strength, kind)] in
+    seconds of src. words: timed from start. Nothing without a cam (no face to emphasise)."""
+    if not cam:
+        return []
+    detector = cv2.FaceDetectorYN.create(camfind.MODEL, "", (480, 270), 0.6, 0.3, 20)
+    track = emphasis.cam_track(src, cam, detector, start, end)
+    heard = decode_audio(src)[int(start * 16000):int(end * 16000)]
+    score, body, talking = emphasis.score_moments(heard, words, track, end - start)
+    return [(a + start, b + start, strength, kind)
+            for a, b, strength, kind in emphasis.find_moments(score, body, talking, end - start, words)]
+
+
+def emphasis_through(moments, pieces):
+    """Moments [(from, to, ..., kind)] in seconds of the clip, moved to where they land in the short
+    made of pieces (like the words: one in the hook shows there and again later)."""
+    out, at = [], 0.0
+    for a, b in pieces:
+        for m in moments:
+            x, y, kind = max(a, m[0]), min(b, m[1]), m[-1]
+            if y - x >= 0.3:
+                out.append((round(x - a + at, 2), round(y - a + at, 2), kind))
+        at += b - a
+    return emphasis.join_close(sorted(out))
+
+
+def sound_plan(even):
+    """The evened sound (n, 2) saved for render(), and the gain to YouTube's and TikTok's loudness.
+    The caller removes plan["audio"] afterwards."""
+    os.makedirs(WORK, exist_ok=True)
+    path = os.path.join(WORK, f"sound.{os.getpid()}.{uuid.uuid4().hex[:8]}.f32")
+    try:
+        even.astype(np.float32, copy=False).tofile(path)
+        gain = float(np.clip(emphasis.TARGET_LUFS - loudness_of(path), -20, 20))
+    except Exception:
+        if os.path.exists(path):
+            os.remove(path)
+        raise
+    return {"audio": path, "loudness": f"volume={gain:.2f}dB,alimiter=limit=0.89:level=false"}
+
+
+def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None):
+    """Plan the opening, zooms and sound. words: the captions'
+    words, timed from the kept part's start. Returns the plan render() follows, the captions on the
+    short's own timeline, and its length."""
+    length = end - start
+    try:
+        moments = find_emphasis(src, start, end, words, cam) if (zoom or hook) and face else []
+    except Exception as exc:
+        log(f"  could not look for reactions ({type(exc).__name__})")
+        moments = []
+    found = [(a - start, b - start, strength, kind) for a, b, strength, kind in moments]
+    if hook_at is not None:
+        # A manual choice is in source seconds, so it survives putting a trimmed start back.
+        at = hook_at - start
+        if not 0.5 <= at < length:
+            raise ValueError("Choose a moment after the opening and before the end.")
+        stop = min(length, at + emphasis.HOOK_SECONDS)
+        teaser = (max(0.0, stop - emphasis.HOOK_SECONDS), stop)
+        if length + stop - teaser[0] > MAX_CLIP_SECONDS or teaser[0] < 0.5:
+            raise ValueError("There isn't room for a teaser on this short.")
+    else:
+        teaser = emphasis.pick_hook(found, words, length) if hook else None
+    if teaser and length + teaser[1] - teaser[0] > MAX_CLIP_SECONDS:
+        teaser = None  # keep the payoff, even at the length limit
+    pieces = ([(start + teaser[0], start + teaser[1])] if teaser else []) + [(start, end)]
+    in_src = [dict(w, start=w["start"] + start, end=w["end"] + start) for w in words]
+    shown = words_through(in_src, pieces)
+    plan = {"pieces": pieces, "emphasis": emphasis_through(moments, pieces) if zoom else [], "face": face,
+            "teaser": teaser}
+    plan["moments"] = [(a, kind) for a, _, kind in plan["emphasis"]]
+    try:
+        samples = sound_track(src, start, end) if level else None
+    except RuntimeError as exc:
+        log(f"  keeping original sound: {exc}")
+        samples = None
+    if samples is not None and len(samples):
+        even = emphasis.level_audio(samples, words)
+        if teaser:
+            first = even[int(teaser[0] * emphasis.RATE):int(teaser[1] * emphasis.RATE)]
+            even = np.concatenate([first, even])
+            # A short fade either side of the cut avoids a click without shifting captions.
+            n = min(len(first), int(FADE * emphasis.RATE), len(even) - len(first))
+            if n:
+                ramp = np.linspace(0, 1, n, dtype=np.float32)[:, None]
+                even[len(first) - n:len(first)] *= ramp[::-1]
+                even[len(first):len(first) + n] *= ramp
+        try:
+            plan.update(sound_plan(even))
+        except (OSError, RuntimeError) as exc:
+            log(f"  keeping original sound: {exc}")
+    return plan, shown, length + (teaser[1] - teaser[0] if teaser else 0.0)
 
 
 def without_game_voices(video, words):
@@ -667,7 +944,7 @@ class SkipClip(Exception):
     """A clip the person doesn't want made into a short."""
 
 
-def make_short(src, title=None, info=None, out_dir=None, trim=True):
+def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None):
     """Make one short from a horizontal video file. Returns the finished file's path."""
     info = info or {}
     out_dir = out_dir or OUT_DIR
@@ -694,11 +971,21 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True):
             for w in words if w["end"] > start + 0.05 and w["start"] < end - 0.05]
     for w in kept:
         w["start"] = max(0.0, w["start"])
+    try:
+        plan, shown, total = plan_emphasis(src, start, end, kept, cam, found.get("face"),
+                                            hook and not LIGHT, zoom and not LIGHT, level and not LIGHT, hook_at)
+        if plan["teaser"]:
+            log(f"  hook: {plan['teaser'][0]:.1f}-{plan['teaser'][1]:.1f} s shown first")
+        if plan["emphasis"]:
+            log(f"  big moments: {', '.join(f'{t:.1f} s ({k})' for t, k in plan['moments'])}")
+    except Exception as e:  # a plain short is better than none
+        if hook_at is not None:
+            raise  # never replace a short if its requested opening could not be made
+        log(f"  could not plan the hook, zooms or sound ({e.__class__.__name__}: {e}): made plain")
+        plan, shown, total = None, kept, end - start
     stem = os.path.basename(src).split(".")[0]
     # This name goes inside FFmpeg's filter text, so nothing from the video's own name may be in it.
     ass_file = os.path.join(WORK, f"captions.{os.getpid()}.{uuid.uuid4().hex[:8]}.ass")
-    with open(ass_file, "w", encoding="utf-8") as f:
-        f.write(build_ass(kept, end - start, title))
     words = kept
 
     if title:
@@ -737,18 +1024,40 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True):
                      "The app can put it back." if cut else "Trimmed: nothing.")
     if game_words:
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
+    opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if hook else "off")
+    intro = total - (end - start)
+    lines += [f"Opening: {opening}", f"Timeline: {start:.3f} {intro:.3f}"]
+    if plan and plan["teaser"]:
+        a, b = plan["pieces"][0]
+        lines.append(f"Hook: Opens with {a:.1f}–{b:.1f} s of the source, then plays from the start.")
+    if plan and plan["emphasis"]:
+        lines.append("Big moments shown bigger: " + ", ".join(
+            f"{t:.1f} s ({'whole person' if k == 'body' else 'face'})" for t, k in plan["moments"]))
+    if plan and plan.get("audio"):
+        lines.append("Sound: talking evened out, set to the loudness YouTube and TikTok play at.")
     lines += [f"Said in it: {said or '(no speech found)'}", "",
               "Caption to paste:", f"{title or ''} {tags} #twitch #gaming".strip()]
     # The .txt goes in first, so the app never sees the short without its clip link.
     txt_file = os.path.splitext(out_file)[0] + ".txt"
-    with open(txt_file, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
     try:
-        render(src, ass_file, cam, out_file, start, end)
-    except Exception:
-        os.remove(txt_file)
-        raise
-    os.remove(ass_file)
+        stressed = plan["emphasis"] if plan else []
+        with open(ass_file, "w", encoding="utf-8") as f:
+            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed],
+                              windows_of(stressed, "body")))
+        with open(txt_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        try:
+            render(src, ass_file, cam, out_file, start, end, plan=plan)
+        except Exception:
+            os.remove(txt_file)
+            raise
+    finally:
+        for path in (ass_file, (plan or {}).get("audio")):
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
     return out_file
 
 
@@ -949,7 +1258,7 @@ def cut_segment(video, start, end):
     return out
 
 
-def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
+def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, **extras):
     out_dir = out_dir or OUT_DIR
     if start is not None or end is not None:
         # A moment from a long video, picked by hand or by an agent: cut it out, make it as it is.
@@ -960,7 +1269,7 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
             raise RuntimeError(f"a moment must be 3 s to {MAX_CLIP_SECONDS} s long (asked for {e - s:.1f} s)")
         piece = cut_segment(video, s, e)
         try:
-            return make_short(piece, title, {"source": video, "from": s, "to": e}, out_dir, trim=False)
+            return make_short(piece, title, {"source": video, "from": s, "to": e}, out_dir, trim=False, **extras)
         finally:
             os.remove(piece)
     slug = clip_slug(target)
@@ -983,7 +1292,7 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
         try:
             src = download(target, slug)
             try:
-                out = make_short(src, title, info, out_dir, trim)
+                out = make_short(src, title, info, out_dir, trim, **extras)
             finally:
                 os.remove(src)
         except SkipClip as e:
@@ -997,7 +1306,7 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
         if real:
             mark_seen(slug, {"done": out, "at": now(), "by": "make"})
         return out
-    return make_short(os.path.abspath(target), title, {"source": os.path.abspath(target)}, out_dir, trim)
+    return make_short(os.path.abspath(target), title, {"source": os.path.abspath(target)}, out_dir, trim, **extras)
 
 
 # ---------------------------------------------------------------- re-editing: new versions of a judged short
@@ -1012,6 +1321,10 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None):
 #   words   [{start, end, text}] the captions, when they needed fixing (`shorts.py words` gives the
 #                                program's own); left out: heard again
 #   level_audio  true            even out the voices (a loud mic, a quiet friend); on unless false
+#   emphasis [{start, end, kind}] the person's big reactions, shown bigger: kind "body" (arms up, hands
+#                                on the head, waving: the cam grows to show the whole person bigger) or
+#                                "face" (a big laugh, a shocked face, a shout: a punch-in on the face);
+#                                0.5 to 6 s each; left out: the program finds them; false: none
 #   changes ["...", ...]         one plain sentence for each change, shown to the person
 #   style   "Teaser first"       which of STYLES this version is, so the app can count which style wins
 HOOK_MAX = 4.0
@@ -1092,10 +1405,10 @@ def words_through(words, pieces):
     """Caption words moved to where their part lands in the new version. A word in the hook shows there
     and again later in the clip; a word in a cut part is gone."""
     out, at = [], 0.0
-    for a, b in pieces:
+    for i, (a, b) in enumerate(pieces):
         for w in words:
             if w["end"] > a + 0.05 and w["start"] < b - 0.05:
-                out.append(dict(w, start=max(a, w["start"]) - a + at, end=min(b, w["end"]) - a + at))
+                out.append(dict(w, start=max(a, w["start"]) - a + at, end=min(b, w["end"]) - a + at, piece=i))
         at += b - a
     return sorted(out, key=lambda w: w["start"])
 
@@ -1182,6 +1495,36 @@ def version_of(info):
     return (int(m.group(1)), m.group(2)) if m else (1, "")
 
 
+EMPHASIS_LONGEST = 6.0
+
+
+def plan_emphasis_list(plan, duration=None):
+    """The plan's big moments as [(start, end, kind)] in seconds of the clip; None when the plan leaves
+    them to the program; [] for none."""
+    given = plan.get("emphasis")
+    if given is None or given is True:
+        return None
+    if given is False:
+        return []
+    if not isinstance(given, list):
+        raise ValueError("emphasis is a list of {start, end, kind}, or false for none")
+    out = []
+    for m in given:
+        try:
+            a, b, kind = ((m["start"], m["end"], m.get("kind", "face")) if isinstance(m, dict) else (m[0], m[1], m[2]))
+            a, b = float(a), float(b)
+        except (TypeError, ValueError, IndexError, KeyError):
+            raise ValueError("each big moment is {start, end, kind} in seconds")
+        if kind not in ("face", "body"):
+            raise ValueError('a big moment\'s kind is "face" (punch in) or "body" (the whole person bigger)')
+        if duration is not None:
+            a, b = max(0.0, a), min(duration, b)
+        if not 0.5 <= b - a <= EMPHASIS_LONGEST + 0.01:
+            raise ValueError(f"a big moment is 0.5 s to {EMPHASIS_LONGEST:.0f} s long ({m})")
+        out.append((round(a, 3), round(b, 3), kind))
+    return sorted(out)
+
+
 def check_plan(plan, info, version, label):
     if version < 2:
         raise ValueError("a re-edit is version 2 or later (the first short is version 1)")
@@ -1191,6 +1534,7 @@ def check_plan(plan, info, version, label):
     if style and style not in STYLES:
         raise ValueError(f"the style is one of: {', '.join(STYLES)}")
     plan_title(plan, info)
+    plan_emphasis_list(plan)
 
 
 def make_version(src, plan, info, made_from, version, label="", out_dir=None):
@@ -1207,18 +1551,39 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         raise SkipClip("it has Twitch's subtitles in it")
     pieces = plan_pieces(plan, duration)
     title = plan_title(plan, info)
-    cam = camfind.find_cam(src)["crop"]
+    found = camfind.find_cam(src)
+    cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
     words = plan_words(plan) if plan.get("words") is not None else caption_words(src)
     shown = words_through(words, pieces)
     total = sum(b - a for a, b in pieces)
     log(f"  captions: version {version}{label} of {len(pieces)} part{'s' if len(pieces) != 1 else ''}, "
         f"{total:.1f} s, {len(shown)} words")
+    # A plan can specify the reactions or leave them to the detector.
+    moments = plan_emphasis_list(plan, duration)
+    if moments is None:
+        try:
+            moments = [(a, b, kind) for a, b, _, kind in find_emphasis(src, 0.0, duration, words, cam)] if face else []
+        except Exception as e:  # a version without them is better than none
+            log(f"  could not look for big moments ({e.__class__.__name__}: {e})")
+            moments = []
+    stressed = emphasis_through(moments, pieces) if cam and face else []
+    if stressed:
+        log("  big moments: " + ", ".join(f"{a:.1f}-{b:.1f} s ({k})" for a, b, k in stressed))
     joined = join_pieces(src, pieces)
     ass_file = os.path.join(WORK, f"captions.{os.getpid()}.{uuid.uuid4().hex[:8]}.ass")
+    look = {"emphasis": stressed, "face": face}
+    level = plan.get("level_audio", True) is not False
     try:
+        if level:
+            try:  # ride the talking (a loud mic down, a quiet friend up); FFmpeg's evener if that fails
+                samples = sound_track(joined, 0.0, total)
+                if samples is not None and len(samples):
+                    look.update(sound_plan(emphasis.level_audio(samples, shown)))
+            except Exception as e:
+                log(f"  could not even out the talking by itself ({e.__class__.__name__}): evened as a whole")
         with open(ass_file, "w", encoding="utf-8") as f:
-            f.write(build_ass(shown, total, title))
+            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body")))
         out_file = unique_path(out_dir, f"{base_name(made_from)} v{version}{' ' + label if label else ''}", ".mp4")
         changes = [str(c).strip().rstrip(".") for c in plan.get("changes") or [] if str(c).strip()]
         said = " ".join(censor(w["raw"]) for w in shown).strip()
@@ -1246,6 +1611,11 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             "Changes: " + ("; ".join(changes) if changes else "none listed"),
             "Kept: " + ", ".join(f"{a:.1f}-{b:.1f} s" for a, b in kept)
             + (f"; hook {pieces[0][0]:.1f}-{pieces[0][1]:.1f} s first" if plan.get("hook") else ""),
+        ]
+        if stressed:
+            lines.append("Big moments shown bigger: " + ", ".join(
+                f"{a:.1f} s ({'whole person' if k == 'body' else 'face'})" for a, _, k in stressed))
+        lines += [
             f"Said in it: {said or '(no speech found)'}", "",
             "Caption to paste:", version_caption(info, title),
         ]
@@ -1253,12 +1623,14 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         with open(txt_file, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         try:
-            render(joined, ass_file, cam, out_file, level=plan.get("level_audio", True) is not False)
+            render(joined, ass_file, cam, out_file, level=level, plan=look)
         except Exception:
             os.remove(txt_file)
             raise
     finally:
-        for path in (joined, ass_file):
+        for path in (joined, ass_file, look.get("audio")):
+            if not path:
+                continue
             try:
                 os.remove(path)
             except OSError:
@@ -1329,6 +1701,11 @@ def main():
     m.add_argument("--title")
     m.add_argument("--out", default=OUT_DIR)
     m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
+    opening = m.add_mutually_exclusive_group()
+    opening.add_argument("--hook-at", type=float, help="start a teaser here in the source, in seconds")
+    opening.add_argument("--no-hook", action="store_true", help="don't show the strongest moment first")
+    m.add_argument("--no-zoom", action="store_true", help="no punch-ins")
+    m.add_argument("--no-level", action="store_true", help="leave the sound as recorded")
     m.add_argument("--start", type=float, help="seconds: make the moment from here in a long video")
     m.add_argument("--end", type=float, help="seconds: ...to here")
     t = sub.add_parser("transcript")
@@ -1377,9 +1754,14 @@ def main():
             sys.exit(1)
         log(f"  ready: {out}")
     else:
+        if os.path.abspath(a.out) == os.path.abspath(OUT_DIR):  # trial folders do not check Twitch
+            match_priority_to_stream()
         log(f"making one: {a.target}")
         try:
-            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end)
+            off = {k: False for k in ("hook", "zoom", "level") if getattr(a, f"no_{k}")}
+            if a.hook_at is not None:
+                off["hook_at"] = a.hook_at
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, **off)
         except SkipClip as e:
             log(f"  skipped: {e}")
             sys.exit(3)

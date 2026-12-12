@@ -188,16 +188,17 @@ class MakingAVersion(Stubbed):
         first = write_short(self.out, "Gta 2026-11-23 Jazzy")
         got = {}
 
-        def fake_render(src, ass, cam, out, start=0.0, end=None, level=False):
+        def fake_render(src, ass, cam, out, start=0.0, end=None, level=False, plan=None):
             got["level"] = level
             open(out, "w").close()
 
-        def fake_ass(words, duration, title):
+        def fake_ass(words, duration, title, big=(), bodies=()):
             got.update(words=words, duration=duration, title=title)
             return ""
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), render=fake_render, build_ass=fake_ass,
                   join_pieces=lambda src, pieces: os.path.join(shorts.WORK, "joined.mp4"),
+                  sound_track=lambda *args: None,
                   caption_words=lambda src: [{"start": 22.0, "end": 22.4, "raw": "boom"}])
         os.makedirs(shorts.WORK, exist_ok=True)
         plan = {"hook": [21, 23.4], "keep": [[8, 30]], "title": "MISSED THE TURN", "style": "Teaser first",

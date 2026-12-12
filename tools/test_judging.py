@@ -58,6 +58,25 @@ class Judging(unittest.TestCase):
         self.assertTrue(self.page.evaluate("video.paused && document.activeElement.matches('.moment')"))
         self.assertEqual(self.page.input_value(".note"), "First thought")
 
+    def test_no_captions_warning_names_the_affected_side(self):
+        self.page.evaluate("selected().pair[1].info.said = '(no speech found)'; renderShort(true)")
+        self.assertEqual(self.page.inner_text(".meta .warn"), "No captions on B")
+
+    def test_first_cut_can_open_on_the_playhead_or_remove_the_teaser(self):
+        self.assertEqual(self.page.locator('[data-act="teaser"]').count(), 0)
+        self.page.evaluate("""() => {
+          Object.assign(selected(), {version: 1, pair: null, info: {source: "trial", hook: "Opens with a teaser"}});
+          window.pywebview.api.teaser = async (...args) => { saved.push(args); return {ok:true}; };
+          refresh = async () => {};
+          fixOpen = sel;
+          renderShort(true);
+          video.play();
+        }""")
+        self.page.click('[data-act="teaser"]')
+        self.assertTrue(self.page.evaluate("video.paused"))
+        self.page.click('[data-act="noTeaser"]')
+        self.assertEqual(self.page.evaluate("saved"), [["A.mp4", 2.25], ["A.mp4", None]])
+
     def test_custom_mark_does_not_send_or_change_scores(self):
         self.page.evaluate("selected().pair = null; renderShort(true)")
         self.page.select_option(".moment", value="custom")

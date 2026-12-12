@@ -81,17 +81,18 @@ class Making(Stubbed):
     def test_captions_follow_the_cut(self):
         got = {}
 
-        def fake_render(src, ass, cam, out, start=0.0, end=None):
+        def fake_render(src, ass, cam, out, start=0.0, end=None, plan=None):
             got["cut"] = (start, end)
             open(out, "w").close()
 
-        def fake_ass(words, duration, title):
+        def fake_ass(words, duration, title, big=(), bodies=()):
             got.update(words=words, duration=duration)
             return ""
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False,
                   find_cam=lambda src: {"crop": None, "face": None})
-        self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), decode_audio=lambda p: np.zeros(16000, np.float32),
+        self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
+                  decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None: [{"start": 12.0, "end": 12.4, "raw": "go"}],
                   motion_profile=lambda p: [], plan_trim=lambda a, w, m, d: (10.0, 30.0),
                   build_ass=fake_ass, render=fake_render, without_game_voices=lambda v, words: (words, []))
@@ -172,12 +173,13 @@ class OutputFolder(Stubbed):
     def test_a_short_lands_in_the_folder_in_use_now(self):
         # Found 2026-11-28: the folder was fixed when the program loaded, so a redirected run still
         # wrote into the real one.
-        def fake_render(src, ass, cam, out, start=0.0, end=None):
+        def fake_render(src, ass, cam, out, start=0.0, end=None, plan=None):
             open(out, "w").close()
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False,
                   find_cam=lambda src: {"crop": None, "face": None})
-        self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), decode_audio=lambda p: np.zeros(16000, np.float32),
+        self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
+                  decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None: [], motion_profile=lambda p: [], render=fake_render,
                   without_game_voices=lambda v, words: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
@@ -300,13 +302,14 @@ class ReviewFindings(Stubbed):
         # Review finding: "he didn't warn us.mp4" or "[ROB RUN] escape.mp4" failed in FFmpeg.
         got = {}
 
-        def fake_render(src, ass, cam, out, start=0.0, end=None):
+        def fake_render(src, ass, cam, out, start=0.0, end=None, plan=None):
             got["ass"] = os.path.basename(ass)
             open(out, "w").close()
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False,
                   find_cam=lambda src: {"crop": None, "face": None})
-        self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), decode_audio=lambda p: np.zeros(16000, np.float32),
+        self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
+                  decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None: [], motion_profile=lambda p: [], render=fake_render,
                   without_game_voices=lambda v, words: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)

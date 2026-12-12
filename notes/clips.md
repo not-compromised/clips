@@ -57,6 +57,16 @@ Why: `decisions/2026-11-29-judging-rounds-ab-versions-and-finished.md`. Replaced
 - Judging from before the rounds (sent under the old Send) counts as finished, its scores as its Finished scores (`migrate_scores`, at start-up).
 - First re-edit on 2026-11-29, from the person's GTA short scored Hook 1 ("no hook or hype"): it opened on the crash as a 2.4 s teaser, cut 8 s of plain driving, added big text, and the sound went from -29 to -14 LUFS. About 40 s for the program to make one version, after the agent's few minutes of looking.
 
+## First cuts and reactions (2026-12-12)
+
+- On a first cut, pause on the action, then **More → Open from here**. The three seconds starting there play first. Near the end, the teaser starts earlier to include the last frame. **Remove teaser** keeps the main cut. Either choice remakes the video with the existing big text and scores. A/B edits still follow their own plans.
+- The sidecar stores `Opening` (auto, off, or the requested second in the source), `Timeline` (seconds trimmed and teaser length), and `Hook` (the range actually shown first). For a moment from a long video the source clock starts at the beginning of that moment. Changing the title or restoring the start keeps a manual choice. A teaser never displaces the ending to fit the three-minute limit.
+- Automatic teasers need a distinct later reaction and at least 12 seconds of footage. The detector samples the camera ten times a second, looking for changes in expression, gestures, and speech peaks. It can miss events in the game. A face reaction gets a punch-in, a body reaction gets a taller camera panel with the handle following the seam. Re-edit plans can set `emphasis` to false or specify a list of `{start, end, kind}` in source seconds, with kind `face` or `body`.
+- Speech levels are adjusted in short stretches toward the usual voice level, then the mix is aimed at −14 LUFS with a peak limiter. Voices sharing the same track at the same time cannot be adjusted independently.
+- A second listen without voice activity filtering fills gaps where the first pass missed most of a line. Low-confidence segments and common false sign-offs are ignored. The existing game dialogue filter runs after that. The window flags versions where no speech was found.
+- While live or if the Twitch check fails, the watcher and regular Make command skip the extra listen, automatic reactions, automatic teaser and speech leveling. Trial output folders skip the Twitch check. Command options include `--hook-at SECONDS`, `--no-hook`, `--no-zoom` and `--no-level`.
+- The new opening uses white lettering, a yellow last line on multiline titles, and a red offset. The Twitch handle sits on an angled red and black strip. Captions keep the spoken word yellow and grow on reactions. The earlier design references below describe the original layout.
+
 ## Trimming (2026-11-28)
 
 The person's first judging note asked for a better hook, and said some clips have context with no sound that matters. A silent event can look no different from quiet driving (2026-11-28: a car through barrels), so only the start is trimmed, never the end: at most 5 s, keeping 3 s before the first speech, louder sound or clearly bigger movement, and at least 10 s left (`plan_trim` in `clips/shorts.py`). The first version cut up to 12 s from both ends and cut off a clip's payoff.

@@ -30,6 +30,48 @@ class Window(Stubbed):
         return app.load_scores().get("Abc-123", {})
 
 
+class Teasers(Window):
+    def test_the_player_position_accounts_for_trim_and_existing_teaser(self):
+        self.short("one", LINK, title="Still here")
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Timeline: 4.000 2.500\n")
+        self.assertFalse(self.api.teaser("one.mp4", 1.0)["ok"])
+        self.assertFalse(self.made)
+        self.assertTrue(self.api.teaser("one.mp4", 9.75)["ok"])
+        args = self.made[0]
+        self.assertEqual(args[args.index("--hook-at") + 1], "11.250")
+        self.assertIn("Still here", args)
+
+    def test_older_shorts_map_player_seconds_from_the_trimmed_start(self):
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Trimmed: 2.5 s off the start (quiet).\n")
+        self.api.teaser("one.mp4", 12)
+        self.assertIn("14.500", self.made[0])
+
+    def test_retitle_and_untrim_keep_a_manual_choice_or_removal(self):
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Opening: 13.500\n")
+        self.api.untrim("one.mp4")
+        self.assertIn("13.500", self.made[0])
+        self.api.teaser("one.mp4", None)
+        self.assertIn("--no-hook", self.made[1])
+        self.assertNotIn("--hook-at", self.made[1])
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Opening: off\n")
+        self.api.retitle("one.mp4", "New title")
+        self.assertIn("--no-hook", self.made[2])
+
+    def test_a_reedit_cannot_be_replaced_by_a_teaser(self):
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Version: 2 A\n")
+        self.assertFalse(self.api.teaser("one.mp4", 6)["ok"])
+        self.assertFalse(self.made)
+
+
 class Judging(Window):
     def test_finished_needs_all_six_finished_scores_and_can_be_taken_back(self):
         self.short("one", LINK)

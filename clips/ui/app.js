@@ -631,6 +631,12 @@ const ACTS = {
   },
   reveal: async it => { const r = await api().reveal(it.name); if (!r.ok) showError(`${r.error} It may have been moved or renamed.`, {act: "folder", label: "Open shorts folder"}); },
   both: async it => { for (const [p] of PLATFORMS) await tick(it, p, true); },
+  teaser: async it => {
+    video.pause();
+    outcome(it, "fix", await api().teaser(it.name, video.currentTime));
+    refresh(true);
+  },
+  noTeaser: async it => { outcome(it, "fix", await api().teaser(it.name, null)); refresh(true); },
   retrim: async it => { outcome(it, "fix", await api().retrim(it.name)); refresh(true); },
   untrim: async it => { outcome(it, "fix", await api().untrim(it.name)); refresh(true); },
   untitle: async it => {

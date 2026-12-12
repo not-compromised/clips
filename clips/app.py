@@ -85,6 +85,14 @@ def short_key(name, info):
     return os.path.splitext(name)[0]
 
 
+def opening_args(opening):
+    if opening == "off":
+        return ["--no-hook"]
+    if opening and re.fullmatch(r"\d+(?:\.\d+)?", opening):
+        return ["--hook-at", opening]
+    return []
+
+
 def remake_args(info, title=None, whole=False):
     """The command that makes this short again, from its Twitch clip or its source file."""
     if info.get("url"):
@@ -101,7 +109,7 @@ def remake_args(info, title=None, whole=False):
         args += ["--title", title]
     if whole or info.get("trimmed", "").startswith("off"):
         args.append("--no-trim")
-    return args
+    return args + opening_args(info.get("opening"))
 
 
 def load_scores():
@@ -534,6 +542,7 @@ def start_video_server():
 
 # The sentences the program writes on purpose. Anything else stays in the log.
 OWN_REASONS = ("Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
+               "Choose a moment after the opening", "There isn't room for a teaser",
                "a moment must be", "the new short was made, but", "Windows wouldn't start")
 
 
@@ -867,6 +876,8 @@ class Api:
             args += ["--title", title]
         if old and old["info"].get("trimmed", "").startswith("off"):
             args.append("--no-trim")  # he had put the trimmed part back
+        if old:
+            args += opening_args(old["info"].get("opening"))
         named = title or (self._called(old["info"]) if old else "")
         label = f"Short: {named}" if named else f"Short from your clip link ({dt.datetime.now().strftime('%I:%M %p').lstrip('0')})"
         return {"ok": True, "key": slug, "job": self._start(label, args, self._keep_only_new(slug), slug)}
@@ -898,19 +909,39 @@ class Api:
     FINAL_FIXED = ("This version was made by T3 from your notes, so its big text and cuts can't be changed here. "
                    "Write what to change in the note and send it for changes.")
 
-    def _remake(self, name, label, title=None, whole=False):
+    def _remake(self, name, label, title=None, whole=False, opening=None):
         info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
         if shorts.version_of(info)[0] > 1:
             return {"ok": False, "error": self.FINAL_FIXED}
         key = short_key(name, info)
         if self._busy(key):
             return {"ok": False, "error": "This short is already being remade."}
+        if opening is not None:
+            info["opening"] = opening
+            title = info.get("title")
         args = remake_args(info, title, whole=whole)
         if not args:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
         called = self._called(info, name)
         label = label.replace("{short}", called) if "{short}" in label else f"{label}: {called}"
         return {"ok": True, "job": self._start(label, args, self._keep_only_new(key), key)}
+
+    def teaser(self, name, position=None):
+        """A first cut is a teaser followed by the source from the trimmed start."""
+        if position is None:
+            return self._remake(name, "Removing teaser", opening="off")
+        info = self._txt(name)
+        if info.get("timeline"):
+            try:
+                start, intro = map(float, info["timeline"].split())
+            except ValueError:
+                return {"ok": False, "error": "The timing for this short is unreadable. Remake it first."}
+        else:  # older shorts had no teaser
+            cut = re.match(r"([\d.]+) s off the start", info.get("trimmed", ""))
+            start, intro = float(cut[1]) if cut else 0.0, 0.0
+        if not 0.5 <= position - intro <= shorts.MAX_CLIP_SECONDS:
+            return {"ok": False, "error": "Move past the opening to the moment you want to show first."}
+        return self._remake(name, "Changing teaser", opening=f"{start + position - intro:.3f}")
 
     def retitle(self, name, title):
         title = (title or "").strip()
@@ -974,6 +1005,7 @@ class Api:
                     for old_ask in [k for k, v in _asks.items() if v["key"] == key]:
                         del _asks[old_ask]
                     _asks[uuid.uuid4().hex[:8]] = {
+                        "opening": old["info"].get("opening"),
                         "path": p, "title": card, "key": key, "called": self._called(old["info"]), "whole": old["info"].get("trimmed", "").startswith("off"),
                         "text": self._replace_words(old, card, bool(title), "video")}
                     out.append(f"{name}: you already have a short from it")
@@ -1000,7 +1032,7 @@ class Api:
                                                  "key": None, "step": 0, "started": time.time()}
         return f"{name}: {why}"
 
-    def _make_file(self, path, title="", whole=False, called=""):
+    def _make_file(self, path, title="", whole=False, called="", opening=None):
         name = os.path.basename(path)
         key = short_key(name, {"source": path})
         args = [*SHORTS, "make", path, "--out", shorts.OUT_DIR]
@@ -1008,7 +1040,7 @@ class Api:
             args += ["--title", title]
         if whole:
             args.append("--no-trim")
-        self._start(f"Short: {title or called or name}", args, self._keep_only_new(key), key)
+        self._start(f"Short: {title or called or name}", args + opening_args(opening), self._keep_only_new(key), key)
 
     def answer_ask(self, ask_id, yes):
         ask = _asks.pop(ask_id, None)
@@ -1018,7 +1050,7 @@ class Api:
             return {"ok": False, "error": "That video isn't there any more."}
         if self._busy(ask["key"]):
             return {"ok": False, "error": "That short is already being made."}
-        self._make_file(ask["path"], ask["title"], ask["whole"], ask.get("called", ""))
+        self._make_file(ask["path"], ask["title"], ask["whole"], ask.get("called", ""), ask.get("opening"))
         return {"ok": True}
 
     def choose_files(self, title=""):

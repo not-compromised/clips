@@ -56,6 +56,12 @@ jobs:
       version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Only publish commits from main
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

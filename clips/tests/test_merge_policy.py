@@ -36,3 +36,32 @@ class MergePolicy(unittest.TestCase):
             source = (GITHUB / "workflows" / workflow).read_text()
             self.assertRegex(source, r"(?m)^  pull_request:\n(?:  \S|\S|\n)")
             self.assertIn(f"\n  {name}:\n", source)
+
+    def test_only_owner_can_change_release_tags(self):
+        policy = json.loads((GITHUB / "rulesets" / "release-tags.json").read_text())
+        self.assertEqual(policy["target"], "tag")
+        self.assertEqual(policy["enforcement"], "active")
+        self.assertEqual(policy["conditions"], {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}})
+        self.assertEqual(policy["bypass_actors"], [{"actor_type": "RepositoryRole", "actor_id": 5,
+                                                   "bypass_mode": "always"}])
+        self.assertEqual({r["type"] for r in policy["rules"]}, {"creation", "update", "deletion"})
+
+    def test_release_rejects_a_commit_outside_main(self):
+        import subprocess
+        import tempfile
+
+        workflow = (GITHUB / "workflows" / "installer.yml").read_text()
+        steps = workflow.split("  release-build:")[1].split("  release-publish:")[0]
+        guard = next(line.split("run: ")[1] for line in steps.splitlines() if "run: git merge-base " in line)
+        self.assertLess(steps.index(guard), steps.index("pip install"))
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                               cwd=repo, capture_output=True, check=True)
+
+            git("init")
+            git("commit", "--allow-empty", "-m", "shared")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertEqual(subprocess.run(guard.split(), cwd=repo).returncode, 0)
+            git("commit", "--allow-empty", "-m", "unreviewed")
+            self.assertEqual(subprocess.run(guard.split(), cwd=repo).returncode, 1)

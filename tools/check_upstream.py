@@ -64,6 +64,9 @@ def check():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         return check()
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:

@@ -53,14 +53,15 @@ If a creator has been editing a separate source copy, keep it intact. Compare th
 
 ### Review and merge
 
-Both maintainers can propose changes. The creator can try a feature on a branch and request changes on the PR. The owner or an agent using the owner's account reviews the latest commit, including the creator's example and tests. Any new push needs another look. The owner account performs the merge after both Windows checks pass. Publishing a release is a separate decision.
+Both maintainers can propose changes. The creator can try a feature on a branch and request changes on the PR. Open review conversations block merging until resolved. The owner or an agent using the owner's account reviews the latest commit, including the creator's example and tests. Any new push needs another look. The owner account performs the merge after both Windows checks pass. Publishing a release is a separate decision.
 
-The two GitHub branch rulesets in `.github/rulesets/` are **templates**. Merging these files does not activate them. In the GitHub repository settings, import both through **Rules → Rulesets** and verify the active rules on main before granting write access.
+The three GitHub rulesets in `.github/rulesets/` are **templates**. Merging these files does not activate them. In the GitHub repository settings, import all three through **Rules → Rulesets** and verify the rules on main and release tags before granting write access.
 
 - **Clips shared main checks** requires a PR against current main, resolved conversations, the Windows test and the installer trial. Nobody bypasses these checks.
 - **Clips owner merges** restricts updates to main. Only the repository admin role may merge through a PR. On this personal repository, the owner is the sole admin. Recheck that assumption if ownership changes. Contributors need write access only.
+- **Clips owner release tags** reserves creating, moving and deleting version tags for the owner. The release workflow checks that the tagged commit belongs to main before building.
 
-GitHub routes reviews to the owner through CODEOWNERS. The owner merge records the decision. A separate approving account is optional because the owner's agents share the owner's GitHub identity. GitHub cannot verify the depth of a review. These rules apply to main only, not publishing permissions.
+GitHub routes reviews to the owner through CODEOWNERS. The owner merge records the decision. A separate approving account is optional because the owner's agents share the owner's GitHub identity. GitHub cannot verify the depth of a review. Tag protection covers the automated release path. Repository write access still includes managing GitHub release assets.
 
 ## Tests
 

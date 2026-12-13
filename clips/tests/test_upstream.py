@@ -53,3 +53,13 @@ class SharedProject(unittest.TestCase):
         code, report = self.run_check("0 0", [self.release, OSError("offline")])
         self.assertEqual(code, 2)
         self.assertIn("incomplete", report)
+
+    def test_windows_captured_output_keeps_unicode_titles(self):
+        draft = {"title": "Open → caption 🎬", "draft": True, "html_url": "example"}
+        buffer = io.BytesIO()
+        with io.TextIOWrapper(buffer, encoding="cp1252") as output, contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()), patch.object(upstream, "git", return_value="0 0"), \
+                patch.object(upstream, "github", side_effect=[self.release, [draft]]):
+            self.assertEqual(upstream.main(), 0)
+            output.flush()
+            self.assertIn(draft["title"], buffer.getvalue().decode("utf-8"))

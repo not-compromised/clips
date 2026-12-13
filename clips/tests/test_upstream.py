@@ -41,6 +41,14 @@ class SharedProject(unittest.TestCase):
         self.assertIn("3 behind, 2 ahead", report)
         self.assertIn("M clips/app.py", report)
 
+    def test_anonymous_rate_limit_retries_the_same_public_request_with_gh(self):
+        limit = upstream.HTTPError("url", 403, "rate limit", None, None)
+        with patch.object(upstream, "urlopen", side_effect=limit), patch.object(upstream.subprocess, "run") as run:
+            run.return_value.stdout = b'[{"title":"Draft"}]'
+            self.assertEqual(upstream.github("pulls?page=2"), [{"title": "Draft"}])
+            self.assertEqual(run.call_args.args[0], ["gh", "api", "--hostname", "github.com",
+                                                     "repos/not-compromised/clips/pulls?page=2"])
+
     def test_unavailable_prs_do_not_look_like_no_open_work(self):
         code, report = self.run_check("0 0", [self.release, OSError("offline")])
         self.assertEqual(code, 2)

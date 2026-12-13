@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,8 +16,17 @@ def git(*args):
 
 
 def github(path):
-    with urlopen(f"https://api.github.com/repos/{REPO}/{path}", timeout=15) as response:
-        return json.load(response)
+    endpoint = f"repos/{REPO}/{path}"
+    try:
+        with urlopen(f"https://api.github.com/{endpoint}", timeout=15) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        if exc.code not in (403, 429):
+            raise
+        # Shared networks exhaust the anonymous quota quickly. Let gh handle its own login.
+        response = subprocess.run(["gh", "api", "--hostname", "github.com", endpoint],
+                                  capture_output=True, check=True, timeout=20)
+        return json.loads(response.stdout)
 
 
 def check():

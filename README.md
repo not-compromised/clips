@@ -45,7 +45,7 @@ On a PC without the installed Clips, `tools\release-clips.ps1` installs a separa
 
 ## Working together
 
-Both maintainers use [the same project](https://github.com/not-compromised/clips). See [the agent instructions](AGENTS.md) for the upstream check before design. It fetches the shared main commit into a separate Git reference without changing your checkout. It reports local edits, recent changes, open PRs (including drafts) and the latest published build. It needs Git, Python 3 and access to GitHub.
+Both maintainers use [the same project](https://github.com/not-compromised/clips). See [the agent instructions](AGENTS.md) for the upstream check before design. It fetches the shared main commit into a separate Git reference without changing your checkout. It reports local edits, recent changes, open PRs (including drafts) and the latest published build. It needs Git, Python 3 and access to GitHub. If GitHub limits anonymous requests, it retries with the GitHub CLI (gh) using its existing login.
 
 Open a draft PR early to make an idea visible to the other maintainer. Describe what changes for the creator, how to try it, and which tests passed. Use synthetic examples in public. For a change to the app, update the bundled highlights in `clips/ui/app.js`. After installation, **What’s new** opens the notes. **Activity** keeps them available after dismissal.
 

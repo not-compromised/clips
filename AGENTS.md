@@ -15,7 +15,7 @@ Exit 1 means shared main moved ahead. Preserve local changes and start from the 
 1. Work on a branch, never on `main` directly.
 2. Run the tests (`README.md`, "Tests"). Every bug a review or the person finds gets a test that fails without the fix.
 3. Push and open a pull request into `main`. GitHub runs the Windows tests (`clips.yml`). On every pull request it also builds the installer and tries it on a clean Windows runner (`installer.yml`): install, make a short, update, uninstall. Both must pass.
-4. Merge, and release, only when the person you work for asks for it.
+4. Only the repository owner's account merges into main, after the owner or an agent working for the owner reviews the latest commit, resolves review conversations and verifies both Windows checks against current main. A contributor's agent opens or updates the PR and leaves it for that review. Merge and release only with the owner's authorization.
 5. To release, push a tag one version above the newest release (`gh release list --repo not-compromised/clips`), such as `v1.0.2`, on the merged `main`. The tag build runs the tests, builds Setup.exe and publishes the release. Check that it appears in `gh release list` with its assets.
 6. The installed Clips finds the release when it opens and every 6 hours, downloads it in the background, and puts it in the next time its window opens (or at once with Restart now in the window). It never puts one in while a short is being made.
 

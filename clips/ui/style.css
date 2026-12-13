@@ -181,6 +181,13 @@ textarea.caption { height: 52px; }
 .judge textarea.note, .post textarea.posttitle, .post textarea.caption { height: 46px; line-height: 17px; padding: 5px 8px; }
 .judge .finish textarea.note { height: 52px; }
 details.fix { display: block; }
+.fonts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.font-choice { background: #17181c; border: 1px solid var(--line2); border-radius: 8px; cursor: pointer; padding: 4px 0; font-size: 12px; }
+.font-choice span { display: block; width: 100%; aspect-ratio: 340 / 94; background: url(caption-samples.png) no-repeat; background-size: 100% 400%; }
+.font-choice:hover:enabled { border-color: var(--text); }
+.font-choice:disabled { cursor: default; }
+.font-choice[aria-pressed=true] { color: var(--yellow); border-color: var(--yellow); }
+.font-choice[aria-pressed=false]:disabled { opacity: .5; }
 details.fix > * + * { margin-top: 8px; }
 details.fix summary { cursor: pointer; font-size: 13px; font-weight: 600; min-height: 32px; line-height: 32px; }
 .box.fix:not([open]) { padding-top: 0; padding-bottom: 0; }

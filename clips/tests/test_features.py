@@ -85,7 +85,7 @@ class Making(Stubbed):
             got["cut"] = (start, end)
             open(out, "w").close()
 
-        def fake_ass(words, duration, title, big=(), bodies=()):
+        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic"):
             got.update(words=words, duration=duration)
             return ""
 

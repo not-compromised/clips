@@ -75,6 +75,31 @@ TITLE_PITCH = 162   # distance between title lines, in pixels
 CAPTION_Y = 1500
 YELLOW = "&H0000EBF0&"  # CapCut's caption yellow, #F0EB00
 WHITE = "&H00FFFFFF&"
+# ASS colours are BGR. Each design keeps a solid outline against bright gameplay.
+CAPTION_FONTS = {
+    # family, active word, ink, shadow, outline width, shadow depth
+    "Classic": ("Montserrat Black", YELLOW, "&H00000000", "&H96000000", 8, 4),
+    "Apex": ("Clips Apex", "&H0032FAE9&", "&H00130D14", "&H003226DD", 8, 7),
+    "Mochi": ("Clips Mochi", "&H004FC6FF&", "&H002A1028", "&H00833CBA", 9, 6),
+    "Respawn": ("Clips Respawn", "&H00BAFF49&", "&H001D1012", "&H00F95744", 7, 6),
+}
+
+
+def caption_font(info):
+    font = info.get("caption_font")
+    return font if font in CAPTION_FONTS else "Classic"
+
+
+def caption_size(chunk, widths, big):
+    size = 150 if big else 128
+    if not widths:
+        letters = sum(len(w["text"]) for w in chunk)
+        return min(size, int(1190 / max(1, letters)))
+    # Advances in thousandths of an em, including the largest word at peak emphasis.
+    advances = [sum(widths.get(c, 1100) for c in w["text"]) for w in chunk]
+    width = sum(advances) + max(advances) * .12 + (len(chunk) - 1) * widths[" "]
+    return min(size, max(1, int(900000 / width)))
+
 
 NO_WINDOW = 0x08000000      # CREATE_NO_WINDOW: never flash a console window (MON2 may be on stream)
 BELOW_NORMAL = 0x00004000   # BELOW_NORMAL_PRIORITY_CLASS
@@ -225,7 +250,7 @@ def read_txt(path):
     for key, field in (("Title", "title"), ("Game", "game"), ("Twitch clip", "url"), ("Said in it", "said"),
                        ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
-                       ("Changes", "changes"), ("Hook", "hook"), ("Opening", "opening"),
+                       ("Changes", "changes"), ("Caption font", "caption_font"), ("Hook", "hook"), ("Opening", "opening"),
                        ("Timeline", "timeline")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
@@ -592,10 +617,15 @@ def wrap_title(title, width=12):
         width += 2
 
 
-def build_ass(words, duration, title, big=(), bodies=()):
+def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
+    family, highlight, ink, shadow, border, depth = CAPTION_FONTS[font]
+    widths = None
+    if font != "Classic":
+        with open(os.path.join(ASSETS, "caption-widths.json"), encoding="utf-8") as f:
+            widths = json.load(f)[font]
     styles = [
         # name, font, size, primary, outline colour, back colour, outline, shadow, alignment
-        ("Cap", "Montserrat Black", 128, "&H00FFFFFF", "&H00000000", "&H96000000", 8, 4, 5),
+        ("Cap", family, 128, "&H00FFFFFF", ink, shadow, border, depth, 5),
         ("Title", "Bangers", 220, "&H00FFFFFF", "&H00191112", "&H00000000", 10, 0, 5),
         ("Offset", "Bangers", 220, "&H004130F5", "&H004130F5", "&H00000000", 14, 0, 5),
         ("Tag", "Bangers", 112, "&H00FFFFFF", "&H00000000", "&H00000000", 0, 0, 5),
@@ -678,14 +708,16 @@ def build_ass(words, duration, title, big=(), bodies=()):
         for wj, other in enumerate(chunk):
             text = ass_escape(other["text"])
             if wj == wi:
-                parts.append(r"{\c%s\fscx112\fscy112\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" % (YELLOW, text, WHITE))
+                parts.append(r"{\c%s\fscx112\fscy112\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" % (highlight, text, WHITE))
             else:
                 parts.append(text)
-        size = 150 if any(x - 0.1 <= a < y for x, y in big) else 128
-        # Leave room for the highlighted word to pop without wrapping onto another line.
-        letters = sum(len(w["text"]) for w in chunk)
-        size = min(size, int(1190 / max(1, letters)))
-        ev(5, a, b, "Cap", r"{\q2\pos(540,%d)\fs%d}" % (CAPTION_Y, size) + " ".join(parts))
+        size = caption_size(chunk, widths, any(x - 0.1 <= a < y for x, y in big))
+        # Accented words need the bundled Latin font even on a PC with no matching system font.
+        fallback = r"\fnMontserrat Black" if widths and any(
+            c not in widths for word in chunk for c in word["text"]) else ""
+        if fallback:
+            size = min(size, caption_size(chunk, None, True))
+        ev(5, a, b, "Cap", r"{\q2\pos(540,%d)\fs%d%s}" % (CAPTION_Y, size, fallback) + " ".join(parts))
     return "\n".join(out) + "\n"
 
 
@@ -944,7 +976,7 @@ class SkipClip(Exception):
     """A clip the person doesn't want made into a short."""
 
 
-def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None):
+def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None, font="Classic"):
     """Make one short from a horizontal video file. Returns the finished file's path."""
     info = info or {}
     out_dir = out_dir or OUT_DIR
@@ -1026,7 +1058,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
     opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if hook else "off")
     intro = total - (end - start)
-    lines += [f"Opening: {opening}", f"Timeline: {start:.3f} {intro:.3f}"]
+    lines += [f"Caption font: {font}", f"Opening: {opening}", f"Timeline: {start:.3f} {intro:.3f}"]
     if plan and plan["teaser"]:
         a, b = plan["pieces"][0]
         lines.append(f"Hook: Opens with {a:.1f}–{b:.1f} s of the source, then plays from the start.")
@@ -1043,7 +1075,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         stressed = plan["emphasis"] if plan else []
         with open(ass_file, "w", encoding="utf-8") as f:
             f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed],
-                              windows_of(stressed, "body")))
+                              windows_of(stressed, "body"), font))
         with open(txt_file, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         try:
@@ -1551,6 +1583,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         raise SkipClip("it has Twitch's subtitles in it")
     pieces = plan_pieces(plan, duration)
     title = plan_title(plan, info)
+    font = caption_font(info)
     found = camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
@@ -1583,7 +1616,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             except Exception as e:
                 log(f"  could not even out the talking by itself ({e.__class__.__name__}): evened as a whole")
         with open(ass_file, "w", encoding="utf-8") as f:
-            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body")))
+            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body"), font))
         out_file = unique_path(out_dir, f"{base_name(made_from)} v{version}{' ' + label if label else ''}", ".mp4")
         changes = [str(c).strip().rstrip(".") for c in plan.get("changes") or [] if str(c).strip()]
         said = " ".join(censor(w["raw"]) for w in shown).strip()
@@ -1602,7 +1635,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             lines.append(f"Moment: {info['moment']}")
         lines += [
             "Trimmed: off (this version keeps the parts its edit plan chose).",
-            f"Version: {version} {label}".rstrip(),
+            f"Version: {version} {label}".rstrip(), f"Caption font: {font}",
         ]
         if plan.get("style"):
             lines.append(f"Style: {plan['style']}")
@@ -1700,6 +1733,7 @@ def main():
     m.add_argument("target", help="a Twitch clip link or a video file")
     m.add_argument("--title")
     m.add_argument("--out", default=OUT_DIR)
+    m.add_argument("--caption-font", choices=CAPTION_FONTS, default="Classic")
     m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
     opening = m.add_mutually_exclusive_group()
     opening.add_argument("--hook-at", type=float, help="start a teaser here in the source, in seconds")
@@ -1761,7 +1795,7 @@ def main():
             off = {k: False for k in ("hook", "zoom", "level") if getattr(a, f"no_{k}")}
             if a.hook_at is not None:
                 off["hook_at"] = a.hook_at
-            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, **off)
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, **off)
         except SkipClip as e:
             log(f"  skipped: {e}")
             sys.exit(3)

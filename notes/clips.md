@@ -57,6 +57,12 @@ Why: `decisions/2026-11-29-judging-rounds-ab-versions-and-finished.md`. Replaced
 - Judging from before the rounds (sent under the old Send) counts as finished, its scores as its Finished scores (`migrate_scores`, at start-up).
 - First re-edit on 2026-11-29, from the person's GTA short scored Hook 1 ("no hook or hype"): it opened on the crash as a 2.4 s teaser, cut 8 s of plain driving, added big text, and the sound went from -29 to -14 LUFS. About 40 s for the program to make one version, after the agent's few minutes of looking.
 
+## Caption fonts (2026-12-12)
+
+On a first cut in To judge, **More → Caption font** shows samples of Classic (Montserrat Black), Apex (angular with a red shadow), Mochi (rounded with a plum shadow) and Respawn (pixel lettering with a blue shadow). A different choice remakes the short. The sidecar's `Caption font` line carries it through new titles, trims, teasers and A/B re-edits. Missing or unknown values use Classic. The command line accepts `make --caption-font Apex`, for example.
+
+The installer bundles the original uppercase fonts and their advance widths in `clips/assets`. Only rebuilding the fonts with `tools/draw_caption_fonts.py` needs FontTools and Shapely. The renderer reserves space for the active word at its largest size. For characters outside a design's alphabet, the whole caption group uses Montserrat Black.
+
 ## First cuts and reactions (2026-12-12)
 
 - On a first cut, pause on the action, then **More → Open from here**. The three seconds starting there play first. Near the end, the teaser starts earlier to include the last frame. **Remove teaser** keeps the main cut. Either choice remakes the video with the existing big text and scores. A/B edits still follow their own plans.

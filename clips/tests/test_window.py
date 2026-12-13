@@ -30,6 +30,40 @@ class Window(Stubbed):
         return app.load_scores().get("Abc-123", {})
 
 
+class CaptionFonts(Window):
+    def test_font_change_keeps_title_trim_and_chosen_teaser(self):
+        self.short("one", LINK, title="Watch this")
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Opening: 18.500\nTrimmed: off\n")
+        self.assertTrue(self.api.set_caption_font("one.mp4", "Apex")["ok"])
+        args = self.made[0]
+        self.assertIn("--no-trim", args)
+        for flag, value in [("--title", "Watch this"), ("--hook-at", "18.500"), ("--caption-font", "Apex")]:
+            self.assertEqual(args[args.index(flag)+1], value)
+
+    def test_keep_font_on_retitle_and_trim_and_allow_switch_back_to_classic(self):
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Caption font: Mochi\n")
+        self.api.retitle("one.mp4", "New words")
+        self.api.retrim("one.mp4")
+        self.api.make(LINK, "", replace=True)
+        self.assertEqual(len(self.made), 3)
+        for args in self.made:
+            self.assertEqual(args[args.index("--caption-font")+1], "Mochi")
+        self.assertTrue(self.api.set_caption_font("one.mp4", "Classic")["ok"])
+        self.assertNotIn("Mochi", self.made[-1])
+
+    def test_no_job_for_unknown_unchanged_or_reedited_shorts(self):
+        self.short("one", LINK)
+        for font in ("Classic", "Unknown"):
+            self.assertFalse(self.api.set_caption_font("one.mp4", font)["ok"])
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Version: 2 B\n")
+        self.assertFalse(self.api.set_caption_font("one.mp4", "Respawn")["ok"])
+        self.assertFalse(self.made)
+
+
 class Teasers(Window):
     def test_the_player_position_accounts_for_trim_and_existing_teaser(self):
         self.short("one", LINK, title="Still here")

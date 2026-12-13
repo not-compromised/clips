@@ -192,8 +192,8 @@ class MakingAVersion(Stubbed):
             got["level"] = level
             open(out, "w").close()
 
-        def fake_ass(words, duration, title, big=(), bodies=()):
-            got.update(words=words, duration=duration, title=title)
+        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic"):
+            got.update(words=words, duration=duration, title=title, font=font)
             return ""
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), render=fake_render, build_ass=fake_ass,
@@ -203,15 +203,18 @@ class MakingAVersion(Stubbed):
         os.makedirs(shorts.WORK, exist_ok=True)
         plan = {"hook": [21, 23.4], "keep": [[8, 30]], "title": "MISSED THE TURN", "style": "Teaser first",
                 "changes": ["Opens on the crash as a teaser", "Cut 8 s of driving."]}
-        out = shorts.make_version(os.path.join(self.tmp.name, "src.mp4"), plan, app.read_txt(first[:-4] + ".txt"),
+        out = shorts.make_version(os.path.join(self.tmp.name, "src.mp4"), plan,
+                                  dict(app.read_txt(first[:-4] + ".txt"), caption_font="Respawn"),
                                   os.path.basename(first), 2, "A", self.out)
         self.assertEqual(os.path.basename(out), "Gta 2026-11-23 Jazzy v2 A.mp4")
         self.assertTrue(os.path.exists(first))
+        self.assertEqual(got["font"], "Respawn")
         self.assertTrue(got["level"])
         self.assertAlmostEqual(got["duration"], 24.4)
         info = app.read_txt(out[:-4] + ".txt")
         self.assertEqual(shorts.version_of(info), (2, "A"))
         self.assertEqual(info["style"], "Teaser first")
+        self.assertEqual(info["caption_font"], "Respawn")
         self.assertTrue(info["made_from"].startswith("Gta 2026-11-23 Jazzy.mp4"))
         self.assertEqual(info["changes"], "Opens on the crash as a teaser; Cut 8 s of driving")
         self.assertEqual(app.short_key(os.path.basename(out), info), "Abc-123")  # one clip, one judging

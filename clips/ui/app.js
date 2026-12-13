@@ -583,6 +583,14 @@ async function resend(it, id, which) {
   else if (!st.startsWith("not sent")) boxError(it, "judge", r.error);
 }
 
+async function changeFont(it, font) {
+  video.pause();
+  $("panel").querySelectorAll("[data-font]").forEach(b => { b.disabled = true; });
+  await flush();
+  outcome(it, "fix", await api().set_caption_font(it.name, font));
+  await refresh(true);
+}
+
 const ACTS = {
   changes: it => sendChanges(it),
   finishing: it => { finishing = it.key; cur = firstUnscored(it); renderShort(true); },
@@ -685,6 +693,7 @@ $("panel").addEventListener("click", e => {
     }
     else pickSide(it, label);  // shows what is missing
   }
+  else if (b.dataset.font) changeFont(it, b.dataset.font);
   else if (b.dataset.posted) tick(it, b.dataset.posted, !it.posted[b.dataset.posted]);
   else if (b.dataset.act) {
     if (["talk", "resendTalk", "resendReedit", "takeBack"].includes(b.dataset.act)) b.disabled = true;  // one press, one request

@@ -77,6 +77,22 @@ class Judging(unittest.TestCase):
         self.page.click('[data-act="noTeaser"]')
         self.assertEqual(self.page.evaluate("saved"), [["A.mp4", 2.25], ["A.mp4", None]])
 
+    def test_first_cut_font_choices_show_the_saved_selection_and_remake_once(self):
+        self.assertEqual(self.page.locator("[data-font]").count(), 0)
+        self.page.evaluate("""() => {
+          Object.assign(selected(), {version: 1, pair: null, info: {source: "trial", caption_font: "Mochi"}});
+          window.pywebview.api.set_caption_font = async (...args) => { saved.push(args); return {ok:true}; };
+          refresh = async () => {};
+          fixOpen = sel;
+          renderShort(true);
+          video.play();
+        }""")
+        self.assertEqual(self.page.locator("[data-font]").count(), 4)
+        self.assertTrue(self.page.is_disabled('[data-font="Mochi"]'))
+        self.page.click('[data-font="Respawn"]')
+        self.assertEqual(self.page.evaluate("saved"), [["A.mp4", "Respawn"]])
+        self.assertTrue(self.page.evaluate("video.paused"))
+
     def test_custom_mark_does_not_send_or_change_scores(self):
         self.page.evaluate("selected().pair = null; renderShort(true)")
         self.page.select_option(".moment", value="custom")

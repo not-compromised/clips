@@ -130,6 +130,27 @@ class OneReaction(unittest.TestCase):
         self.assertEqual(got, [(0.0, 4.0, "body"), (28.4, 37.0, "body")])
 
 
+class CaptionDesigns(unittest.TestCase):
+    def test_each_face_has_letters_digits_and_censor_marks(self):
+        for font in ("Apex", "Mochi", "Respawn"):
+            ass = shorts.build_ass([word(0, "Y'all"), word(.4, "f**k"), word(.8, "123")], 2, None, font=font)
+            self.assertIn(f"Style: Cap,Clips {font},", ass)
+            self.assertIn(shorts.CAPTION_FONTS[font][1], ass)
+            self.assertNotIn(r"\fnMontserrat", ass)
+            self.assertTrue(os.path.isfile(os.path.join(shorts.ASSETS, f"Clips{font}.ttf")))
+
+    def test_accented_words_keep_their_letters(self):
+        ass = shorts.build_ass([word(0, "café")], 2, None, font="Respawn")
+        self.assertIn(r"\fnMontserrat Black", ass)
+        self.assertIn("CAFÉ", ass)
+
+    def test_broad_letters_get_smaller_at_peak_emphasis(self):
+        for font in ("Apex", "Mochi", "Respawn"):
+            ass = shorts.build_ass([word(0, "W"*18)], 3, None, [(0, 2)], font=font)
+            size = int(re.search(r"\\fs(\d+)", ass)[1])
+            self.assertLess(size, 90)
+
+
 class OnScreen(Stubbed):
     def setUp(self):
         super().setUp()

@@ -169,6 +169,15 @@ function postBox(it) {
     ${errorIn(it, "post")}</div>`;
 }
 
+function fontPicker(info, off) {
+  const fonts = ["Classic", "Apex", "Mochi", "Respawn"];
+  const current = fonts.includes(info.caption_font) ? info.caption_font : "Classic";
+  return `<div class="flabel">Caption font <span>choose one to remake this short</span></div>
+    <div class="fonts" role="group" aria-label="Caption font">${fonts.map((font, i) =>
+      `<button type="button" class="font-choice" data-font="${font}" aria-pressed="${font === current}"
+        ${font === current ? "disabled" : off}><span style="background-position: 0 ${i * 100 / 3}%"></span>${font}</button>`).join("")}</div>`;
+}
+
 function fixBox(it) {
   if (it.pair || it.changes || finishing === it.key) return "";
   const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
@@ -179,6 +188,7 @@ function fixBox(it) {
     <form class="row field retitle"><input class="grow" data-field="newtitle" maxlength="60" value="${esc(info.title || "")}" placeholder="None yet: type some" aria-label="Big text on the video">
       <button class="btn" ${off || 'aria-disabled="true"'}>${info.title ? "Change it" : "Add it"}</button>${
         info.title ? `<button type="button" class="btn" data-act="untitle" ${off}>${sure === it.key ? "Yes, remove it" : "Remove"}</button>` : ""}</form>` : `<span class="hint">No Twitch link or source file to remake this one from.</span>`}
+    ${can && !it.sent ? fontPicker(info, off) : ""}
     ${can && !it.sent ? `<div class="flabel">Opening teaser <span>remakes the short</span></div>
       <div class="row"><span class="hint grow">${info.hook ? esc(info.hook) : "Pause on the action to show a 3-second preview first."}</span>
       <button class="btn" data-act="teaser" ${off}>Open from here</button>
@@ -192,7 +202,7 @@ function fixBox(it) {
       <button class="btn quiet" data-act="aside" ${off || `title="Moves it to the 'set aside' folder. Nothing is deleted."`}>Set aside</button>`}
     </div>`;
   if (it.sent && it.version > 1) return "";
-  const what = it.sent ? `Fix it: big text on the video${trimmed(it) ? ", trimmed part" : ""}` : `More: ${it.version > 1 ? "" : `teaser, big text${trimmed(it) ? ", trim" : ""}, `}show file, set aside`;
+  const what = it.sent ? `Fix it: big text on the video${trimmed(it) ? ", trimmed part" : ""}` : `More: ${it.version > 1 ? "" : `caption font, teaser, big text${trimmed(it) ? ", trim" : ""}, `}show file, set aside`;
   const open = fixOpen === it.key || (!it.sent && roomy() && fixOpen !== "shut:" + it.key);
   return `<details class="box fix" ${open ? "open" : ""}><summary title="${esc(what)}"><span class="long">${what}</span><span class="short">${it.sent ? "Fix big text…" : "More…"}</span></summary>${inside}</details>`;
 }

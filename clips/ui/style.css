@@ -45,6 +45,10 @@ h1 { margin: 0 4px 0 0; font-size: 20px; letter-spacing: .5px; }
 .strip { flex: none; display: grid; gap: 4px; padding: 0 16px; max-height: 30vh; overflow-y: auto; }
 .strip:not(:empty) { padding-top: 8px; }
 .note-row { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 6px 4px 12px; font-size: 13px; }
+.note-row.release { border-left: 3px solid var(--ok); }
+.note-row.release b, .news h3 { color: var(--ok); }
+.activity .news ul { list-style: disc; padding-left: 18px; margin-top: 6px; gap: 6px; }
+.news li::marker { color: var(--muted); }
 .note-row b { white-space: nowrap; }
 .note-row span { flex: 1; min-width: 0; }
 .note-row.error { border-color: var(--warn); } .note-row.error b { color: var(--warn); }

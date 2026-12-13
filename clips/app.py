@@ -570,6 +570,9 @@ def why_failed(last):
 
 
 class Api:
+    def __init__(self):
+        self._installed_version = updates.current() if shorts.INSTALLED else ""
+
     def state(self):
         out_dir = shorts.OUT_DIR
         scores = load_scores()
@@ -637,6 +640,7 @@ class Api:
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),
+                "installedVersion": self._installed_version,
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
 
     @staticmethod

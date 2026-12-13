@@ -205,7 +205,7 @@ Shot '04-restart-waits-while-making'
 if (-not (Get-Process clips-cli -ErrorAction SilentlyContinue)) { Fail 'the remake ended before Restart now could be looked at during it' }
 $restart = Find 'Restart now'
 if (-not $restart -or $restart.Current.IsEnabled) { Fail 'Restart now could be pressed while a short was being made' }
-if (-not (Find "Clips 0.1.1 is downloaded. It goes in the next time you open Clips, or now, once the short being made is done.")) { Fail 'the update row did not say it waits for the short' }
+if (-not (Find "Finish the current short before restarting.")) { Fail 'the update row did not say it waits for the short' }
 if ((Installed-Version) -ne '0.1.0' -or -not (Window)) { Fail 'Clips updated while a short was being made' }
 Pass 'during the remake, Restart now was greyed out and the row said it waits for the short'
 Wait-Until 300 'the remake finished' { (Log-Count 'ready: ') -gt $ready -and -not (Get-Process clips-cli -ErrorAction SilentlyContinue) }
@@ -232,6 +232,7 @@ if ($LASTEXITCODE -ne 0) { Fail "straight after the update, clips-cli.exe still 
 Pass 'straight after the update, Clips commands start again'
 Fit-Window
 Start-Sleep -Seconds 8
+Wait-Until 30 'the window names the installed version' { Find 'Clips 0.1.1 installed' }
 Shot '06-after-restart'
 Close-Clips
 

@@ -1,14 +1,14 @@
 name: installer
 
-# A push that changes Clips builds the installer, then installs, uses, updates and uninstalls it on a
+# Every pull request builds the installer, then installs, uses, updates and uninstalls it on a
 # clean Windows runner (tools/installer/try-install.ps1). A pushed tag vX.Y.Z publishes that version
 # as a GitHub release, which installed copies of Clips update from. A manual run with "draft" makes
 # an unpublished release instead, to try the publishing step.
 on:
+  pull_request:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v*"]
-    paths: ["clips/**", "tools/installer/**", ".github/workflows/installer.yml"]
   workflow_dispatch:
     inputs:
       draft:
@@ -56,6 +56,12 @@ jobs:
       version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Only publish commits from main
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

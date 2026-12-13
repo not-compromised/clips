@@ -19,7 +19,7 @@ The app was built for the Twitch channel inviserlive and copied here from that s
 
 The installed Clips checks for a newer release when it opens and every 6 hours, and downloads it in the background. A row in the window says when one is ready. It goes in the next time the window opens, or straight away with Restart now, but never while a short is being made. On a PC that ran the copy from `tools\release-clips.ps1`, the first start copies that copy's judging and speech model, and the watcher and the daily backup run the installed Clips from then on.
 
-A release is made by pushing a tag such as `v1.2.0`: `.github/workflows/installer.yml` runs the tests, builds Setup.exe and publishes the release. Every push that changes Clips also builds the installer and tries it on a clean Windows runner (`tools/installer/try-install.ps1`): install, make a short, update, uninstall. To build by hand on Windows: `tools\installer\build.ps1 -Version 1.2.0`, with Velopack's `vpk` installed.
+A release is made by pushing a tag such as `v1.2.0`: `.github/workflows/installer.yml` runs the tests, builds Setup.exe and publishes the release. Every pull request also builds the installer and tries it on a clean Windows runner (`tools/installer/try-install.ps1`): install, make a short, update, uninstall. To build by hand on Windows: `tools\installer\build.ps1 -Version 1.2.0`, with Velopack's `vpk` installed.
 
 ## Running it from source
 
@@ -42,6 +42,26 @@ clips\.venv\Scripts\pythonw.exe clips\app.py
 To make one short without the window: `clips\.venv\Scripts\python.exe clips\shorts.py make <clip link> --title "..."`. Finished shorts go to `Videos\shorts to post`, each with a text file of what to paste.
 
 On a PC without the installed Clips, `tools\release-clips.ps1` installs a separate copy in `%USERPROFILE%\apps\clips`. It tests the newest commit first, then points the Start menu's "Clips" at that copy. The copy keeps its own data in `state\`, so editing this folder never touches the copy in use. It expects this folder to sit directly in your user folder, such as `%USERPROFILE%\clips`.
+
+## Working together
+
+Both maintainers use [the same project](https://github.com/not-compromised/clips). See [the agent instructions](AGENTS.md) for the upstream check before design. It fetches the shared main commit into a separate Git reference without changing your checkout. It reports local edits, recent changes, open PRs (including drafts) and the latest published build. It needs Git, Python 3 and access to GitHub. If GitHub limits anonymous requests, it retries with the GitHub CLI (gh) using its existing login.
+
+Open a draft PR early to make an idea visible to the other maintainer. Describe what changes for the creator, how to try it, and which tests passed. Use synthetic examples in public. For a change to the app, update the bundled highlights in `clips/ui/app.js`. After installation, **What’s new** opens the notes. **Activity** keeps them available after dismissal.
+
+If a creator has been editing a separate source copy, keep it intact. Compare the app code against the shared project, bring over each wanted change in a focused PR, and verify it in a shared release before switching the watcher. The installer carries over judging and models. It cannot merge code.
+
+### Review and merge
+
+Both maintainers can propose changes. The creator can try a feature on a branch and request changes on the PR. Open review conversations block merging until resolved. The owner or an agent using the owner's account reviews the latest commit, including the creator's example and tests. Any new push needs another look. The owner account performs the merge after both Windows checks pass. Publishing a release is a separate decision.
+
+The three GitHub rulesets in `.github/rulesets/` are **templates**. Merging these files does not activate them. In the GitHub repository settings, import all three through **Rules → Rulesets** and verify the rules on main and release tags before granting write access.
+
+- **Clips shared main checks** requires a PR against current main, resolved conversations, the Windows test and the installer trial. Nobody bypasses these checks.
+- **Clips owner merges** restricts updates to main. Only the repository admin role may merge through a PR. On this personal repository, the owner is the sole admin. Recheck that assumption if ownership changes. Contributors need write access only.
+- **Clips owner release tags** reserves creating, moving and deleting version tags for the owner. The release workflow checks that the tagged commit belongs to main before building.
+
+GitHub routes reviews to the owner through CODEOWNERS. The owner merge records the decision. A separate approving account is optional because the owner's agents share the owner's GitHub identity. GitHub cannot verify the depth of a review. Tag protection covers the automated release path. Repository write access still includes managing GitHub release assets.
 
 ## Tests
 

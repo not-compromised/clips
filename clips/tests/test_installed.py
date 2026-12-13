@@ -156,6 +156,13 @@ class Updating(LetsGoFirst, Window):
         self.stub(app.shorts, checking=lambda: False)
         self.api._window = Win()
 
+    def test_running_version_is_separate_from_the_waiting_download(self):
+        self.stub(shorts, INSTALLED=True)
+        self.stub(updates, current=lambda: "1.0.0")
+        api = app.Api()
+        self.assertEqual(api.state()["installedVersion"], "1.0.0")
+        self.assertEqual(api.state()["update"], "1.0.1")
+
     def test_the_window_says_which_update_is_ready(self):
         self.assertEqual(self.api.state()["update"], "1.0.1")
 

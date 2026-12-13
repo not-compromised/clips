@@ -31,6 +31,30 @@ class Judging(unittest.TestCase):
           }
         }""")
 
+    def test_release_notice_is_once_per_build_and_stays_in_activity(self):
+        self.page.evaluate('Object.assign(S, {watcher:{on:false}, log:[], installedVersion:"1.0.3"}); renderStrip()')
+        self.page.click('[data-strip-act="news"]')
+        self.assertIn("1.0.3", self.page.inner_text(".news"))
+        self.assertIn("Open from here", self.page.inner_text(".news"))
+        self.page.click('[data-act="close"]')
+        self.page.evaluate("renderStrip()")
+        self.assertEqual(self.page.inner_text("#strip"), "")
+        self.page.click("#activityBtn")
+        self.assertTrue(self.page.is_visible(".news"))
+        self.page.evaluate('showActivity(false); S.installedVersion="1.0.4"; renderStrip()')
+        self.page.click('[data-strip-act="dismissNews"]')
+        self.assertEqual(self.page.evaluate('localStorage.getItem("seenBuild")'), "1.0.4")
+
+    def test_pending_update_takes_priority_and_waits_for_a_render(self):
+        self.page.evaluate('renderStrip()')
+        self.assertEqual(self.page.inner_text("#strip"), "")
+        self.page.evaluate('Object.assign(S, {installedVersion:"1.0.3", update:"1.0.4", jobs:[{state:"running"}]}); renderStrip()')
+        self.assertIn("1.0.3 → 1.0.4", self.page.inner_text("#strip"))
+        self.assertTrue(self.page.is_disabled('[data-strip-act="update"]'))
+        self.assertEqual(self.page.locator('[data-strip-act="news"]').count(), 0)
+        self.page.evaluate("S.jobs=[]; renderStrip()")
+        self.assertTrue(self.page.is_enabled('[data-strip-act="update"]'))
+
     def test_switching_stops_the_other_audio_and_does_not_autoplay(self):
         self.page.keyboard.press("Space")
         self.assertFalse(self.page.evaluate("video.paused"))

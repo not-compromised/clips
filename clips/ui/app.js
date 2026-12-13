@@ -229,6 +229,15 @@ function put(id, html) {
   if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
 }
 
+// The installed build carries its own notes, so they work offline after an automatic restart.
+const highlights = [
+  "See the version you’re running and any update waiting to install.",
+  "On a first cut, pause and choose More → Open from here to start with a three-second teaser.",
+  "Try Apex, Mochi or Respawn under Caption font. Press M to leave a timed note."
+];
+let seenBuild = "";
+try { seenBuild = localStorage.getItem("seenBuild") || ""; } catch (e) { /* session only */ }
+
 // Under the header, next to the boxes that caused them: questions and refusals.
 function renderStrip() {
   if (!S) return;
@@ -239,7 +248,12 @@ function renderStrip() {
   const unsaved = [...drafts.values()].filter(d => d.failed);
   if (unsaved.length) rows.push(`<div class="note-row error"><b>Not saved</b><span>The ${[...new Set(unsaved.map(d => d.what))].join(" and ")} didn't save. Your words are still in the box.</span><button class="btn" data-strip-act="retrysave">Retry save</button></div>`);
   const making = S.jobs.some(j => j.state === "running");
-  if (S.update) rows.push(`<div class="note-row"><b>Update ready</b><span>Clips ${esc(S.update)} is downloaded. It goes in the next time you open Clips, or now${making ? ", once the short being made is done" : ""}.</span><button class="btn" data-strip-act="update" ${making ? "disabled" : ""}>Restart now</button></div>`);
+  if (S.update) {
+    const from = S.installedVersion ? esc(S.installedVersion) + " → " : "";
+    rows.push(`<div class="note-row release"><b>Update ready · ${from}${esc(S.update)}</b><span>${making ? "Finish the current short before restarting." : "Restart now or reopen Clips later to install."}</span><button class="btn" data-strip-act="update" ${making ? "disabled" : ""}>Restart now</button></div>`);
+  } else if (S.installedVersion && seenBuild !== S.installedVersion) {
+    rows.push(`<div class="note-row release"><b>Clips ${esc(S.installedVersion)} installed</b><span>${esc(highlights[0])}</span><button class="btn" data-strip-act="news">What’s new</button><button class="btn quiet" data-strip-act="dismissNews">Dismiss</button></div>`);
+  }
   if (errorText) rows.push(`<div class="note-row error"><b>Didn't work</b><span>${esc(errorText)}</span>${errorAct ? `<button class="btn" data-strip-act="${errorAct.act}">${esc(errorAct.label)}</button>` : ""}<button class="btn quiet" data-clear="1">Dismiss</button></div>`);
   put("strip", rows.join(""));
   mkRed();
@@ -278,6 +292,8 @@ function renderActivity() {
       d.status.startsWith("not sent") ? `<button class="btn" data-forget="${esc(d.id)}">Don't send</button>` : ""}</span>` : ""}</div>`).join("");
   put("activity", `
     <div class="row"><button class="btn" data-act="check">Check Twitch now</button><button class="btn" data-act="folder">Open shorts folder</button><span class="grow"></span><button class="btn quiet" data-act="close">Close (Esc)</button></div>
+    ${S.installedVersion ? `<section class="news"><h3>What’s new in Clips ${esc(S.installedVersion)}</h3>
+      <ul>${highlights.map(line => `<li>${esc(line)}</li>`).join("")}</ul></section>` : ""}
     <p>${esc(watcherSentence())}</p>
     ${drops && (S.drops || []).some(d => again(d)) ? `<h3>Long videos</h3>${drops}` : ""}
     <h3>What happened lately</h3>
@@ -819,6 +835,12 @@ $("strip").addEventListener("click", async e => {
   else if (d.clear) showError("");
   else if (d.stripAct === "folder") api().open_folder();
   else if (d.stripAct === "retrysave") retrySaves();
+  else if (d.stripAct === "news" || d.stripAct === "dismissNews") {
+    seenBuild = S.installedVersion;
+    try { localStorage.setItem("seenBuild", seenBuild); } catch (err) { /* session only */ }
+    if (d.stripAct === "news") { e.stopPropagation(); showActivity(true); $("activity").scrollTop = 0; }
+    renderStrip();
+  }
   else if (d.stripAct === "update") { e.target.disabled = true; const r = await api().restart_to_update(); if (!r.ok) { showError(r.error); e.target.disabled = false; } }
   else if (d.stripAct === "copyorphans") { const r = await api().copy(orphans.map(o => o.text).join("\n\n")); if (r.ok) toast("Copied: paste them where they belong."); else showError(r.error); }
   else if (d.stripAct === "droporphans") { orphans = []; keepDrafts(); renderStrip(); }

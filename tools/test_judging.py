@@ -1,0 +1,108 @@
+"""Exercise the real Clips panel with two simulated playback clocks and an in-memory save."""
+import sys
+import unittest
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+
+class Judging(unittest.TestCase):
+    def setUp(self):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 960, "height": 640})
+        self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        self.page.evaluate("""() => {
+          window.saved = [];
+          window.pywebview = {api: {note: async (...args) => { saved.push(args); return {ok:true}; }}};
+          const clip = label => ({label, name: label + ".mp4", file: "", scores: {}, info: {}, note: "First thought"});
+          sel = "trial";
+          S = {categories: ["Moment","Hook","Framing","Captions","Title","Overall"], jobs: [],
+               items: [{...clip("A"), key: sel, version: 2, rounds: [], finalScores: {}, pair: [clip("A"), clip("B")]}]};
+          renderShort(true);
+          for (const [id, time] of [["video", 2.25], ["videoB", 65.75]]) {
+            const player = document.getElementById(id);
+            Object.defineProperty(player, "currentTime", {value: time});
+            Object.defineProperty(player, "paused", {value: true, writable: true});
+            player.pause = () => { player.paused = true; };
+            player.play = () => { player.paused = false; player.dispatchEvent(new Event("play")); };
+          }
+        }""")
+
+    def test_switching_stops_the_other_audio_and_does_not_autoplay(self):
+        self.page.keyboard.press("Space")
+        self.assertFalse(self.page.evaluate("video.paused"))
+        self.page.keyboard.press("b")
+        self.assertTrue(self.page.evaluate("video.paused && videoB.paused"))
+        self.page.keyboard.press("Space")
+        self.page.evaluate("video.play()")
+        self.assertTrue(self.page.evaluate("videoB.paused && !video.paused && side === 'A'"))
+
+    def test_mark_appends_to_only_the_selected_version_and_saves(self):
+        self.page.click('[data-side="B"]')
+        self.page.keyboard.press("Space")
+        self.page.select_option(".moment", label="Keep this for context")
+        self.assertTrue(self.page.evaluate("videoB.paused && inNote()"))
+        self.page.keyboard.type(" please")
+        self.page.evaluate("flush()")
+        expected = "First thought\n[Short v2 B @ 1:05.7] Keep this for context please"
+        self.assertEqual(self.page.evaluate("saved.at(-1)"), ["trial", "B.mp4", expected, "B"])
+        self.page.click('[data-side="A"]')
+        self.assertEqual(self.page.input_value(".note"), "First thought")
+
+    def test_mark_shortcut_pauses_without_writing_until_a_choice(self):
+        self.page.keyboard.press("Space")
+        self.page.keyboard.press("m")
+        self.assertTrue(self.page.evaluate("video.paused && document.activeElement.matches('.moment')"))
+        self.assertEqual(self.page.input_value(".note"), "First thought")
+
+    def test_no_captions_warning_names_the_affected_side(self):
+        self.page.evaluate("selected().pair[1].info.said = '(no speech found)'; renderShort(true)")
+        self.assertEqual(self.page.inner_text(".meta .warn"), "No captions on B")
+
+    def test_first_cut_can_open_on_the_playhead_or_remove_the_teaser(self):
+        self.assertEqual(self.page.locator('[data-act="teaser"]').count(), 0)
+        self.page.evaluate("""() => {
+          Object.assign(selected(), {version: 1, pair: null, info: {source: "trial", hook: "Opens with a teaser"}});
+          window.pywebview.api.teaser = async (...args) => { saved.push(args); return {ok:true}; };
+          refresh = async () => {};
+          fixOpen = sel;
+          renderShort(true);
+          video.play();
+        }""")
+        self.page.click('[data-act="teaser"]')
+        self.assertTrue(self.page.evaluate("video.paused"))
+        self.page.click('[data-act="noTeaser"]')
+        self.assertEqual(self.page.evaluate("saved"), [["A.mp4", 2.25], ["A.mp4", None]])
+
+    def test_first_cut_font_choices_show_the_saved_selection_and_remake_once(self):
+        self.assertEqual(self.page.locator("[data-font]").count(), 0)
+        self.page.evaluate("""() => {
+          Object.assign(selected(), {version: 1, pair: null, info: {source: "trial", caption_font: "Mochi"}});
+          window.pywebview.api.set_caption_font = async (...args) => { saved.push(args); return {ok:true}; };
+          refresh = async () => {};
+          fixOpen = sel;
+          renderShort(true);
+          video.play();
+        }""")
+        self.assertEqual(self.page.locator("[data-font]").count(), 4)
+        self.assertTrue(self.page.is_disabled('[data-font="Mochi"]'))
+        self.page.click('[data-font="Respawn"]')
+        self.assertEqual(self.page.evaluate("saved"), [["A.mp4", "Respawn"]])
+        self.assertTrue(self.page.evaluate("video.paused"))
+
+    def test_custom_mark_does_not_send_or_change_scores(self):
+        self.page.evaluate("selected().pair = null; renderShort(true)")
+        self.page.select_option(".moment", value="custom")
+        self.page.keyboard.type("Start here")
+        self.assertEqual(self.page.input_value(".note"), "First thought\n[Short v2 @ 0:02.2] Start here")
+        self.assertEqual(self.page.evaluate("selected().scores"), {})
+        self.page.keyboard.press("Escape")
+        self.page.keyboard.press("f")
+        self.assertEqual(self.page.locator(".moment").count(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

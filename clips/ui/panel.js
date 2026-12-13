@@ -22,7 +22,17 @@ function sendLabel(it) {
 const inNote = () => !!document.activeElement && document.activeElement.matches("textarea.note");
 const errorIn = (it, box) => panelError && panelError.key === it.key && panelError.box === box
   ? `<div class="err"><span>${esc(panelError.text)}</span>${panelError.act ? `<button type="button" class="btn" data-act="${panelError.act}">${esc(panelError.label)}</button>` : ""}<button type="button" class="btn quiet" data-act="clearError">Dismiss</button></div>` : "";
-const noteBox = (note, hint) => `<textarea class="note" data-field="note" aria-label="Note" ${picking && picking === sel ? "readonly" : ""} placeholder="${innerHeight < 640 ? "N: what to change" : hint || "N: what to change, what you liked"}">${esc(note)}</textarea>`;
+const noteBox = (note, hint) => `<div class="note-edit">
+  <textarea class="note" data-field="note" aria-label="Note" ${picking && picking === sel ? "readonly" : ""} placeholder="${innerHeight < 640 ? "N: what to change" : hint || "N: what to change, what you liked"}">${esc(note)}</textarea>
+  <select class="moment" aria-label="Mark this moment in the note" title="Pause and add a timed note (M)" ${picking && picking === sel ? "disabled" : ""}>
+    <option value="" disabled selected>Mark (M)</option>
+    <option>Use this as the hook</option>
+    <option>Keep this for context</option>
+    <option>Cut this part</option>
+    <option>Fix the captions here</option>
+    <option>Keep the reaction</option>
+    <option value="custom">Write my own…</option>
+  </select></div>`;
 const changesList = info => ((info || {}).changes || "").split("; ").filter(c => c && c !== "none listed");
 
 // What the T3 task names a thread: "Clip: <big text, else the short's name>", for the file the request was for.
@@ -159,6 +169,15 @@ function postBox(it) {
     ${errorIn(it, "post")}</div>`;
 }
 
+function fontPicker(info, off) {
+  const fonts = ["Classic", "Apex", "Mochi", "Respawn"];
+  const current = fonts.includes(info.caption_font) ? info.caption_font : "Classic";
+  return `<div class="flabel">Caption font <span>choose one to remake this short</span></div>
+    <div class="fonts" role="group" aria-label="Caption font">${fonts.map((font, i) =>
+      `<button type="button" class="font-choice" data-font="${font}" aria-pressed="${font === current}"
+        ${font === current ? "disabled" : off}><span style="background-position: 0 ${i * 100 / 3}%"></span>${font}</button>`).join("")}</div>`;
+}
+
 function fixBox(it) {
   if (it.pair || it.changes || finishing === it.key) return "";
   const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
@@ -169,6 +188,11 @@ function fixBox(it) {
     <form class="row field retitle"><input class="grow" data-field="newtitle" maxlength="60" value="${esc(info.title || "")}" placeholder="None yet: type some" aria-label="Big text on the video">
       <button class="btn" ${off || 'aria-disabled="true"'}>${info.title ? "Change it" : "Add it"}</button>${
         info.title ? `<button type="button" class="btn" data-act="untitle" ${off}>${sure === it.key ? "Yes, remove it" : "Remove"}</button>` : ""}</form>` : `<span class="hint">No Twitch link or source file to remake this one from.</span>`}
+    ${can && !it.sent ? fontPicker(info, off) : ""}
+    ${can && !it.sent ? `<div class="flabel">Opening teaser <span>remakes the short</span></div>
+      <div class="row"><span class="hint grow">${info.hook ? esc(info.hook) : "Pause on the action to show a 3-second preview first."}</span>
+      <button class="btn" data-act="teaser" ${off}>Open from here</button>
+      ${info.hook ? `<button class="btn" data-act="noTeaser" ${off}>Remove teaser</button>` : ""}</div>` : ""}
     ${trimmed(it) ? `<div class="row"><span class="hint grow">The program cut ${esc(trimmed(it))} where nothing happens.</span><button class="btn" data-act="untrim" ${off}>Put the cut back</button></div>` : ""}
     ${whole && can && !info.moment ? `<div class="row"><span class="hint grow">This one keeps the whole clip.</span><button class="btn" data-act="retrim" ${off}>Trim the dull start</button></div>` : ""}
     ${errorIn(it, "fix")}
@@ -178,7 +202,7 @@ function fixBox(it) {
       <button class="btn quiet" data-act="aside" ${off || `title="Moves it to the 'set aside' folder. Nothing is deleted."`}>Set aside</button>`}
     </div>`;
   if (it.sent && it.version > 1) return "";
-  const what = it.sent ? `Fix it: big text on the video${trimmed(it) ? ", trimmed part" : ""}` : `More: ${it.version > 1 ? "" : `big text${trimmed(it) ? ", trim" : ""}, `}show file, set aside`;
+  const what = it.sent ? `Fix it: big text on the video${trimmed(it) ? ", trimmed part" : ""}` : `More: ${it.version > 1 ? "" : `caption font, teaser, big text${trimmed(it) ? ", trim" : ""}, `}show file, set aside`;
   const open = fixOpen === it.key || (!it.sent && roomy() && fixOpen !== "shut:" + it.key);
   return `<details class="box fix" ${open ? "open" : ""}><summary title="${esc(what)}"><span class="long">${what}</span><span class="short">${it.sent ? "Fix big text…" : "More…"}</span></summary>${inside}</details>`;
 }
@@ -282,10 +306,13 @@ function renderShort(force) {
   const info = it.info || {};
   const meta = [innerHeight < 640 ? gameShort(info.game) : info.game, day(info.date), info.clipped_by && info.clipped_by !== "inviserlive" && `clipped by ${info.clipped_by}`, innerHeight >= 640 && secs(it.seconds)].filter(Boolean).join(" · ");
   const at = place(it);
+  const silent = (it.pair || [it]).filter(p => p.info?.said === "(no speech found)");
+  const missing = !it.sent && !it.changes && silent.length
+    ? `<span class="chip warn" title="Check for missed speech. Use Mark to flag a line.">No captions${it.pair ? " on " + silent.map(p => esc(p.label)).join(" + ") : ""}</span>` : "";
   const more = said(it) && (info.title || said(it).length > 60);
   const head = `<div class="head">
     <h2>${esc(nameOf(it) + numbered(it))}</h2>
-    <div class="meta"><span class="place">${STEP[where(it)]}${at ? ` · ${at}` : ""}</span><span>${esc(meta || it.name)}</span>${
+    <div class="meta"><span class="place">${STEP[where(it)]}${at ? ` · ${at}` : ""}</span><span>${esc(meta || it.name)}</span>${missing}${
       it.sent ? `<span class="chip ov">Overall ${esc((it.finalScores.Overall || it.scores.Overall) ?? "–")}</span>` : ""}${
       more ? `<details class="said" ${saidOpen ? "open" : ""}><summary><span class="long">All that is said</span><span class="short">What's said</span></summary><p>“${esc(said(it))}”</p></details>` : ""}${
       !it.pair && it.version > 1 && changesList(info).length ? `<details class="said" ${roomy() ? "open" : ""}><summary><span class="long">What T3 changed</span><span class="short">Changes</span> (${changesList(info).length})</summary><ul class="changes">${changesList(info).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>` : ""}</div>

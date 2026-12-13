@@ -2,9 +2,16 @@
 
 A Windows app that turns a streamer's Twitch clips into vertical shorts, ready to post by hand.
 
-It watches the channel for new clips, every minute while live. Each clip becomes a 9:16 short: the cam on top, the game below, a title card and yellow captions made by speech-to-text on the PC. The Clips window lists every short to watch, score and send back for changes. Nothing is ever posted automatically.
+It watches the channel for new clips, every minute while live. Each clip becomes a 9:16 short: the cam on top, the game below, a title card and word-by-word captions made by speech-to-text on the PC. The Clips window lists every short to watch, score and send back for changes. Nothing is ever posted automatically.
 
 The app was built for the Twitch channel inviserlive and copied here from that stream's own folder on 2026-11-30. The channel name is `CHANNEL` in `clips/shorts.py`.
+
+## Reviewing a short
+
+- On a first cut, open **More → Caption font** to compare samples. Choose **Apex** for angled lettering, **Mochi** for rounded letters, **Respawn** for pixels, or **Classic** for the original look. Choosing a different font remakes that short. New clips start with Classic.
+- Press **M** to pause and mark the current time in a note. Each side of an A/B comparison keeps its own notes and playback position.
+- On a first cut, pause at the moment you want viewers to see first. Choose **More → Open from here**. Clips remakes the short with a three-second teaser and keeps the original ending. **Remove teaser** restores the straight opening.
+- When the stream is offline, Clips also looks for reactions, evens out speech and checks for missed lines. **No captions** flags a short or side where no speech was found.
 
 ## Installing it
 
@@ -45,6 +52,8 @@ clips\.venv\Scripts\python.exe -B -m unittest discover -s clips/tests
 
 They need no internet, FFmpeg or speech model. GitHub runs them on Windows on every push.
 
+The judging panel also has browser tests with simulated playback and saves. On Windows with Edge installed, run `clips\.venv\Scripts\python.exe -m pip install playwright==1.65.0` and then `clips\.venv\Scripts\python.exe tools\test_judging.py`. On Linux, install Chromium first with `python -m playwright install chromium` in the same environment.
+
 ## Optional parts
 
 - **T3 Code.** Long videos, A/B re-edits and "Work on it in T3" wake a T3 Code task through a webhook link. Each link is kept in Windows Credential Manager (`stream-clips-t3-drop`, `stream-clips-t3-reedit`, `stream-clips-t3-talk`), never in a file. Without them, those buttons say the link is missing and everything else works. The task prompts are in `tools/`.
@@ -55,6 +64,6 @@ They need no internet, FFmpeg or speech model. GitHub runs them on Windows on ev
 - `AGENTS.md` is how a change gets from a branch to the installed Clips. Agents working on Clips read it first.
 - `notes/clips.md` is how everything works, with dates. It calls this folder "the stream folder", because the app lived inside one.
 - `decisions/` says why it is built the way it is.
-- Branch `your-notes` holds unfinished work: hook first, punch-ins, evened sound and a second caption pass. It has not been compared or tested on screen.
+- The reaction, audio and second caption pass code builds on the earlier experiment in `your-notes`.
 
-The fonts in `clips/assets` are under the SIL Open Font License (the two `-OFL.txt` files). The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.
+Bangers and Montserrat in `clips/assets` are under the SIL Open Font License (the two `-OFL.txt` files). The three Clips caption fonts are original designs drawn by `tools/draw_caption_fonts.py`. The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.

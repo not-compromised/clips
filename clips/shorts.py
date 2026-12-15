@@ -428,9 +428,15 @@ def caption_names(path=None):
     return ", ".join(dict.fromkeys(names))[:400] or None
 
 
-def doubtful(segment):
-    """A stretch speech-to-text likely made up: a sign-off over music, a loop of the same words, or
-    something it is itself unsure was speech (on 2026-12-15 it wrote song lyrics under a gunfight)."""
+def doubtful(segment, names=""):
+    """A stretch speech-to-text likely made up: a sign-off over music, a loop of the same words,
+    something it is itself unsure was speech (on 2026-12-15 it wrote song lyrics under a gunfight), or
+    the hint names read back over a quiet stretch ("Skippy, Migneato, Skippy, Cal", 2026-12-15)."""
+    hinted = {n.strip().lower() for n in names.split(",") if n.strip()}
+    said = [re.sub(r"[^\w']", "", w).lower() for w in (segment.text or "").split()]
+    said = [w for w in said if w]
+    if hinted and len(said) >= 3 and sum(w in hinted for w in said) >= 0.5 * len(said):
+        return True
     return (MADE_UP.search(segment.text or "") is not None
             or getattr(segment, "compression_ratio", 1.0) > 2.4
             or (segment.no_speech_prob > 0.6 and segment.avg_logprob < -0.7)
@@ -486,7 +492,7 @@ def transcribe(video, audio=None, model_name=None):
                                        vad_filter=vad, condition_on_previous_text=False, **careful, **hints)
         out = []
         for s in segments:
-            if not long and doubtful(s):
+            if not long and doubtful(s, hints.get("hotwords") or ""):
                 continue
             for w in s.words or []:
                 if w.probability >= 0.2:
@@ -501,7 +507,7 @@ def transcribe(video, audio=None, model_name=None):
                                        vad_filter=False, condition_on_previous_text=False, **careful, **hints)
         lines = []
         for s in segments:
-            if doubtful(s):
+            if doubtful(s, hints.get("hotwords") or ""):
                 continue
             lines.append([{"start": float(w.start), "end": float(w.end), "raw": w.word.strip(), "p": float(w.probability)}
                           for w in s.words or [] if w.probability >= 0.2])

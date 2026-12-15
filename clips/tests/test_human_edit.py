@@ -97,6 +97,17 @@ class Listening(Stubbed):
         self.assertEqual([w["raw"] for w in got], ["we", "won"])
 
 
+    def test_the_hint_names_read_back_over_quiet_are_left_out(self):
+        names = os.path.join(self.tmp.name, "names.txt")
+        with open(names, "w", encoding="utf-8") as f:
+            f.write("Skippy\nCal\nMigneato\n")
+        self.stub(shorts, CAPTION_NAMES=names)
+        read_back = segment([said(1.0, "Skippy,"), said(1.4, "Migneato,"), said(1.8, "Skippy,"), said(2.2, "Cal")])
+        real = segment([said(5.0, "Skippy,"), said(5.4, "get"), said(5.8, "in"), said(6.2, "the"), said(6.6, "car")])
+        got, _ = self.listen(lambda audio, vad: [read_back, real])
+        self.assertEqual([w["raw"] for w in got], ["Skippy,", "get", "in", "the", "car"])
+
+
 class Looks(unittest.TestCase):
     def test_each_clip_keeps_its_look_and_clips_differ(self):
         picks = {shorts.pick_look(f"https://clips.twitch.tv/Clip{i}") for i in range(40)}

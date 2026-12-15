@@ -87,7 +87,9 @@ def short_key(name, info):
 
 def edit_args(info):
     font = shorts.caption_font(info)
-    return opening_args(info.get("opening")) + (["--caption-font", font] if font != "Classic" else [])
+    look = shorts.parse_look(info.get("look"))
+    return (opening_args(info.get("opening")) + (["--caption-font", font] if font != "Classic" else [])
+            + (["--look", shorts.look_text(look)] if look else []))
 
 
 def opening_args(opening):

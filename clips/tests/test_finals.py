@@ -192,7 +192,7 @@ class MakingAVersion(Stubbed):
             got["level"] = level
             open(out, "w").close()
 
-        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic"):
+        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None):
             got.update(words=words, duration=duration, title=title, font=font)
             return ""
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None, "face": None})

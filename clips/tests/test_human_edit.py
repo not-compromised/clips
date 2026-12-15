@@ -171,6 +171,18 @@ class CaptionSize(unittest.TestCase):
         self.assertEqual(chunks, [["BIG", "SANTA'S"], ["BEEN"]])
         self.assertTrue(all(len(" ".join(c)) <= 13 for c in chunks))
 
+    def test_a_hyphen_inside_a_word_stays(self):
+        # 2026-12-15: "Uh-oh" was drawn UHOH and "Woo-hoo!" WOOHOO
+        self.assertEqual(shorts.clean_word("Uh-oh,"), "UH-OH")
+        self.assertEqual(shorts.clean_word("Woo-hoo!"), "WOO-HOO")
+        self.assertEqual(shorts.clean_word("-"), "")
+        self.assertEqual(shorts.clean_word("-oh,"), "OH")
+
+    def test_a_split_hyphenated_word_is_one_word_on_screen(self):
+        words = [{"start": 0, "end": 0.3, "raw": " non"}, {"start": 0.3, "end": 0.8, "raw": "-existent."}]
+        chunks = [[w["text"] for w in c] for c in shorts.chunk_words(words)]
+        self.assertEqual(chunks, [["NON-EXISTENT"]])
+
 
 class GameMoments(unittest.TestCase):
     def bang(self, at, seconds=30.0):

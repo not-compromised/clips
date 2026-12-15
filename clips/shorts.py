@@ -615,7 +615,10 @@ def plan_trim(audio, words, motion, duration):
 
 
 def clean_word(raw):
-    w = re.sub(r"[^\w'*]", "", raw.replace("’", "'"))
+    # A hyphen inside a word stays ("UH-OH", not "UHOH"); one at either end is the speech model's
+    # leftover and goes.
+    w = re.sub(r"[^\w'*-]", "", raw.replace("’", "'"))
+    w = re.sub(r"-{2,}", "-", w).strip("-")
     return censor(w).upper()
 
 
@@ -635,6 +638,10 @@ def chunk_words(words):
             # The speech model splits "y'all" into "y" + "'all": one word on screen. "'cause" and
             # "'em" are words of their own.
             cur[-1] = dict(cur[-1], text=cur[-1]["text"] + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
+            continue
+        if cur and w.get("piece") == cur[-1].get("piece") and w["raw"].strip().startswith("-"):
+            # "non" + "-existent" is one word on screen: NON-EXISTENT.
+            cur[-1] = dict(cur[-1], text=cur[-1]["text"] + "-" + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
             continue
         if cur:
             gap = w["start"] - cur[-1]["end"]

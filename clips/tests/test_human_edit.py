@@ -152,6 +152,15 @@ class Looks(unittest.TestCase):
         self.assertIn("Fill, purple-gold", app.edit_args(info))
 
 
+class CaptionSize(unittest.TestCase):
+    def test_three_long_words_are_split_so_the_caption_stays_big(self):
+        # 2026-12-15: "BIG SANTA'S BEEN" was drawn at 85 px, two thirds of the usual size
+        words = [{"start": t, "end": t + 0.25, "raw": w} for t, w in ((0, "big"), (0.3, "Santa's"), (0.6, "been"))]
+        chunks = [[w["text"] for w in c] for c in shorts.chunk_words(words)]
+        self.assertEqual(chunks, [["BIG", "SANTA'S"], ["BEEN"]])
+        self.assertTrue(all(len(" ".join(c)) <= 13 for c in chunks))
+
+
 class GameMoments(unittest.TestCase):
     def bang(self, at, seconds=30.0):
         audio = np.full(int(seconds * 16000), 0.01, np.float32)

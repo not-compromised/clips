@@ -27,7 +27,7 @@ What it needs:
 
 - Windows 10 or 11, and Python 3.12.
 - FFmpeg and yt-dlp: `winget install Gyan.FFmpeg yt-dlp.yt-dlp`.
-- About 2 GB of free memory while it makes a short. The speech model (Whisper large-v3-turbo) downloads into `clips/models` the first time.
+- About 2 GB of free memory while it makes a short. The speech models (Whisper large-v3 for captions, about 3 GB, and large-v3-turbo for long videos) download into `clips/models` the first time.
 
 ### Running it
 
@@ -86,4 +86,4 @@ The judging panel also has browser tests with simulated playback and saves. On W
 - `decisions/` says why it is built the way it is.
 - The reaction, audio and second caption pass code builds on the earlier experiment in `your-notes`.
 
-Bangers and Montserrat in `clips/assets` are under the SIL Open Font License (the two `-OFL.txt` files). The three Clips caption fonts are original designs drawn by `tools/draw_caption_fonts.py`. The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.
+Anton, Bangers and Montserrat in `clips/assets` are under the SIL Open Font License (the three `-OFL.txt` files). The three Clips caption fonts are original designs drawn by `tools/draw_caption_fonts.py`. The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.

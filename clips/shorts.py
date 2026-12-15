@@ -617,7 +617,8 @@ GLUED = {"'ALL", "'S", "'RE", "'VE", "'LL", "'D", "'T", "'M"}
 
 
 def chunk_words(words):
-    """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them."""
+    """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them; at most 13
+    letters, so a caption stays big (since 2026-12-15: 18 letters drew three words small)."""
     chunks, cur = [], []
     for w in words:
         text = clean_word(w["raw"])
@@ -634,7 +635,7 @@ def chunk_words(words):
             ended = cur[-1]["raw"].endswith((".", "?", "!"))
             chars = sum(len(x["text"]) + 1 for x in cur) + len(text)
             cut = w.get("piece", 0) != cur[-1].get("piece", 0)  # never one caption across a cut
-            if len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 18:
+            if len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 13:
                 chunks.append(cur)
                 cur = []
         cur.append(item)

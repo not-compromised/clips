@@ -74,6 +74,8 @@ They need no internet, FFmpeg or speech model. GitHub runs them on Windows on ev
 
 The judging panel also has browser tests with simulated playback and saves. On Windows with Edge installed, run `clips\.venv\Scripts\python.exe -m pip install playwright==1.65.0` and then `clips\.venv\Scripts\python.exe tools\test_judging.py`. On Linux, install Chromium first with `python -m playwright install chromium` in the same environment.
 
+The separate comparison website has its own [setup and test guide](review/README.md). With Node 22.13 or newer, FFmpeg, Python, Playwright and Chromium, run `node --test review/server.test.mjs` and `python review/check_browser.py`. The browser check makes temporary test patterns and simulates two reviewers.
+
 ## Optional parts
 
 - **T3 Code.** Long videos, A/B re-edits and "Work on it in T3" wake a T3 Code task through a webhook link. Each link is kept in Windows Credential Manager (`stream-clips-t3-drop`, `stream-clips-t3-reedit`, `stream-clips-t3-talk`), never in a file. Without them, those buttons say the link is missing and everything else works. The task prompts are in `tools/`.

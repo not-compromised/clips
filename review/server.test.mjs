@@ -82,3 +82,21 @@ test('an accidental link to another file is never served', t => {
   symlinkSync('reviews.json', join(folder, 'gameplay.mp4'))
   assert.throws(() => reviewServer(folder, origin, users), /MP4/)
 })
+
+test('query strings, ordinary JSON charset and unsupported ranges work with a shared link', async t => {
+  const { send, path, studies } = await start(t, fixture(t))
+  const src = studies[0].cuts[0].src
+  const note = JSON.stringify({ request: randomUUID(), at: 0, kind: 'A', body: '' })
+  assert.deepEqual([
+    (await send('/?ref=clip')).status,
+    (await send(src, {range: 'items=0-1'})).status,
+    (await send(src, {range: 'bytes=0-1,4-5'})).status,
+    (await send(path, {'content-type': 'application/json; charset=utf-8'}, note)).status
+  ], [200, 200, 200, 200])
+})
+
+test('invalid review entries name the missing fields', t => {
+  const folder = fixture(t)
+  writeFileSync(join(folder, 'reviews.json'), JSON.stringify([{title: 'Test', question: 'What?', seconds: 8}]))
+  assert.throws(() => reviewServer(folder, origin, users), /two cuts/)
+})

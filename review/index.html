@@ -12,7 +12,7 @@
   <div class="heading">
     <h1 id="title">Opening review…</h1>
     <select id="library" aria-label="Switch comparison" hidden></select>
-    <button id="share">Copy moment link</button>
+    <button id="share" disabled>Copy moment link</button>
   </div>
   <p id="problem" role="alert"></p>
   <div class="workspace" hidden>
@@ -35,10 +35,10 @@
       <form>
         <h2>Feedback <span id="stamp"></span></h2>
         <div id="kinds" role="group" aria-label="Feedback type">
-          <button type="button" data-kind="A">Prefer A</button>
-          <button type="button" data-kind="B">Prefer B</button>
+          <button type="button" data-kind="A" aria-pressed="false">Prefer A</button>
+          <button type="button" data-kind="B" aria-pressed="false">Prefer B</button>
           <button type="button" data-kind="issue" aria-pressed="true">Issue</button>
-          <button type="button" data-kind="idea">New idea</button>
+          <button type="button" data-kind="idea" aria-pressed="false">New idea</button>
         </div>
         <textarea maxlength="500" rows="2" required aria-label="Note" placeholder="What did you notice here?"></textarea>
         <div class="send"><small>Only shared here. No change to Clips.</small><button id="save" disabled>Add note</button></div>

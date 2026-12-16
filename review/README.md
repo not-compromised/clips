@@ -19,4 +19,4 @@ Run `node review/server.mjs /path/to/private-folder` from the project root. The 
 ## Check
 
 - Run `node --test review/server.test.mjs` for access, seeking, retry, persistence and revision isolation checks.
-- With Playwright and Chromium from the project's browser test setup, run `python review/check_browser.py /path/to/example-media` from a scratch directory containing the review folder. It copies just the example files into a temporary room, simulates two reviewers and saves desktop and mobile captures in the working directory. Use only synthetic demo data.
+- With Playwright and Chromium from the project's browser test setup, and FFmpeg installed, run `python review/check_browser.py`. It generates three test patterns in a temporary folder, chooses an unused loopback port and simulates two reviewers. To capture the example comparison instead, pass a directory containing the three named synthetic MP4s as the last argument. This saves desktop and mobile captures in the working directory.

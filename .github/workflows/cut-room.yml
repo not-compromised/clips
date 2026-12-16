@@ -1,0 +1,31 @@
+name: cut room
+
+on:
+  pull_request:
+    paths:
+      - 'review/**'
+      - '.github/workflows/cut-room.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.23.4"
+      - run: node --test review/server.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install playwright==1.65.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python review/check_browser.py

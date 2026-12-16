@@ -13,9 +13,11 @@ function catalog(folder) {
   const media = new Map()
   const studies = JSON.parse(readFileSync(join(folder, 'reviews.json'), 'utf8')).map(study => {
     const { title, question, seconds, cuts, cues } = study
-    if (!title || !question || !(Number.isFinite(seconds) && seconds > 0 && seconds <= 180)
-        || cuts.length !== 2 || !cues.every(c => c.label && Number.isFinite(c.at) && c.at >= 0 && c.at < seconds))
-      throw Error('Expected two cuts and cue times within the comparison')
+    if (!title || !question) throw Error('Each comparison needs a title and question')
+    if (!Array.isArray(cuts) || cuts.length !== 2) throw Error('Expected two cuts')
+    if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 180) throw Error('Expected up to 180 seconds')
+    if (!Array.isArray(cues) || !cues.every(c => c?.label && Number.isFinite(c.at) && c.at >= 0 && c.at < seconds))
+      throw Error('Expected labelled cues within the comparison')
     const videos = cuts.map(({ file, name, revision }) => {
       if (!/^[a-z0-9_-]+\.mp4$/i.test(file) || !name || !revision) throw Error('Invalid cut')
       const path = join(folder, file)
@@ -36,10 +38,10 @@ function catalog(folder) {
 
 function video(req, res, bytes) {
   const range = req.headers.range
-  if (!range) return res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes)
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
-  const start = match?.[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match?.[2]))
-  const end = match?.[1] && match[2] ? Math.min(bytes.length - 1, Number(match[2])) : bytes.length - 1
+  if (!match || (!match[1] && !match[2])) return res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes)
+  const start = match[1] ? Number(match[1]) : Math.max(0, bytes.length - Number(match[2]))
+  const end = match[1] && match[2] ? Math.min(bytes.length - 1, Number(match[2])) : bytes.length - 1
   if (!(start >= 0 && start <= end))
     return res.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length }).end()
   res.writeHead(206, { 'Content-Range': 'bytes ' + start + '-' + end + '/' + bytes.length,
@@ -68,8 +70,8 @@ export function reviewServer(folder, origin, reviewers) {
     const fail = code => res.writeHead(code).end()
     const json = obj => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(obj))
     const author = reviewers.get(req.headers['tailscale-user-login'])
-    if (!author || req.headers.host !== site.host || (req.headers.origin && req.headers.origin !== origin)) return fail(403)
-    const path = req.url
+    if (!author || req.headers.host !== site.host || (req.headers.origin && req.headers.origin !== site.origin)) return fail(403)
+    const path = req.url.split('?', 1)[0]
     const read = req.method === 'GET' || req.method === 'HEAD'
     if (read && assets.has(path)) {
       const [bytes, mime] = assets.get(path)
@@ -86,7 +88,7 @@ export function reviewServer(folder, origin, reviewers) {
     try {
       if (!read) {
         if (req.method !== 'POST') return fail(405)
-        if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') return fail(403)
+        if (req.headers.origin !== site.origin || req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return fail(403)
         const chunks = []
         let size = 0
         for await (const chunk of req) {
@@ -107,6 +109,7 @@ export function reviewServer(folder, origin, reviewers) {
       fail(500)
     }
   })
+  if (origin === 'http://127.0.0.1:0') server.once('listening', () => { site.port = server.address().port })
   server.on('close', () => db.close())
   return server
 }
@@ -115,5 +118,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077)
   const folder = resolve(process.argv[2])
   const { origin, reviewers } = JSON.parse(readFileSync(join(folder, 'access.json'), 'utf8'))
-  reviewServer(folder, origin, new Map(Object.entries(reviewers))).listen(3968, '127.0.0.1')
+  const server = reviewServer(folder, origin, new Map(Object.entries(reviewers)))
+  const port = origin === 'http://127.0.0.1:0' ? 0 : 3968
+  server.listen(port, '127.0.0.1', () => console.log(server.address().port))
 }

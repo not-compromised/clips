@@ -10,7 +10,7 @@ window.onhashchange = () => location.reload()
 const labels = { A: 'Prefers A', B: 'Prefers B', issue: 'Issue', idea: 'New idea' }
 let kind = 'issue'
 let study, endpoint, pending, lastId = -1
-let playing = false, ready = false
+let playing = false, ready = false, frame, attempt = 0
 
 async function api(url, init) {
   const response = await fetch(url, init)
@@ -29,10 +29,16 @@ function clock() {
   $('#stamp').textContent = time(+seek.value)
 }
 
-function pause() {
-  playing = false
+function hold() {
+  attempt++
   a.pause()
   b.pause()
+}
+
+function pause() {
+  playing = false
+  cancelAnimationFrame(frame)
+  hold()
   play.textContent = '▶ Play both'
 }
 
@@ -45,25 +51,39 @@ function jump(t) {
 function tick() {
   if (!playing) return
   if (a.ended || b.ended || a.currentTime >= study.seconds) return jump(study.seconds)
-  if (!b.seeking && Math.abs(a.currentTime - b.currentTime) > .09) b.currentTime = a.currentTime
+  frame = requestAnimationFrame(tick)
   clock()
-  requestAnimationFrame(tick)
+  if ([a, b].some(v => v.seeking || v.readyState < v.HAVE_FUTURE_DATA)) {
+    if (!a.paused || !b.paused) hold()
+    return
+  }
+  if (Math.abs(a.currentTime - b.currentTime) > .09) {
+    hold()
+    b.currentTime = a.currentTime
+    return
+  }
+  if (!a.paused && !b.paused) return
+  const run = ++attempt
+  Promise.all([a.play(), b.play()]).catch(() => {
+    if (run !== attempt) return
+    pause()
+    $('#problem').textContent = 'Could not play both cuts. Check the media and retry.'
+  })
 }
 
-play.onclick = async () => {
+for (const video of [a, b]) {
+  video.onwaiting = video.onseeking = () => {
+    if (playing) hold()
+  }
+}
+
+play.onclick = () => {
   if (playing) return pause()
   if (a.ended || b.ended || a.currentTime >= study.seconds - .02) jump(0)
+  if ($('#problem').textContent.startsWith('Could not play')) $('#problem').textContent = ''
   playing = true
   play.textContent = 'Ⅱ Pause'
-  try {
-    await Promise.all([a.play(), b.play()])
-    tick()
-  } catch {
-    if (playing) {
-      pause()
-      $('#problem').textContent = 'Could not play both cuts. Check the media and retry.'
-    }
-  }
+  tick()
 }
 seek.oninput = () => jump(+seek.value)
 $('#share').onclick = async () => {

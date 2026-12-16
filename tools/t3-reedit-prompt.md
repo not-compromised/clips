@@ -15,6 +15,8 @@ Where things are (use these full paths; this run may start in a git worktree):
    - what is said, with times: PROGRAM transcript "WORK\<id>.mp4" "WORK\<id>.txt"
    - the program's own captions: PROGRAM words "WORK\<id>.mp4" "WORK\<id>.words.json"
    - pictures: a contact sheet, e.g. ffmpeg -i "WORK\<id>.mp4" -vf "fps=1,scale=480:-1,tile=6x5" -frames:v 1 "WORK\<id>.jpg", then closer sheets (fps=4) around the moments that matter. Look at them. Look at the short itself too (SHORTS\<name>): the note is about that version.
+   Use the transcript and nearby frames to find the setup, payoff and response. Compare a question, stakes, a glimpse of the action and a straight opening. Avoid giving away a punchline. Keep a quiet beat when it makes the reaction land. Check the game frame before aiming a zoom at a moving player, vehicle, collision or HUD change. Do not infer a speaker from a mixed track alone.
+   On a plan, optional `profile` is separate from `style`. Gameplay gives the game more height, Cinematic and Storytime ease into face zooms. The other profiles are Classic, Chaos and Comedy. Specify `look`, `colours`, `caption_font`, `keep`, `hook`, `emphasis` and `level_audio` for the desired treatment. A timed word can set `accent` true for a punchline, `lift` true to move off the game action, or `speaker` to Me or Chat when verified. Respect the person's choices. The app's private cut previews are separate from these judging rounds.
 5. Pick two different styles from these (the program refuses any other name):
    - "Teaser first": opens on the best moment for 1.5-3 s, then plays from the build-up.
    - "Straight in": no teaser; starts right where the action starts.

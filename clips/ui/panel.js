@@ -57,6 +57,9 @@ function talkRow(it) {
 function judgeBox(it) {
   const v = it.version > 1 ? ` · version ${it.version}` : "";
   return `<div class="box judge">
+    ${it.version === 1 && (it.info.source || it.info.url) && !Object.keys(it.posted || {}).length ?
+      `<div class="row ends"><button class="btn" data-act="experiment">${it.offlineCut === "Ready" ? "Compare full cut" : "Try another cut…"}</button>
+      <span class="hint">${esc(it.offlineCut || "Your original stays saved")}</span></div>` : ""}
     <h3>Judge it${v}<span class="keytip">keys 1–9, 0 = 10 · ↑ ↓ row</span></h3>
     <div class="scores">${scoreRows(it.scores)}</div>
     <div class="finish">${noteBox(it.note)}<button class="btn primary wide" data-act="changes" aria-disabled="${!allScored(it) || !(it.note || "").trim()}">${esc(sendLabel(it))}</button></div>
@@ -184,7 +187,7 @@ function fixBox(it) {
   const off = busy ? `disabled title="Being remade now"` : "";
   const whole = (info.trimmed || "").startsWith("off");
   const inside = `
-    ${it.version > 1 ? `<span class="hint">This version was made by T3 from your notes, so its big text and cuts can't be changed here. Write what to change in the note and send it for changes.</span>` : can ? `<div class="flabel">Big text on the video <span><span class="long">first 3 seconds · a change remakes it</span><span class="short">a change remakes it</span></span></div>
+    ${it.version > 1 ? `<span class="hint">This version was made from an edit plan, so its big text and cuts can't be changed here. Write what to change in the note and send it for changes.</span>` : can ? `<div class="flabel">Big text on the video <span><span class="long">first 3 seconds · a change remakes it</span><span class="short">a change remakes it</span></span></div>
     <form class="row field retitle"><input class="grow" data-field="newtitle" maxlength="60" value="${esc(info.title || "")}" placeholder="None yet: type some" aria-label="Big text on the video">
       <button class="btn" ${off || 'aria-disabled="true"'}>${info.title ? "Change it" : "Add it"}</button>${
         info.title ? `<button type="button" class="btn" data-act="untitle" ${off}>${sure === it.key ? "Yes, remove it" : "Remove"}</button>` : ""}</form>` : `<span class="hint">No Twitch link or source file to remake this one from.</span>`}
@@ -292,7 +295,7 @@ function renderShort(force) {
   const busy = job(it.key);
   $("veil").textContent = busy ? `Remaking this short: ${busy.line}. This is still the old one.` : "";
   const sig = JSON.stringify([armed && armed.key === it.key ? armed.label : "", it.key, it.name, it.file, it.sent, it.posted, it.info, it.reedit, it.talk, it.pair && it.pair.map(p => [p.name, full(p.scores)]),
-    it.changes, it.rounds.length, finishing === it.key, side, !!busy, where(it), scoresOpen === it.key, it.seconds, panelError, sure, fixOpen === it.key,
+    it.offlineCut, it.changes, it.rounds.length, finishing === it.key, side, !!busy, where(it), scoresOpen === it.key, it.seconds, panelError, sure, fixOpen === it.key,
     it.sent ? redCopy(it) : ""]);  // the red moves on when a copy is done, back when its words change
   if (!force && sig === shownSig) return;
   const typing = !force && $("panel").contains(document.activeElement) && document.activeElement.matches("input,textarea")
@@ -315,7 +318,7 @@ function renderShort(force) {
     <div class="meta"><span class="place">${STEP[where(it)]}${at ? ` · ${at}` : ""}</span><span>${esc(meta || it.name)}</span>${missing}${
       it.sent ? `<span class="chip ov">Overall ${esc((it.finalScores.Overall || it.scores.Overall) ?? "–")}</span>` : ""}${
       more ? `<details class="said" ${saidOpen ? "open" : ""}><summary><span class="long">All that is said</span><span class="short">What's said</span></summary><p>“${esc(said(it))}”</p></details>` : ""}${
-      !it.pair && it.version > 1 && changesList(info).length ? `<details class="said" ${roomy() ? "open" : ""}><summary><span class="long">What T3 changed</span><span class="short">Changes</span> (${changesList(info).length})</summary><ul class="changes">${changesList(info).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>` : ""}</div>
+      !it.pair && it.version > 1 && changesList(info).length ? `<details class="said" ${roomy() ? "open" : ""}><summary><span class="long">${info.profile ? "What changed" : "What T3 changed"}</span><span class="short">Changes</span> (${changesList(info).length})</summary><ul class="changes">${changesList(info).map(c => `<li>${esc(c)}</li>`).join("")}</ul></details>` : ""}</div>
     <p class="next"><b class="lead">Next:</b> ${nextLine(it)}</p></div>`;
   const main = it.sent || it.changes ? "" : it.pair ? " · <kbd>⏎</kbd><kbd>⏎</kbd> keep" : finishing === it.key ? " · <kbd>⏎</kbd> done" : ` · <kbd>Ctrl</kbd><kbd>⏎</kbd> send<span class="long"> from the note</span>`;
   const keys = `<span class="hint keys"><span class="kall"><kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> 3 s · <kbd>J</kbd><kbd>K</kbd> next, back${it.sent ? "" : `<span class="long"> · <kbd>Esc</kbd> leaves a box</span>`}${main}</span><span class="escnote">${noteTip(it)}</span></span>`;

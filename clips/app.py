@@ -8,6 +8,7 @@ import html
 import http.server
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import shutil
@@ -22,6 +23,8 @@ import uuid
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import shorts  # noqa: E402
+import compare  # noqa: E402
+import editor  # noqa: E402
 import updates  # noqa: E402
 
 TASK = "Inviser clip watcher"
@@ -493,10 +496,18 @@ class VideoHandler(http.server.BaseHTTPRequestHandler):
         if m:
             self.send_thumb(os.path.join(thumb_dir(), m.group(1)))
             return
-        if "/" in name or "\\" in name or not name.lower().endswith(".mp4"):
+        preview = re.fullmatch(r"cuts/([a-f0-9]{24})/((?:source|[a-f0-9]{16})\.mp4)", name)
+        if preview:
+            try:
+                path = compare.media(Path(shorts.OUT_DIR) / "cut previews" / preview[1], preview[2])
+            except ValueError:
+                self.send_error(404)
+                return
+        elif "/" in name or "\\" in name or ":" in name or not name.lower().endswith(".mp4"):
             self.send_error(404)
             return
-        path = os.path.join(shorts.OUT_DIR, name)
+        else:
+            path = os.path.join(shorts.OUT_DIR, name)
         if not os.path.isfile(path):
             self.send_error(404)
             return
@@ -548,7 +559,7 @@ def start_video_server():
 
 
 # The sentences the program writes on purpose. Anything else stays in the log.
-OWN_REASONS = ("Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
+OWN_REASONS = ("The source changed", "Choose a local file", "Try again when Twitch", "Choose a horizontal source", "this short has no", "This short changed", "Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
                "Choose a moment after the opening", "There isn't room for a teaser",
                "a moment must be", "the new short was made, but", "Windows wouldn't start")
 
@@ -612,6 +623,15 @@ class Api:
                 "fresh": not s and (dt.datetime.now() - made) < dt.timedelta(hours=24),
                 "reedit": None, "talk": None,
             })
+            if info.get("preview"):
+                try:
+                    here = compare.folder(path)
+                    item["offlineCut"] = ("Ready" if (here / "preview.json").exists() else
+                                          "Will retry" if (here / "retry.json").exists() else
+                                          "Waiting for offline check" if (here / "queued.json").exists()
+                                          else "Full edit not queued")
+                except (ValueError, OSError):
+                    item["offlineCut"] = "Source unavailable"
             found[key] = item
         # By the clip's own date, so a remade short keeps its place in the list.
         items = sorted(found.values(), key=lambda i: (i["info"].get("date") or i["made"][:10], i["key"]), reverse=True)
@@ -671,6 +691,151 @@ class Api:
         return {"label": label, "name": name, "path": os.path.abspath(path), "info": info,
                 "file": f"http://127.0.0.1:{VIDEO_PORT}/" + urllib.parse.quote(name) + f"?v={st.st_mtime_ns}",
                 "thumb": thumb, "seconds": seconds, "scores": judging.get("scores", {}), "note": judging.get("note", "")}
+
+    def stream_editing(self, mode=None):
+        state = Path(SCORES).parent
+        if mode is not None:
+            if mode not in compare.MODES:
+                return {"ok": False, "error": "Choose a stream mode."}
+            with _lock:
+                compare.write(state / "stream-editing.json", {"mode": mode})
+        return {"ok": True, "mode": compare.mode(state)}
+
+    def cut_preview(self, name, action="open", payload=None):
+        """An experiment has its own files and feedback. Only 'use' publishes a new version."""
+        try:
+            return self._cut_preview(name, action, payload or {})
+        except (OSError, ValueError, KeyError, TypeError, StopIteration, IndexError) as exc:
+            return {"ok": False, "error": str(exc) or "Reopen the comparison and check the settings."}
+
+    def _cut_preview(self, name, action, payload):
+        if not name or name != os.path.basename(name) or ":" in name or name.endswith(".part.mp4"):
+            return dict(self.GONE)
+        info = self._txt(name)
+        key = short_key(name, info)
+        path = Path(shorts.OUT_DIR) / name
+        directory = compare.folder(path)
+        history = Path(SCORES).with_name("cut-choices.json")
+        root = f"http://127.0.0.1:{VIDEO_PORT}/cuts/{directory.name}/"
+        with _lock:
+            data = compare.read(directory / "analysis.json")
+            preview = compare.read(directory / "preview.json")
+            scores = load_scores()
+            entry = scores.get(key, {})
+            if (
+                shorts.version_of(info) != (1, "")
+                or entry.get("sent")
+                or entry.get("changes")
+                or entry.get("posted")
+                or self._gone(key, name, "", entry)
+                or any(
+                    e.get("key") == key and e.get("status") in ("sent", "working", "waiting")
+                    for e in load_reedits()
+                )
+            ):
+                return {"ok": False, "error": "Choose an unposted first cut with no re-edit in progress."}
+            if action != "open" and payload.get("id") != directory.name:
+                return dict(self.GONE)
+            running = next(
+                (dict(j, id=i) for i, j in _jobs.items() if j["key"] == key and j["state"] == "running"), None
+            )
+            if action == "open":
+                choices = compare.read(history, {})
+                if preview and not compare.media(directory, preview["name"]).is_file():
+                    preview = None
+                if data and not compare.media(directory, "source.mp4").is_file():
+                    data = None
+                if preview:
+                    preview["file"] = root + preview["name"]
+                return dict(
+                    ok=True,
+                    id=directory.name,
+                    data=data,
+                    source=root + "source.mp4",
+                    preview=preview,
+                    vote=choices.get(directory.name),
+                    running=running,
+                    tips=compare.recommendations(choices, scores),
+                    record=compare.results(choices),
+                    profiles=editor.PROFILES,
+                    fonts=list(shorts.CAPTION_FONTS),
+                    looks=list(shorts.TITLE_LOOKS),
+                    colours=list(shorts.COLOURWAYS),
+                )
+            if running:
+                return {"ok": False, "error": "Wait for the current edit to finish."}
+            if action == "remember":
+                compare.remember(Path(SCORES).with_name("caption names.txt"), payload["word"])
+                return {"ok": True}
+            if action in ("vote", "use"):
+                if not preview or preview["name"] != payload.get("preview"):
+                    return dict(self.GONE)
+                choices = compare.read(history, {})
+                if action == "vote":
+                    ratings = payload["ratings"]
+                    if payload["pick"] not in ("A", "B") or not all(
+                        type(ratings[side].get(c)) is int and 1 <= ratings[side][c] <= 10
+                        for side in ("A", "B")
+                        for c in CATEGORIES
+                    ):
+                        raise ValueError("Score all six rows for both cuts first.")
+                    opts = preview["options"]
+                    choices[directory.name] = dict(
+                        pick=payload["pick"],
+                        ratings=ratings,
+                        preview=preview["name"],
+                        why=str(payload.get("why", ""))[:400],
+                        seconds=preview["seconds"],
+                        choices={
+                            "Style": opts["profile"],
+                            "Opening": opts["opening"],
+                            "Font": preview["font"],
+                            "Look": preview["look"],
+                            "Zooms": opts.get("density"),
+                        },
+                    )
+                    compare.write(history, choices)
+                    return {"ok": True}
+                vote = choices.get(directory.name, {})
+                if vote.get("pick") != "B" or vote.get("preview") != preview["name"]:
+                    raise ValueError("Compare both cuts and choose B first.")
+                if entry.get("final_scores"):
+                    raise ValueError("This cut already has Finished scores. Keep it and the preview separate.")
+                source = compare.media(directory, preview["name"])
+                other = read_txt(str(source.with_suffix(".txt")))
+                if short_key(name, other) != key or shorts.version_of(other) != (2, ""):
+                    return dict(self.GONE)
+                dest = Path(shorts.unique_path(shorts.OUT_DIR, shorts.base_name(name) + " v2", ".mp4"))
+                # The app only sees complete videos. Never replace an existing file.
+                side = dest.with_suffix(".txt")
+                with side.open("xb") as out:
+                    try:
+                        out.write(source.with_suffix(".txt").read_bytes())
+                    except OSError:
+                        out.close()
+                        side.unlink(missing_ok=True)
+                        raise
+                try:
+                    os.link(source, dest)
+                except OSError:
+                    side.unlink(missing_ok=True)
+                    raise
+                return {"ok": True, "name": dest.name}
+        if action not in ("prepare", "render"):
+            raise ValueError("Unknown comparison action.")
+        args = [*SHORTS, "compare", str(path), directory.name]
+        if TRIAL:
+            args.append("--trial")
+        if action == "render":
+            options = payload["options"]
+            plan = editor.make_plan(data, options)
+            shorts.check_plan(plan, info, 2, "")
+            shorts.plan_pieces(plan, data["duration"])
+            token = uuid.uuid4().hex
+            compare.write(directory / (token + ".json"), options)
+            args += ["--request", token]
+        label = "Check captions and openings" if action == "prepare" else "Render comparison"
+        return {"ok": True, "job": self._job(label, args, key=key)}
 
     def set_watcher(self, on):
         if TRIAL:

@@ -26,7 +26,7 @@ def outlined_text(grey):
     return np.where(letters, 0, 255).astype("uint8")
 
 
-def read_screen_text(video):
+def read_screen_text(video, require_engine=False):
     """[(seconds, text)] of what is written where game subtitles sit. Empty if Windows can't read."""
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
@@ -35,6 +35,8 @@ def read_screen_text(video):
 
     engine = OcrEngine.try_create_from_language(Language("en-US"))
     if engine is None:
+        if require_engine:
+            raise RuntimeError("Windows English OCR unavailable")
         return []
 
     async def read(img):

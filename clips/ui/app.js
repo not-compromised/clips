@@ -231,7 +231,8 @@ function put(id, html) {
 
 // The installed build carries its own notes, so they work offline after an automatic restart.
 const highlights = [
-  "See the version you’re running and any update waiting to install.",
+  "Try another cut compares a new edit with the original. Keep either one.",
+  "In Activity, choose how much editing to do while live. Full quality stays on by default.",
   "On a first cut, pause and choose More → Open from here to start with a three-second teaser.",
   "Try Apex, Mochi or Respawn under Caption font. Press M to leave a timed note."
 ];
@@ -295,6 +296,7 @@ function renderActivity() {
     ${S.installedVersion ? `<section class="news"><h3>What’s new in Clips ${esc(S.installedVersion)}</h3>
       <ul>${highlights.map(line => `<li>${esc(line)}</li>`).join("")}</ul></section>` : ""}
     <p>${esc(watcherSentence())}</p>
+    <button class="btn" data-mode="open">Editing while live…</button>
     ${drops && (S.drops || []).some(d => again(d)) ? `<h3>Long videos</h3>${drops}` : ""}
     <h3>What happened lately</h3>
     <ul>${S.log.length ? [...S.log].reverse().map(l => `<li>${esc(l)}</li>`).join("") : "<li>Nothing yet.</li>"}</ul>
@@ -608,6 +610,7 @@ async function changeFont(it, font) {
 }
 
 const ACTS = {
+  experiment: it => cuts.open(it),
   changes: it => sendChanges(it),
   finishing: it => { finishing = it.key; cur = firstUnscored(it); renderShort(true); },
   cancelFinish: it => { finishing = null; cur = firstUnscored(it); renderShort(true); },
@@ -868,7 +871,8 @@ $("activityBtn").onclick = e => { e.stopPropagation(); showActivity($("activity"
 $("activity").addEventListener("click", async e => {
   e.stopPropagation();
   const d = e.target.dataset;
-  if (d.act) { headerAct(d.act); showActivity(false); }
+  if (d.mode) { showActivity(false); cuts.mode(); }
+  else if (d.act) { headerAct(d.act); showActivity(false); }
   else if (d.resend) {
     e.target.disabled = true;
     const said = await api().resend_drop(d.resend);
@@ -976,6 +980,7 @@ $("choose").onclick = async () => window.dropped(await api().choose_files($("mkT
 
 // Keys, for judging without the mouse. Never while typing in a box.
 document.addEventListener("keydown", e => {
+  if ($("cuts")?.open) return;
   if (e.key === "Escape") {
     if (armed) { armed = null; renderShort(false); }  // Esc lets go of a pick waiting for its second press
     const inBox = document.activeElement && document.activeElement !== document.body;

@@ -13,6 +13,12 @@ The app was built for the Twitch channel inviserlive and copied here from that s
 - On a first cut, pause at the moment you want viewers to see first. Choose **More → Open from here**. Clips remakes the short with a three-second teaser and keeps the original ending. **Remove teaser** restores the straight opening.
 - Clips looks for reactions, evens out speech and checks for missed lines even during a stream. It runs at the lowest priority while live. **No captions** flags a short or side where no speech was found.
 
+### Compare an optional edit
+
+In **To judge**, open **Try another cut** on a first cut. While offline, check the words, audition an opening, or point a zoom at the game. **Make comparison** renders B beside the existing A. Play either one, then score both and save a preference. Only **Use B as version 2** adds the new cut to judging. Closing the comparison leaves the original in place. A re-edit already with T3 keeps its own A/B flow.
+
+**Activity → Editing while live** offers Full quality (default), Performance and Balanced. Lighter cuts get a full alternative on an offline watcher check. With the watcher off, choose **Check Twitch now** while offline.
+
 ## Installing it
 
 `Clips-win-Setup.exe`, from this repository's GitHub releases, installs Clips for one Windows user. It needs no admin rights and nothing else installed first: Python, FFmpeg and yt-dlp come inside. The program goes in `%LOCALAPPDATA%\Clips`. The judging, log and speech model go in `%LOCALAPPDATA%\Clips data`, which updates and uninstalling leave alone.

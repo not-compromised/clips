@@ -32,6 +32,8 @@ sys.path.insert(0, HERE)
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import camfind  # noqa: E402
+import compare  # noqa: E402
+import editor  # noqa: E402
 import emphasis  # noqa: E402
 import gametext  # noqa: E402
 
@@ -249,7 +251,7 @@ def read_txt(path):
                        ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
                        ("Changes", "changes"), ("Caption font", "caption_font"), ("Look", "look"), ("Hook", "hook"), ("Opening", "opening"),
-                       ("Timeline", "timeline")):
+                       ("Timeline", "timeline"), ("Preview", "preview"), ("Edit profile", "profile")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
             info[field] = m.group(1).strip()
@@ -456,7 +458,7 @@ def doubtful(segment, names=""):
 CHUNK = 8.0  # seconds a piece, when speech-to-text cannot time a whole clip's words at once
 
 
-def in_chunks(listen, audio, seconds=CHUNK):
+def in_chunks(listen, audio, seconds=CHUNK, audit=None):
     """`listen` over short pieces of the audio, times moved back into place. faster-whisper sometimes
     fails to time the words of one stretch (IndexError in find_alignment); on 2026-12-15 that threw
     away a whole second listen on three clips of eight, and their captions only started halfway."""
@@ -468,6 +470,8 @@ def in_chunks(listen, audio, seconds=CHUNK):
         try:
             got = listen(part)
         except IndexError:
+            if audit is not None:
+                audit["warnings"].append(f"Could not time words at {i / 16000:.1f} s. Check this stretch.")
             continue  # only this piece goes without captions
         at = i / 16000
         for item in got:
@@ -478,7 +482,7 @@ def in_chunks(listen, audio, seconds=CHUNK):
     return out
 
 
-def transcribe(video, audio=None, model_name=None):
+def transcribe(video, audio=None, model_name=None, audit=None, quick=False, names_path=None):
     from faster_whisper import WhisperModel
     if audio is None:
         audio = decode_audio(video)
@@ -491,10 +495,12 @@ def transcribe(video, audio=None, model_name=None):
     except Exception as e:  # not downloaded and no internet: the faster model still makes captions
         if name == WHISPER_MODEL:
             raise
+        if audit is not None:
+            audit["warnings"].append("The careful speech model was unavailable. Used the faster model.")
         log(f"  could not load {name} ({e.__class__.__name__}), using {WHISPER_MODEL}")
         model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
                              download_root=MODELS)
-    names = None if long else caption_names()
+    names = None if long else (caption_names(names_path) if names_path else caption_names())
     hints = {"hotwords": names} if names else {}
     careful = {} if long else {"beam_size": 5}
 
@@ -545,7 +551,7 @@ def transcribe(video, audio=None, model_name=None):
             return words_spread(part)
 
     tries = [lambda: words_from(True), lambda: words_from(False), words_spread] if long else [
-        lambda: words_from(True), lambda: in_chunks(recover_piece, audio)]
+        lambda: words_from(True), lambda: in_chunks(recover_piece, audio, audit=audit)]
     for attempt in tries:
         try:
             heard = attempt()
@@ -555,16 +561,20 @@ def transcribe(video, audio=None, model_name=None):
     else:
         heard = []
     # Long recordings are scanned once for candidate moments. Recheck only the selected clips.
-    if long or not audio.any():
+    if long or quick or not audio.any():
         return heard
     try:
         try:
             other = without_filter()
         except IndexError:
-            other = in_chunks(without_filter, audio)
+            other = in_chunks(without_filter, audio, audit=audit)
     except (IndexError, RuntimeError) as exc:
+        if audit is not None:
+            audit["warnings"].append("Second listen failed. Check the full transcript.")
         log(f"  second listen failed ({type(exc).__name__}), keeping the first captions")
         return heard
+    if audit is not None:
+        audit["other"] = [word for line in other for word in line]
     merged, added = fill_gaps(heard, other)
     if added:
         log(f"  captions: the second listen added {len(added)} missed words")
@@ -652,7 +662,8 @@ def chunk_words(words):
         if cur:
             gap = w["start"] - cur[-1]["end"]
             ended = cur[-1]["raw"].rstrip().endswith((".", "?", "!"))
-            cut = w.get("piece", 0) != cur[-1].get("piece", 0)
+            cut = (w.get("piece", 0) != cur[-1].get("piece", 0)
+                   or w.get("speaker") != cur[-1].get("speaker"))
             hyphen = w["raw"].strip().startswith("-")
             if not (cut or ended or gap > 0.6) and (hyphen or text in GLUED):
                 previous = cur.pop()
@@ -882,7 +893,7 @@ def tag_events(marks, look, ev, slide_at=None):
         ev(2, text_at, b, "Tag", r"{\q2\pos(%d,%d)%s}%s" % (W // 2 + (8 if dark_tab else 0), y, fade, TAG_TEXT))
 
 
-def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None):
+def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None, seam=TAG_Y):
     look = check_look(look) if look else ("Shadow", "red-yellow")
     family, highlight, ink, shadow, border, depth = CAPTION_FONTS[font]
     if font == "Classic":  # the lit word takes the short's accent colour
@@ -925,11 +936,11 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=No
         if b <= a:
             continue
         if a > at:
-            marks.append((at, a, TAG_Y))
+            marks.append((at, a, seam))
         marks.append((a, b, BODY_CAM_H))
         at = b
     if at < end:
-        marks.append((at, end, TAG_Y))
+        marks.append((at, end, seam))
     tag_events(marks, look, ev, slide_at=marks[0][0] if marks else None)
     if title and title.strip():
         title_events(title, look, ev)
@@ -955,7 +966,10 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=No
         for wj, other in enumerate(chunk):
             text = ass_escape(other["text"])
             if wj == wi:
-                parts.append(r"{\c%s\fscx112\fscy112\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" % (highlight, text, WHITE))
+                colour = {"Chat": "&H00FFE579&", "Me": "&H005AEAFF&"}.get(other.get("speaker"), highlight)
+                peak = 128 if other.get("accent") else 112
+                parts.append(r"{\c%s\fscx%d\fscy%d\t(0,120,\fscx100\fscy100)}%s{\c%s\fscx100\fscy100}" %
+                             (colour, peak, peak, text, WHITE))
             else:
                 parts.append(text)
         size = caption_size(chunk, widths, any(x - 0.1 <= a < y for x, y in big))
@@ -964,7 +978,10 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=No
             c not in widths for word in chunk for c in word["text"]) else ""
         if fallback:
             size = min(size, caption_size(chunk, None, True))
-        ev(5, a, b, "Cap", r"{\q2\pos(540,%d)\fs%d%s}" % (CAPTION_Y, size, fallback) + " ".join(parts))
+        if any(w.get("accent") for w in chunk):
+            size = min(154, int(size * 112 / 128))
+        y = 1220 if any(w.get("lift") for w in chunk) else CAPTION_Y
+        ev(5, a, b, "Cap", r"{\q2\pos(540,%d)\fs%d%s}" % (y, size, fallback) + " ".join(parts))
     return "\n".join(out) + "\n"
 
 
@@ -987,6 +1004,15 @@ def zoom_graph(label, out, width, height, centre, windows, z=None):
     return (f"[{label}]split=2[{label}1][{label}2];"
             f"[{label}2]crop={w}:{h}:{x}:{y},scale={width}:{height}:flags=lanczos,setsar=1[{label}z];"
             f"[{label}1][{label}z]overlay=0:0:enable='{during(windows)}'[{out}];")
+
+
+def gradual_zoom(width, height, centre, windows):
+    """Ease into a reaction and back, on a 60 fps clock matching the final output."""
+    x, y = centre
+    ramps = "+".join(f"max(0,min(1,min((it-{a:.3f})/0.45,({b:.3f}-it)/0.3)))" for a,b in windows)
+    return (f"[cam0]fps=60,zoompan=z='1+0.12*({ramps})':"
+            f"x='max(0,min(iw-iw/zoom,{x:.1f}-iw/zoom/2))':"
+            f"y='max(0,min(ih-ih/zoom,{y:.1f}-ih/zoom/2))':d=1:s={width}x{height}:fps=60,setsar=1[cam];")
 
 
 def during(windows):
@@ -1030,8 +1056,15 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
     joined = "".join(f"[{i}:v]" for i in range(len(pieces or []))) + f"concat=n={len(pieces or [])}:v=1:a=0[vin];"
     if cam:
         cx, cy, cw, ch = cam
+        camera_height = plan.get("seam", CAM_H)
+        game_height = H - camera_height
+        if camera_height != CAM_H and plan.get("face"):
+            _, fy, _, fh = plan["face"]
+            height = int(ch * camera_height / CAM_H) // 2 * 2
+            cy = int(min(max(fy + fh / 2 - height / 2, cy), cy + ch - height))
+            ch = height
         gh = int(sh * GAME_SRC_ROWS) // 2 * 2
-        gw = int(round(gh * W / GAME_H / 2)) * 2
+        gw = int(round(gh * W / game_height / 2)) * 2
         face = plan.get("face")
         faces, bodies = windows_of(stressed, "face"), windows_of(stressed, "body")
         game_zooms = sorted(game_centres(stressed).items())
@@ -1040,19 +1073,20 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
         camera = "cam"
         if faces and face:
             fx, fy, fw, fh = face
-            centre = ((fx_mid - cx) / cw * W, (fy + fh / 2 - cy) / ch * CAM_H)
+            centre = ((fx_mid - cx) / cw * W, (fy + fh / 2 - cy) / ch * camera_height)
             camera = "cam0"
-            zoom = zoom_graph("cam0", "cam", W, CAM_H, centre, faces)
+            zoom = (gradual_zoom(W, camera_height, centre, faces) if plan.get("gradual")
+                    else zoom_graph("cam0", "cam", W, camera_height, centre, faces, plan.get("face_zoom")))
         graph = (
             f"{source}split={3 if bodies else 2}[a][b]{'[c]' if bodies else ''};"
-            f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[{camera}];"
+            f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{camera_height}:flags=lanczos,unsharp=5:5:0.5,setsar=1[{camera}];"
             f"{zoom}"
-            f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{GAME_H}:flags=lanczos,setsar=1[{'game0' if game_zooms else 'game'}];"
+            f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{game_height}:flags=lanczos,setsar=1[{'game0' if game_zooms else 'game'}];"
         )
         # Punch-ins on the game, one chain step per point zoomed toward.
         for i, ((x, y), wins) in enumerate(game_zooms):
             last = i == len(game_zooms) - 1
-            graph += zoom_graph(f"game{i}", "game" if last else f"game{i + 1}", W, GAME_H, (x * W, y * GAME_H), wins,
+            graph += zoom_graph(f"game{i}", "game" if last else f"game{i + 1}", W, game_height, (x * W, y * game_height), wins,
                                 emphasis.GAME_ZOOM)
         if bodies:
             # The whole person bigger: the cam panel grows down over the game, keeping the cam's full
@@ -1250,7 +1284,7 @@ class SkipClip(Exception):
 
 
 def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None, font="Classic",
-               look=None):
+               look=None, quick=False):
     """Make one short from a horizontal video file. Returns the finished file's path."""
     info = info or {}
     # The same clip keeps its look when it is made again; different clips get different looks.
@@ -1267,7 +1301,11 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     cam = found["crop"]
     log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
     audio = decode_audio(src)
-    heard = transcribe(src, audio)
+    if quick:
+        hook = zoom = level = False
+        heard = transcribe(src, audio, model_name=WHISPER_MODEL, quick=True)
+    else:
+        heard = transcribe(src, audio)
     words, game_words = without_game_voices(src, heard)
     log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
     # The game talking still counts as something happening, so the trim looks at everything heard.
@@ -1330,6 +1368,8 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     else:
         lines.append(f"Trimmed: {cut} (nothing said, no loud sound, little moving there). "
                      "The app can put it back." if cut else "Trimmed: nothing.")
+    if quick:
+        lines.append("Preview: Lightweight first pass. A full cut will be offered after the stream.")
     if game_words:
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
     opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if hook else "off")
@@ -1367,6 +1407,11 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
                     os.remove(path)
                 except OSError:
                     pass
+    if quick:
+        try:
+            compare.enqueue(out_file)
+        except (ValueError, OSError) as exc:
+            log(f"  Could not queue the full offline edit ({type(exc).__name__}). Use Try another cut.")
     return out_file
 
 
@@ -1441,6 +1486,11 @@ def watch_once(days=7, quiet=False):
         if stream != "offline" and not quiet:
             why = "live on Twitch" if stream == "live" else "could not ask Twitch whether you're live"
             log(f"{why}: working at lowest priority")
+        if stream == "offline":
+            try:
+                compare.recover(sys.modules[__name__])
+            except (OSError, ValueError) as exc:
+                log(f"  Offline comparison unavailable ({type(exc).__name__}). Continuing the Twitch check.")
         clips = recent_clips(days)
 
         def wanted(c, seen):
@@ -1491,7 +1541,7 @@ def watch_once(days=7, quiet=False):
                 log(f"making: {c['title']!r} ({c['slug']})")
                 src = download(c["url"], c["slug"])
                 try:
-                    out = make_short(src, title, info)
+                    out = make_short(src, title, info, **({"quick": True} if compare.light(STATE, now) else {}))
                 finally:
                     os.remove(src)
                 mark_seen(c["slug"], {"done": out, "at": dt.datetime.now().isoformat(timespec="seconds")})
@@ -1754,7 +1804,13 @@ def plan_words(plan):
     for w in plan.get("words") or []:
         text = str(w.get("text", w.get("raw", ""))).strip()
         if text:
-            words.append({"start": float(w["start"]), "end": float(w["end"]), "raw": text})
+            word = {"start": float(w["start"]), "end": float(w["end"]), "raw": text}
+            if w.get("speaker") in ("Me", "Chat"):
+                word["speaker"] = w["speaker"]
+            for flag in ("accent", "lift"):
+                if w.get(flag) is True:
+                    word[flag] = True
+            words.append(word)
     return words
 
 
@@ -1865,6 +1921,10 @@ def check_plan(plan, info, version, label):
     plan_title(plan, info)
     plan_emphasis_list(plan)
     plan_look(plan, info)
+    if plan.get("profile") and plan["profile"] not in editor.PROFILES:
+        raise ValueError("Unknown edit profile")
+    if plan.get("caption_font") and plan["caption_font"] not in CAPTION_FONTS:
+        raise ValueError("Unknown caption font")
 
 
 def make_version(src, plan, info, made_from, version, label="", out_dir=None):
@@ -1881,7 +1941,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         raise SkipClip("it has Twitch's subtitles in it")
     pieces = plan_pieces(plan, duration)
     title = plan_title(plan, info)
-    font = caption_font(info)
+    font = plan.get("caption_font") or caption_font(info)
     chosen = plan_look(plan, info, made_from)
     found = camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
@@ -1905,6 +1965,11 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     joined = join_pieces(src, pieces)
     ass_file = os.path.join(WORK, f"captions.{os.getpid()}.{uuid.uuid4().hex[:8]}.ass")
     look = {"emphasis": stressed, "face": face}
+    profile = plan.get("profile")
+    if profile == "Gameplay" and face:
+        look["seam"] = 480
+    if profile in ("Storytime", "Cinematic"):
+        look["gradual"] = True
     level = plan.get("level_audio", True) is not False
     try:
         if level:
@@ -1915,7 +1980,9 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             except Exception as e:
                 log(f"  could not even out the talking by itself ({e.__class__.__name__}): evened as a whole")
         with open(ass_file, "w", encoding="utf-8") as f:
-            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body"), font, chosen))
+            seam = {"seam": look["seam"]} if "seam" in look else {}
+            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed],
+                              windows_of(stressed, "body"), font, chosen, **seam))
         out_file = unique_path(out_dir, f"{base_name(made_from)} v{version}{' ' + label if label else ''}", ".mp4")
         changes = [str(c).strip().rstrip(".") for c in plan.get("changes") or [] if str(c).strip()]
         said = " ".join(censor(w["raw"]) for w in shown).strip()
@@ -1936,6 +2003,8 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             "Trimmed: off (this version keeps the parts its edit plan chose).",
             f"Version: {version} {label}".rstrip(), f"Caption font: {font}", f"Look: {look_text(chosen)}",
         ]
+        if profile:
+            lines.append(f"Edit profile: {profile}")
         if plan.get("style"):
             lines.append(f"Style: {plan['style']}")
         lines += [
@@ -2058,6 +2127,11 @@ def main():
     wd = sub.add_parser("words")
     wd.add_argument("video")
     wd.add_argument("out")
+    trial = sub.add_parser("compare")
+    trial.add_argument("path")
+    trial.add_argument("ident")
+    trial.add_argument("--request")
+    trial.add_argument("--trial", action="store_true")
     a = ap.parse_args()
     if a.cmd == "watch":
         if a.once:
@@ -2067,6 +2141,13 @@ def main():
                 log(f"check failed: {e}")
                 sys.exit(1)
         elif not watch(a.days):
+            sys.exit(1)
+    elif a.cmd == "compare":
+        from pathlib import Path
+        try:
+            compare.run(sys.modules[__name__], Path(a.path), a.ident, a.request, a.trial)
+        except Exception as exc:
+            log(f"  failed: {exc}")
             sys.exit(1)
     elif a.cmd == "transcript":
         log(f"transcript of {a.video}")
@@ -2088,11 +2169,14 @@ def main():
             sys.exit(1)
         log(f"  ready: {out}")
     else:
+        stream = "offline"
         if os.path.abspath(a.out) == os.path.abspath(OUT_DIR):  # trial folders do not check Twitch
-            match_priority_to_stream()
+            stream = match_priority_to_stream()
         log(f"making one: {a.target}")
         try:
             off = {k: False for k in ("hook", "zoom", "level") if getattr(a, f"no_{k}")}
+            if compare.light(STATE, stream) and a.hook_at is None and not off:
+                off["quick"] = True
             if a.hook_at is not None:
                 off["hook_at"] = a.hook_at
             out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, look=parse_look(a.look), **off)

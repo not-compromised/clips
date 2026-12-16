@@ -127,6 +127,89 @@ class Judging(unittest.TestCase):
         self.page.keyboard.press("f")
         self.assertEqual(self.page.locator(".moment").count(), 0)
 
+    def open_comparison(self, ready=True):
+        self.page.set_default_timeout(3500)
+        self.page.evaluate(
+            """ready => {
+          Object.assign(selected(), {version:1, pair:null, info:{source:"file.mp4", title:"<demo>"}, posted:{}});
+          const r = {ok:true, id:"123", tips:[], source:"", profiles:{Comedy:["Stack","pink-cyan","Mochi",5,true]},
+            fonts:["Mochi"],looks:["Stack"],colours:["pink-cyan"],
+            data:{camera:true,start:0, duration:8,seconds:15,warnings:[],omitted:0,suggestion:"Comedy",
+              reason:"A setup",title:"Title",moments:[],beats:[],rows:[{start:2,end:2.5,raw:"test",issues:["Timing"]}],
+              hooks:[{name:"Cold open",range:null},{name:"Question",range:[1,3],why:"What?"}]}};
+          if (ready) r.preview={file:"",name:"abc.mp4",font:"Mochi",look:"Stack",seconds:12,changes:"Hook; Zoom",
+            options:{profile:"Comedy",opening:"Cold open"}};
+          window.pywebview.api.cut_preview = async (name,act,p) => {
+            if (act === "open") return r;
+            saved.push([act,p]); return {ok:act!=="render",error:"test stop"};
+          };
+          refresh = async () => {};
+          renderShort(true);
+          video.play();
+        }""",
+            ready,
+        )
+        self.page.click('[data-act="experiment"]')
+        self.page.wait_for_selector("#cuts[open]")
+
+    def test_preview_never_autoplays_or_changes_the_judging_underneath(self):
+        self.open_comparison()
+        self.assertTrue(self.page.evaluate("video.paused && cuA.paused && cuB.paused"))
+        self.page.evaluate('cuA.pause=()=>window.pausedA=true; cuB.dispatchEvent(new Event("play"))')
+        self.assertTrue(self.page.evaluate("window.pausedA"))
+        self.page.keyboard.press("9")
+        self.page.click('[data-cu="vote:B"]')
+        self.assertIn("Score all six", self.page.inner_text("#cuMessage"))
+        self.assertEqual(self.page.evaluate("saved"), [])
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.page.is_visible("#cuts"))
+        self.assertEqual(self.page.evaluate("selected().scores"), {})
+
+    def test_comparing_and_adopting_are_distinct_clicks(self):
+        self.open_comparison()
+        for field in self.page.locator("[data-rating]").all():
+            field.select_option("8")
+        self.page.fill("#cuReason", "I like the pause")
+        self.page.click('[data-cu="vote:A"]')
+        self.assertEqual(self.page.locator('[data-cu="use"]').count(), 0)
+        self.page.click('[data-cu="vote:B"]')
+        self.assertEqual(self.page.evaluate("saved.map(s=>s[0])"), ["vote", "vote"])
+        self.assertEqual(self.page.evaluate("saved[1][1].why"), "I like the pause")
+        self.page.click('[data-cu="use"]')
+        self.assertEqual(self.page.evaluate("saved.at(-1)[0]"), "use")
+
+    def test_preview_keeps_corrections_across_tabs_and_failed_render(self):
+        self.open_comparison(False)
+        self.page.click('[data-tabcut="Captions"]')
+        self.page.fill('[data-word="raw"]', "Kiwi")
+        self.page.select_option('[data-word="speaker"]', "Chat")
+        self.page.check('[data-word="accent"]')
+        self.page.click('[data-tabcut="Opening"]')
+        self.page.check('[value="Question"]')
+        self.page.click('[data-tabcut="Zooms"]')
+        self.page.click('[data-cu="aim"]')
+        self.page.click("#cuAim")
+        self.page.click('[data-cu="render"]')
+        options = self.page.evaluate("saved[0][1].options")
+        self.assertEqual(options["opening"], "Question")
+        self.assertEqual(len(options["manual"]), 1)
+        self.assertEqual(options["rows"][0]["speaker"], "Chat")
+        self.assertTrue(options["rows"][0]["accent"])
+        self.page.click('[data-tabcut="Captions"]')
+        self.assertEqual(self.page.input_value('[data-word="raw"]'), "Kiwi")
+
+    def test_live_editing_is_only_saved_on_request(self):
+        self.page.evaluate("""() => {
+          Object.assign(S, {watcher:{on:false},log:[]});
+          window.pywebview.api.stream_editing=async m=>{ if (m) saved.push(m); return {ok:true,mode:"Full quality"}; };
+        }""")
+        self.page.click("#activityBtn")
+        self.page.click("[data-mode]")
+        self.page.check('[value="Balanced"]')
+        self.assertEqual(self.page.evaluate("saved"), [])
+        self.page.click('[data-cu="mode"]')
+        self.assertEqual(self.page.evaluate("saved"), ["Balanced"])
+
 
 if __name__ == "__main__":
     unittest.main()

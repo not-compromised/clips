@@ -104,7 +104,7 @@ class Captions(unittest.TestCase):
         without = shorts.build_ass(words, 10.0, None)
         self.assertIn(",Title,", with_title)
         self.assertNotIn(",Title,", without)
-        self.assertIn("TWITCH @INVISERLIVE", without)
+        self.assertIn("TWITCH.TV/INVISERLIVE", without)
 
 
 class Names(unittest.TestCase):

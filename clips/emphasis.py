@@ -20,15 +20,20 @@ BODY_SECONDS = 2.8     # shortest bigger view of the whole person
 BODY_JOIN = 3.0        # body moments closer than this are one
 ZOOM_LONGEST = 4.0     # longest: held while the moment lasts
 ZOOM = 1.35            # how far a face punch-in goes
-MAX_ZOOMS = 5          # and about one per 10 s of short
-ZOOM_APART = 4.0
+MAX_ZOOMS = 8          # and about one per 6 s of short: "I just need there to be more involvement" (2026-12-15)
+ZOOM_EVERY = 6.0
+ZOOM_APART = 3.0
 BODY_ALONE = 2.5       # movement this big counts even when nothing is said
 BODY_WEIGHT = 1.5      # arms up, hands on the head: what the person asked for most
 UP_WEIGHT = 0.5        # and arms over the head on top of that
 HOOK_SECONDS = 3.0
 HOOK_NOT_BEFORE = 5.0  # a moment this close to the start is its own hook
 SURE = 2.2             # how strongly a moment must stand out to be looked at
-KEEP = 3.0             # and how big it must be as a whole to be shown bigger (clear ones measured 4.3-5.4, weak ones 2.2-2.6)
+KEEP = 2.7             # and how big it must be as a whole to be shown bigger (clear ones measured 4.3-5.4, weak ones 2.2-2.6;
+                       # 3.0 until 2026-12-15, when the person asked for more zooms and quick cuts)
+GAME_ZOOM = 1.3        # how far a punch-in on the game goes
+GAME_SECONDS = 1.6     # and how long it holds
+GAME_JUMP = 9.0        # dB a game sound must jump over the second before it (a crash, a blast, a kill)
 
 EXCLAIM = {"what", "oh", "god", "holy", "bro", "wait", "dude", "yo", "no", "nah", "damn", "wow",
            "yes", "ah", "ahh", "aah", "whoa", "woah", "omg", "fuck", "shit", "fucking", "insane", "crazy", "stop"}
@@ -247,7 +252,7 @@ def score_moments(audio16k, words, track, duration):
 def find_moments(score, body, talking, duration, words):
     """[(start, end, strength, kind)] in time order: the big moments to emphasise. kind is "body" when
     it is mostly movement away from the face (show the whole person bigger), else "face" (punch in)."""
-    most = int(min(MAX_ZOOMS, max(2, round(duration / 10))))
+    most = int(min(MAX_ZOOMS, max(2, round(duration / ZOOM_EVERY))))
     picked = []
     for k in np.argsort(score)[::-1]:
         t = k * STEP
@@ -286,6 +291,42 @@ def find_moments(score, body, talking, duration, words):
     return join_close(sorted(m for m in out if m[2] >= KEEP))
 
 
+def game_moments(audio16k, words, duration, quiet_face=None):
+    """[(start, end, strength, "game")]: the game's sudden loud moments (a crash, a blast, a kill) while
+    the person is not talking, each worth a quick punch-in on the game. quiet_face: per STEP, True where
+    the cam shows no reaction, so a laugh nobody captioned is not taken for the game."""
+    n = int(np.ceil(duration / STEP))
+    db = frame_db(audio16k, 16000)
+    per = int(round(STEP / FRAME))
+    if n < 20 or len(db) < per * 10:
+        return []
+    loud = np.array([db[k * per:(k + 1) * per].max() if k * per < len(db) else -120.0 for k in range(n)])
+    usual = float(np.median(loud))
+    before = np.array([loud[max(0, k - 10):k].mean() if k else loud[0] for k in range(n)])
+    jump = loud - np.maximum(before, usual)
+    talking = np.zeros(n, bool)
+    for w in words:
+        talking[max(0, int((w["start"] - 0.3) / STEP)):int(np.ceil((w["end"] + 0.3) / STEP))] = True
+    ok = (jump >= GAME_JUMP) & (loud > usual + 6) & ~talking
+    if quiet_face is not None:
+        quiet = np.ones(n, bool)
+        quiet[:min(n, len(quiet_face))] = np.asarray(quiet_face, bool)[:n]
+        ok &= quiet
+    ok[:int(1.0 / STEP)] = False  # the very start is the clip's own opening
+    most = max(1, int(duration // 12))
+    picked = []
+    for k in np.argsort(jump)[::-1]:
+        if not ok[k] or len(picked) >= most:
+            continue
+        if all(abs(k - p) * STEP >= 4.0 for p in picked):
+            picked.append(int(k))
+    out = []
+    for k in sorted(picked):
+        start = max(0.0, k * STEP - 0.15)
+        out.append((round(start, 2), round(min(duration, start + GAME_SECONDS), 2), float(jump[k] / 3), "game"))
+    return [m for m in out if m[1] - m[0] >= 0.5]
+
+
 def join_close(moments):
     """Moments [(start, end, ..., kind)] in time order, with body moments close together made one
     (arms up, hands on the head, then waving is one reaction: the bigger cam must not drop back for a
@@ -320,7 +361,7 @@ def join_close(moments):
 
 def pick_hook(moments, words, duration):
     """(start, end) of the moment to show first, or None: only a clear one from later in the clip."""
-    later = [m for m in moments if m[0] >= HOOK_NOT_BEFORE]
+    later = [m for m in moments if m[0] >= HOOK_NOT_BEFORE and m[-1] in ("face", "body")]
     if not later or duration < 12:
         return None
     start = max(later, key=lambda m: m[2])[0]

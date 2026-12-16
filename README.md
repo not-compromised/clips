@@ -11,7 +11,7 @@ The app was built for the Twitch channel inviserlive and copied here from that s
 - On a first cut, open **More → Caption font** to compare samples. Choose **Apex** for angled lettering, **Mochi** for rounded letters, **Respawn** for pixels, or **Classic** for the original look. Choosing a different font remakes that short. New clips start with Classic.
 - Press **M** to pause and mark the current time in a note. Each side of an A/B comparison keeps its own notes and playback position.
 - On a first cut, pause at the moment you want viewers to see first. Choose **More → Open from here**. Clips remakes the short with a three-second teaser and keeps the original ending. **Remove teaser** restores the straight opening.
-- When the stream is offline, Clips also looks for reactions, evens out speech and checks for missed lines. **No captions** flags a short or side where no speech was found.
+- Clips looks for reactions, evens out speech and checks for missed lines even during a stream. It runs at the lowest priority while live. **No captions** flags a short or side where no speech was found.
 
 ## Installing it
 
@@ -27,7 +27,7 @@ What it needs:
 
 - Windows 10 or 11, and Python 3.12.
 - FFmpeg and yt-dlp: `winget install Gyan.FFmpeg yt-dlp.yt-dlp`.
-- About 2 GB of free memory while it makes a short. The speech model (Whisper large-v3-turbo) downloads into `clips/models` the first time.
+- Memory use during streaming has not been measured with the new model. The speech models (Whisper large-v3 for captions, about 3 GB, and large-v3-turbo for long videos) download into `clips/models` the first time.
 
 ### Running it
 
@@ -86,4 +86,4 @@ The judging panel also has browser tests with simulated playback and saves. On W
 - `decisions/` says why it is built the way it is.
 - The reaction, audio and second caption pass code builds on the earlier experiment in `your-notes`.
 
-Bangers and Montserrat in `clips/assets` are under the SIL Open Font License (the two `-OFL.txt` files). The three Clips caption fonts are original designs drawn by `tools/draw_caption_fonts.py`. The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.
+Anton, Bangers and Montserrat in `clips/assets` are under the SIL Open Font License (the three `-OFL.txt` files). The three Clips caption fonts are original designs drawn by `tools/draw_caption_fonts.py`. The face detector, `face_detection_yunet_2023mar.onnx`, is from the OpenCV Zoo, under the MIT license. The code has no license yet: its owner chooses one.

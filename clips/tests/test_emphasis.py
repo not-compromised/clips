@@ -285,8 +285,9 @@ class OpeningAndSound(Stubbed):
     def test_wide_title_letters_get_more_room(self):
         def width(title):
             ass = shorts.build_ass([], 8, title)
-            return int(re.search(r"\\t\(0,145,\\fscx(\d+)", ass)[1])
-        self.assertLess(width("W" * 12), width("A" * 12))
+            return int(re.search(r",Title,,0,0,0,,\{\\fs(\d+)", ass)[1])
+        self.assertLess(width("W" * 16), width("A" * 16))
+        self.assertLess(width("M" * 16), width("I" * 16))
 
     def test_a_near_end_reaction_has_time_to_play(self):
         self.assertEqual(emphasis.pick_hook([(19.8, 20, 5, "face")], [], 20), (17, 20))

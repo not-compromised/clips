@@ -47,7 +47,11 @@ OLD_COPY = os.path.join(os.path.expanduser("~"), "apps", "clips")  # where tools
 SEEN = os.path.join(STATE, "seen.json")
 LOG = os.path.join(STATE, "log.txt")
 LOCK = os.path.join(STATE, "running.lock")
-WHISPER_MODEL = "large-v3-turbo"
+WHISPER_MODEL = "large-v3-turbo"  # long recordings: scanned quickly for moments worth a short
+CAPTION_MODEL = "large-v3"        # a clip's captions: slower, but hears names and fast talk better
+# Names and words the person's streams use (friends, games), one per line, given to speech-to-text as
+# hints. Kept on the PC only: they are the person's own, never in this public repository.
+CAPTION_NAMES = os.path.join(STATE, "caption names.txt")
 MAX_TRIES = 3
 LIVE_EVERY = 60  # seconds between checks while live: "if you're live, check for clips every one minute"
 RETRY_AFTER = dt.timedelta(minutes=10)  # a clip that failed waits this long before its next try, so the
@@ -66,12 +70,9 @@ GAME_H = H - CAM_H
 # Clips carrying the stream's live captions (Twitch's subtitles) are skipped (the person's rule,
 # decisions/0009), so the game part uses the picture's full height.
 GAME_SRC_ROWS = 1.0
-TAG_TEXT = "TWITCH @INVISERLIVE"
 TAG_X, TAG_Y = W // 2, CAM_H
 TITLE_Y = 928
 TITLE_SECONDS = 3.0
-TITLE_WIDEN = 130   # Bangers is narrow; widened to look like CapCut's SpeedLines
-TITLE_PITCH = 162   # distance between title lines, in pixels
 CAPTION_Y = 1500
 YELLOW = "&H0000EBF0&"  # CapCut's caption yellow, #F0EB00
 WHITE = "&H00FFFFFF&"
@@ -247,7 +248,7 @@ def read_txt(path):
     for key, field in (("Title", "title"), ("Game", "game"), ("Twitch clip", "url"), ("Said in it", "said"),
                        ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
-                       ("Changes", "changes"), ("Caption font", "caption_font"), ("Hook", "hook"), ("Opening", "opening"),
+                       ("Changes", "changes"), ("Caption font", "caption_font"), ("Look", "look"), ("Hook", "hook"), ("Opening", "opening"),
                        ("Timeline", "timeline")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
@@ -417,54 +418,135 @@ def fill_gaps(first, lines, sure=0.5):
     return sorted(out, key=lambda w: w["start"]), added
 
 
-def transcribe(video, audio=None):
+def caption_names(path=None):
+    """The person's hint words for speech-to-text, as one line, or None."""
+    try:
+        with open(path or CAPTION_NAMES, encoding="utf-8") as f:
+            names = [n.strip() for n in f.read().splitlines() if n.strip() and not n.lstrip().startswith("#")]
+    except OSError:
+        return None
+    return ", ".join(dict.fromkeys(names))[:400] or None
+
+
+def doubtful(segment, names=""):
+    """A stretch speech-to-text likely made up: a sign-off over music, a loop of the same words,
+    something it is itself unsure was speech (on 2026-12-15 it wrote song lyrics under a gunfight), or
+    the hint names read back over a quiet stretch ("Skippy, Migneato, Skippy, Cal", 2026-12-15)."""
+    def tokens(text):
+        return tuple(re.findall(r"[\w']+", text.lower()))
+
+    remaining = tokens(segment.text or "")
+    hints = sorted(filter(None, map(tokens, names.split(","))), key=len, reverse=True)
+    matched = []
+    while remaining:
+        name = next((hint for hint in hints if remaining[:len(hint)] == hint), None)
+        if not name:
+            break
+        matched.append(name)
+        remaining = remaining[len(name):]
+    if not remaining and len(matched) >= 3 and (
+            len(set(matched)) < len(matched) or segment.no_speech_prob > 0.6):
+        return True
+    return (MADE_UP.search(segment.text or "") is not None
+            or getattr(segment, "compression_ratio", 1.0) > 2.4
+            or (segment.no_speech_prob > 0.6 and segment.avg_logprob < -0.7)
+            or segment.avg_logprob < -1.0)
+
+
+CHUNK = 8.0  # seconds a piece, when speech-to-text cannot time a whole clip's words at once
+
+
+def in_chunks(listen, audio, seconds=CHUNK):
+    """`listen` over short pieces of the audio, times moved back into place. faster-whisper sometimes
+    fails to time the words of one stretch (IndexError in find_alignment); on 2026-12-15 that threw
+    away a whole second listen on three clips of eight, and their captions only started halfway."""
+    step, out = int(16000 * seconds), []
+    for i in range(0, audio.size, step):
+        part = audio[i:i + step]
+        if part.size < 1600 or not part.any():
+            continue
+        try:
+            got = listen(part)
+        except IndexError:
+            continue  # only this piece goes without captions
+        at = i / 16000
+        for item in got:
+            for w in (item if isinstance(item, list) else [item]):
+                w["start"] += at
+                w["end"] += at
+            out.append(item)
+    return out
+
+
+def transcribe(video, audio=None, model_name=None):
     from faster_whisper import WhisperModel
     if audio is None:
         audio = decode_audio(video)
     if audio.size == 0:
         return []
-    model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
-                         download_root=MODELS)
+    long = audio.size > 16000 * (MAX_CLIP_SECONDS + 1)
+    name = model_name or (WHISPER_MODEL if long else CAPTION_MODEL)
+    try:
+        model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=4, download_root=MODELS)
+    except Exception as e:  # not downloaded and no internet: the faster model still makes captions
+        if name == WHISPER_MODEL:
+            raise
+        log(f"  could not load {name} ({e.__class__.__name__}), using {WHISPER_MODEL}")
+        model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
+                             download_root=MODELS)
+    names = None if long else caption_names()
+    hints = {"hotwords": names} if names else {}
+    careful = {} if long else {"beam_size": 5}
 
-    def words_from(vad):
-        segments, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=vad,
-                                       condition_on_previous_text=False)
+    def words_from(vad, part=None):
+        segments, _ = model.transcribe(audio if part is None else part, language="en", word_timestamps=True,
+                                       vad_filter=vad, condition_on_previous_text=False, **careful, **hints)
         out = []
         for s in segments:
+            if not long and doubtful(s, hints.get("hotwords") or ""):
+                continue
             for w in s.words or []:
                 if w.probability >= 0.2:
                     out.append({"start": float(w.start), "end": float(w.end), "raw": w.word.strip(),
                                 "p": float(w.probability)})
         return out
 
-    def without_filter():
+    def without_filter(part=None):
         # Without the voice filter it can hear lines the filter swallows ("Did y'all see that?",
         # 2026-11-28), and it can also make things up on quiet audio, so doubtful parts are dropped.
-        segments, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=False,
-                                       condition_on_previous_text=False)
+        segments, _ = model.transcribe(audio if part is None else part, language="en", word_timestamps=True,
+                                       vad_filter=False, condition_on_previous_text=False, **careful, **hints)
         lines = []
         for s in segments:
-            if s.avg_logprob < -1.0 or s.no_speech_prob > 0.6 or MADE_UP.search(s.text):
+            if doubtful(s, hints.get("hotwords") or ""):
                 continue
             lines.append([{"start": float(w.start), "end": float(w.end), "raw": w.word.strip(), "p": float(w.probability)}
                           for w in s.words or [] if w.probability >= 0.2])
         return lines
 
-    def words_spread():
+    def words_spread(part=None):
         # Last resort: segment timings only, words spread evenly across each segment.
-        segments, _ = model.transcribe(audio, language="en", vad_filter=True,
-                                       condition_on_previous_text=False)
+        segments, _ = model.transcribe(audio if part is None else part, language="en", vad_filter=True,
+                                       condition_on_previous_text=False, **careful, **hints)
         out = []
         for s in segments:
+            if not long and doubtful(s, names or ""):
+                continue
             parts = s.text.split()
             step = (s.end - s.start) / max(len(parts), 1)
             for i, p in enumerate(parts):
                 out.append({"start": s.start + i * step, "end": s.start + (i + 1) * step, "raw": p})
         return out
 
-    # faster-whisper sometimes fails to time words in one stretch of audio (IndexError in
-    # find_alignment); trying again without the voice filter, then with plain segments, gets past it.
-    for attempt in (lambda: words_from(True), lambda: words_from(False), words_spread):
+    def recover_piece(part):
+        try:
+            return words_from(True, part)
+        except IndexError:
+            return words_spread(part)
+
+    tries = [lambda: words_from(True), lambda: words_from(False), words_spread] if long else [
+        lambda: words_from(True), lambda: in_chunks(recover_piece, audio)]
+    for attempt in tries:
         try:
             heard = attempt()
             break
@@ -473,10 +555,13 @@ def transcribe(video, audio=None):
     else:
         heard = []
     # Long recordings are scanned once for candidate moments. Recheck only the selected clips.
-    if audio.size > 16000 * (MAX_CLIP_SECONDS + 1) or not audio.any():
+    if long or not audio.any():
         return heard
     try:
-        other = without_filter()
+        try:
+            other = without_filter()
+        except IndexError:
+            other = in_chunks(without_filter, audio)
     except (IndexError, RuntimeError) as exc:
         log(f"  second listen failed ({type(exc).__name__}), keeping the first captions")
         return heard
@@ -545,7 +630,10 @@ def plan_trim(audio, words, motion, duration):
 
 
 def clean_word(raw):
-    w = re.sub(r"[^\w'*]", "", raw.replace("’", "'"))
+    # A hyphen inside a word stays ("UH-OH", not "UHOH"); one at either end is the speech model's
+    # leftover and goes.
+    w = re.sub(r"[^\w'*-]", "", raw.replace("’", "'"))
+    w = re.sub(r"-{2,}", "-", w).strip("-")
     return censor(w).upper()
 
 
@@ -553,24 +641,25 @@ GLUED = {"'ALL", "'S", "'RE", "'VE", "'LL", "'D", "'T", "'M"}
 
 
 def chunk_words(words):
-    """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them."""
+    """Groups of up to 3 words, split on pauses and sentence ends, the way CapCut shows them; at most 13
+    letters, so a caption stays big (since 2026-12-15: 18 letters drew three words small)."""
     chunks, cur = [], []
     for w in words:
         text = clean_word(w["raw"])
         if not text:
             continue
         item = dict(w, text=text)
-        if cur and w.get("piece") == cur[-1].get("piece") and text in GLUED:
-            # The speech model splits "y'all" into "y" + "'all": one word on screen. "'cause" and
-            # "'em" are words of their own.
-            cur[-1] = dict(cur[-1], text=cur[-1]["text"] + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
-            continue
         if cur:
             gap = w["start"] - cur[-1]["end"]
-            ended = cur[-1]["raw"].endswith((".", "?", "!"))
+            ended = cur[-1]["raw"].rstrip().endswith((".", "?", "!"))
+            cut = w.get("piece", 0) != cur[-1].get("piece", 0)
+            hyphen = w["raw"].strip().startswith("-")
+            if not (cut or ended or gap > 0.6) and (hyphen or text in GLUED):
+                previous = cur.pop()
+                text = previous["text"] + ("-" if hyphen else "") + text
+                item = dict(previous, text=text, raw=previous["raw"] + w["raw"], end=w["end"])
             chars = sum(len(x["text"]) + 1 for x in cur) + len(text)
-            cut = w.get("piece", 0) != cur[-1].get("piece", 0)  # never one caption across a cut
-            if len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 18:
+            if cur and (len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 13):
                 chunks.append(cur)
                 cur = []
         cur.append(item)
@@ -614,8 +703,190 @@ def wrap_title(title, width=12):
         width += 2
 
 
-def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
+# ---------------------------------------------------------------- title and name looks
+# The person picked these on 2026-12-15 (decisions/2026-12-15-captions-looks-and-zooms.md): titles in Anton with
+# a hard coloured shadow, never the same look on every short. Each look comes in three colourways; the
+# program picks one per clip, or an edit plan names one. ASS colours are BGR.
+DARK = "&H00140F10&"
+COLOURWAYS = {
+    # name: (pop colour: shadows, tabs, glow; accent: the title's key word and the lit caption word)
+    "red-yellow": ("&H003A2BE8&", "&H0000EBF0&"),
+    "purple-gold": ("&H00FF4691&", "&H003BD4FF&"),
+    "pink-cyan": ("&H00872DFF&", "&H00FFE629&"),
+}
+TITLE_LOOKS = ("Shadow", "Stack", "Outline", "Slam", "Fill", "Neon")
+TITLE_FONT = "Anton"
+TITLE_SIZE = 172
+TITLE_ROOM = 960     # widest a title line may be, in pixels
+TAG_TEXT = "TWITCH.TV/INVISERLIVE"
+TAG_SIZE = 54
+TAG_H = 68           # the name tab's height; it sits on the seam between cam and game
+_title_widths = None
+
+
+def text_width(text, size):
+    """How wide Anton draws `text` at `size`, in pixels: its letters' advances, plus the 2 px spacing.
+    libass fits Anton's whole height (tall accents included) into the size, so its letters come out at
+    0.575 of their em width (measured on 2026-12-15)."""
+    global _title_widths
+    if _title_widths is None:
+        with open(os.path.join(ASSETS, "title-widths.json"), encoding="utf-8") as f:
+            _title_widths = json.load(f)[TITLE_FONT]
+    return sum(_title_widths.get(c, 500) for c in text) * size * 0.575 / 1000 + 2 * max(0, len(text) - 1)
+
+
+def title_lines(title):
+    """(lines, size): the title in one to three lines as big as fit the width, split where the lines
+    come out most even. A short title stays on one big line, like the look the person picked."""
+    import itertools
+    words = title.upper().split()
+    best = None
+    for n, biggest in ((1, 180), (2, 172), (3, 160)):
+        if n > len(words):
+            break
+        options = []
+        for cuts in itertools.combinations(range(1, len(words)), n - 1):
+            edges = (0,) + cuts + (len(words),)
+            lines = [" ".join(words[i:j]) for i, j in zip(edges, edges[1:])]
+            widest = max(text_width(line, biggest) for line in lines)
+            size = min(biggest, int(biggest * TITLE_ROOM / widest))
+            while size > 40 and max(text_width(line, size) for line in lines) > TITLE_ROOM:
+                size -= 2  # the letter spacing does not shrink with the size
+            options.append((size, -widest, lines))
+        size, _, lines = max(options)
+        if best is None or size > best[1]:
+            best = (lines, size)
+        if best[1] >= 150:
+            break
+    return best
+
+
+def look_key(info, fallback):
+    if info.get("url"):
+        return info["url"]
+    start = f"{info['from']:.1f}" if "from" in info else info.get("moment", "").partition(" ")[0]
+    return f"{info.get('source') or fallback}@{start}"
+
+
+def pick_look(key, title=None):
+    """A look and colourway for a short, the same every time for the same clip, varied across clips.
+    Outline and Neon draw hollow letters, which a long title makes hard to read, so those go to short ones."""
+    import hashlib
+    n = int(hashlib.sha1(str(key).encode("utf-8")).hexdigest(), 16)
+    looks = TITLE_LOOKS if not title or len(title) <= 22 else ("Shadow", "Stack", "Slam", "Fill")
+    return looks[n % len(looks)], list(COLOURWAYS)[(n // 7) % len(COLOURWAYS)]
+
+
+def check_look(look):
+    """(look, colourway) from a plan's or the window's choice, refused when it is not one of the picked."""
+    style, colours = look
+    if style not in TITLE_LOOKS:
+        raise ValueError(f"the look is one of: {', '.join(TITLE_LOOKS)}")
+    if colours not in COLOURWAYS:
+        raise ValueError(f"the colours are one of: {', '.join(COLOURWAYS)}")
+    return style, colours
+
+
+def parse_look(text):
+    """(look, colourway) from a .txt's "Look: Slam, purple-gold", or None."""
+    parts = [p.strip() for p in str(text or "").split(",")]
+    if len(parts) == 2 and parts[0] in TITLE_LOOKS and parts[1] in COLOURWAYS:
+        return parts[0], parts[1]
+    return None
+
+
+def look_text(look):
+    return f"{look[0]}, {look[1]}"
+
+
+def title_events(title, look, ev):
+    """The title for the short's first seconds, in the given look."""
+    style, colours = look
+    pop, accent = COLOURWAYS[colours]
+    lines, size = title_lines(ass_escape(title))
+    pitch = size * 0.66
+    last = len(lines) - 1
+    end = TITLE_SECONDS
+    out_fade = r"\fad(0,120)"
+    for i, line in enumerate(lines):
+        y = round(TITLE_Y + (i - last / 2) * pitch)
+        # The key word, coloured: the title's last word (its punchline).
+        head, _, key = line.rpartition(" ") if i == last else (line, "", "")
+
+        def marked(fill=r"\1c"):
+            """The line with its key word in the accent colour (hollow looks also fill it in)."""
+            return head + (" " if head and key else "") + (r"{%s%s}%s" % (fill, accent, key) if key else "")
+
+        base = r"{\fs%d\q2\pos(540,%d)" % (size, y)
+        pop_in = r"\fscx86\fscy86\t(0,120,\fscx100\fscy100)" + out_fade
+        if style in ("Shadow", "Stack"):
+            if style == "Shadow":
+                ev(2, 0, end, "TitleOff", r"{\fs%d\q2\pos(549,%d)\1c%s\3c%s%s}%s" % (size, y + 11, pop, pop, pop_in, line))
+            else:
+                ev(1, 0, end, "TitleOff", r"{\fs%d\q2\pos(554,%d)\1c%s\3c%s%s}%s" % (size, y + 15, DARK, DARK, pop_in, line))
+                ev(2, 0, end, "TitleOff", r"{\fs%d\q2\pos(547,%d)\1c%s\3c%s%s}%s" % (size, y + 7, pop, pop, pop_in, line))
+            ev(3, 0, end, "Title", base + pop_in + "}" + marked())
+        elif style == "Slam":
+            # Each word slams in big and settles with a jolt, one after another, on the stacked shadow.
+            words = line.split(" ")
+            space = text_width(" ", size)
+            widths = [text_width(w, size) for w in words]
+            x = 540 - (sum(widths) + space * (len(words) - 1)) / 2
+            for j, (w, wd) in enumerate(zip(words, widths)):
+                n = sum(len(l.split(" ")) for l in lines[:i]) + j
+                at = min(0.12 + 0.2 * n, 1.2)
+                cx = round(x + wd / 2)
+                x += wd + space
+                jolt = (r"\fscx190\fscy190\t(0,90,\fscx100\fscy100)\t(90,140,\frz-4)\t(140,200,\frz0)" + out_fade)
+                ink = accent if (i == last and j == len(words) - 1 and (len(words) > 1 or last > 0)) else "&H00FFFFFF&"
+                ev(1, at, end, "TitleOff", r"{\fs%d\q2\pos(%d,%d)\1c%s\3c%s%s}%s" % (size, cx + 14, y + 15, DARK, DARK, jolt, w))
+                ev(2, at, end, "TitleOff", r"{\fs%d\q2\pos(%d,%d)\1c%s\3c%s%s}%s" % (size, cx + 7, y + 7, pop, pop, jolt, w))
+                ev(3, at, end, "Title", r"{\fs%d\q2\pos(%d,%d)\1c%s%s}%s" % (size, cx, y, ink, jolt, w))
+        elif style == "Outline":
+            # Hollow white letters on a soft dark edge; only the key word is filled.
+            ev(2, 0, end, "Hollow", base + r"\bord9\3c%s\alpha&H60&\blur6%s}%s" % (DARK, pop_in, line))
+            ev(3, 0, end, "Hollow", base + pop_in + "}" + marked(r"\1a&H00&\1c"))
+        elif style == "Fill":
+            # Hollow letters that fill with colour, left to right; the key word fills in the accent.
+            top, bottom = y - size, y + size
+            text = marked()
+            ev(2, 0, end, "Hollow", base + r"\bord9\3c%s\alpha&H60&\blur6%s}%s" % (DARK, out_fade, line))
+            wipe = r"\clip(0,%d,0,%d)\t(%d,%d,\clip(0,%d,%d,%d))" % (top, bottom, 150 + 250 * i, 950 + 250 * i, top, W, bottom)
+            ev(3, 0, end, "Title", base + r"\1c%s\3c&H00FFFFFF&\bord5%s%s}%s" % (pop, wipe, out_fade, text))
+            ev(4, 0, end, "Hollow", base + out_fade + "}" + line)
+        else:  # Neon: a glowing outline that flickers on like a sign
+            text = marked(r"\1a&H00&\1c")
+            for on, off in ((0.0, 0.09), (0.16, 0.24), (0.32, end)):
+                fade = out_fade if off == end else ""
+                ev(1, on, off, "Hollow", base + r"\bord14\3c%s\blur14%s}%s" % (pop, fade, line))
+                ev(2, on, off, "Hollow", base + fade + "}" + text)
+
+
+def tag_events(marks, look, ev, slide_at=None):
+    """The name on its tab, on the seam between cam and game. It slides in once, when it first shows."""
+    style, colours = look
+    pop, _ = COLOURWAYS[colours]
+    dark_tab = style in ("Stack", "Slam", "Neon")
+    tab_w = 540 if dark_tab else 460  # the tabs of the picked looks 5c and 5a
+    x0 = (W - tab_w) // 2
+    for a, b, y in marks:
+        top = y - TAG_H // 2
+        slide = a == slide_at
+        move = (r"\move(%d,%d,%d,%d,0,220)" % (-tab_w - 20, top, x0, top)) if slide else (r"\pos(%d,%d)" % (x0, top))
+        tab = DARK if dark_tab else pop
+        ev(0, a, b, "Bar", r"{\an7%s\1c%s\p1}m 0 0 l %d 0 %d %d 0 %d{\p0}" % (move, tab, tab_w, tab_w, TAG_H, TAG_H))
+        if dark_tab:  # a block of the colour on its left end
+            ev(1, a, b, "Bar", r"{\an7%s\1c%s\p1}m 0 0 l 16 0 16 %d 0 %d{\p0}" % (move, pop, TAG_H, TAG_H))
+        fade = r"\fad(120,0)" if slide else ""
+        text_at = a + 0.18 if slide else a
+        ev(2, text_at, b, "Tag", r"{\q2\pos(%d,%d)%s}%s" % (W // 2 + (8 if dark_tab else 0), y, fade, TAG_TEXT))
+
+
+def build_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None):
+    look = check_look(look) if look else ("Shadow", "red-yellow")
     family, highlight, ink, shadow, border, depth = CAPTION_FONTS[font]
+    if font == "Classic":  # the lit word takes the short's accent colour
+        highlight = COLOURWAYS[look[1]][1]
     widths = None
     if font != "Classic":
         with open(os.path.join(ASSETS, "caption-widths.json"), encoding="utf-8") as f:
@@ -623,9 +894,10 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
     styles = [
         # name, font, size, primary, outline colour, back colour, outline, shadow, alignment
         ("Cap", family, 128, "&H00FFFFFF", ink, shadow, border, depth, 5),
-        ("Title", "Bangers", 220, "&H00FFFFFF", "&H00191112", "&H00000000", 10, 0, 5),
-        ("Offset", "Bangers", 220, "&H004130F5", "&H004130F5", "&H00000000", 14, 0, 5),
-        ("Tag", "Bangers", 112, "&H00FFFFFF", "&H00000000", "&H00000000", 0, 0, 5),
+        ("Title", TITLE_FONT, TITLE_SIZE, "&H00FFFFFF", DARK, "&H00000000", 5, 0, 5),
+        ("TitleOff", TITLE_FONT, TITLE_SIZE, DARK, DARK, "&H00000000", 5, 0, 5),
+        ("Hollow", TITLE_FONT, TITLE_SIZE, "&HFF000000", "&H00FFFFFF", "&H00000000", 5, 0, 5),
+        ("Tag", TITLE_FONT, TAG_SIZE, "&H00FFFFFF", DARK, "&H00000000", 0, 0, 5),
         ("Bar", "Arial", 20, "&H00000060", "&H00000000", "&H00000000", 0, 0, 7),
     ]
     out = [
@@ -636,8 +908,9 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
         "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
     ]
-    for n, font, size, prim, outl, back, o, s, al in styles:
-        out.append(f"Style: {n},{font},{size},{prim},{prim},{outl},{back},0,0,0,0,100,100,1,0,1,{o},{s},{al},60,60,0,1")
+    for n, f_, size, prim, outl, back, o, s, al in styles:
+        spacing = 2 if f_ == TITLE_FONT else 1
+        out.append(f"Style: {n},{f_},{size},{prim},{prim},{outl},{back},0,0,0,0,100,100,{spacing},0,1,{o},{s},{al},60,60,0,1")
     out += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
 
     def ev(layer, a, b, style, text):
@@ -645,7 +918,7 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
 
     end = duration + 1
     tag_from = TITLE_SECONDS if title and title.strip() else 0.0
-    # The handle follows the seam when the camera grows for a reaction.
+    # The name follows the seam when the camera grows for a reaction.
     marks, at = [], tag_from
     for a, b in sorted(bodies):
         a, b = max(a, tag_from), min(b, end)
@@ -657,32 +930,9 @@ def build_ass(words, duration, title, big=(), bodies=(), font="Classic"):
         at = b
     if at < end:
         marks.append((at, end, TAG_Y))
-    for a, b, y in marks:
-        # Slanted end caps echo the title shadow. Keep the sides of the game visible.
-        for colour, dx, shape in (
-            ("&H100E17&", 0, "m 164 0 l 946 0 916 94 134 94"),
-            ("&H4130F5&", 0, "m 164 0 l 460 0 430 94 134 94"),
-            ("&H4130F5&", -22, "m 164 0 l 177 0 147 94 134 94"),
-            ("&H4130F5&", 796, "m 164 0 l 177 0 147 94 134 94"),
-        ):
-            ev(0, a, b, "Bar", r"{\pos(%d,%d)\p1\c%s}%s{\p0}" % (dx, y - 47, colour, shape))
-        ev(2, a, b, "Tag", r"{\pos(%d,%d)\fsp2\fscx118\q2}%s" % (TAG_X, y, TAG_TEXT))
+    tag_events(marks, look, ev, slide_at=marks[0][0] if marks else None)
     if title and title.strip():
-        lines = wrap_title(ass_escape(title))
-        # Bangers has broad Ws and Ms. A character count alone can clip both edges.
-        widest = max(sum(1.6 if c in "WM" else 1 for c in line) for line in lines)
-        scale = min(100, int(1100 / widest))
-        sx, sy = int(TITLE_WIDEN * scale / 100), scale
-        pitch = TITLE_PITCH * scale / 100
-        for i, line in enumerate(lines):
-            y = TITLE_Y + (i - (len(lines) - 1) / 2) * pitch
-            # \q2: never let the renderer wrap a line itself, or it would land on the next one.
-            # Both layers share the same pivot so the offset stays aligned as the title settles.
-            motion = (r"\q2\org(540,%d)\frz3\fscx%d\fscy%d\t(0,145,\fscx%d\fscy%d)"
-                      % (TITLE_Y, sx * 0.88, sy * 0.88, sx, sy))
-            accent = r"\c&H38E7FF&" if len(lines) > 1 and i == len(lines) - 1 else ""
-            ev(3, 0, TITLE_SECONDS, "Offset", r"{\pos(547,%d)%s}%s" % (y + 11, motion, line))
-            ev(4, 0, TITLE_SECONDS, "Title", r"{\pos(540,%d)%s%s}%s" % (y, motion, accent, line))
+        title_events(title, look, ev)
 
     chunks = chunk_words(words)
     spans = []  # (from, to, chunk, which word is lit)
@@ -728,9 +978,9 @@ def probe(video):
     return int(s["width"]), int(s["height"]), float(j["format"]["duration"])
 
 
-def zoom_graph(label, out, width, height, centre, windows):
+def zoom_graph(label, out, width, height, centre, windows, z=None):
     """[label] with hard punch-ins toward centre during the windows [(start, end)], as [out]."""
-    z = emphasis.ZOOM
+    z = z or emphasis.ZOOM
     w, h = int(width / z) // 2 * 2, int(height / z) // 2 * 2
     x = int(min(max(centre[0] - w / 2, 0), width - w))
     y = int(min(max(centre[1] - h / 2, 0), height - h))
@@ -745,7 +995,23 @@ def during(windows):
 
 
 def windows_of(emphasis_list, kind):
-    return [(a, b) for a, b, k in emphasis_list if k == kind]
+    """The (from, to) of the moments of one kind; "game" takes in every "game@x,y" too."""
+    return [(a, b) for a, b, k in emphasis_list if k == kind or k.startswith(kind + "@")]
+
+
+def game_centres(emphasis_list):
+    """{(x, y) as parts of the game panel: [(from, to)]} for the punch-ins on the game. A plain "game"
+    punches into the middle; "game@0.30,0.65" toward that point (from the left and from the top)."""
+    out = {}
+    for a, b, k in emphasis_list:
+        if k == "game" or k.startswith("game@"):
+            x, y = (float(v) for v in k[5:].split(",")) if "@" in k else (0.5, 0.5)
+            out.setdefault((min(1.0, max(0.0, x)), min(1.0, max(0.0, y))), []).append((a, b))
+    return out
+
+
+def moment_name(kind):
+    return {"body": "whole person", "face": "face"}.get(kind, "game")
 
 
 def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=None):
@@ -768,6 +1034,7 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
         gw = int(round(gh * W / GAME_H / 2)) * 2
         face = plan.get("face")
         faces, bodies = windows_of(stressed, "face"), windows_of(stressed, "body")
+        game_zooms = sorted(game_centres(stressed).items())
         fx_mid = (face[0] + face[2] / 2) if face else cx + cw / 2
         zoom = ""
         camera = "cam"
@@ -780,8 +1047,13 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
             f"{source}split={3 if bodies else 2}[a][b]{'[c]' if bodies else ''};"
             f"[a]crop={cw}:{ch}:{cx}:{cy},scale={W}:{CAM_H}:flags=lanczos,unsharp=5:5:0.5,setsar=1[{camera}];"
             f"{zoom}"
-            f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{GAME_H}:flags=lanczos,setsar=1[game];"
+            f"[b]crop={gw}:{gh}:{(sw - gw) // 2}:0,scale={W}:{GAME_H}:flags=lanczos,setsar=1[{'game0' if game_zooms else 'game'}];"
         )
+        # Punch-ins on the game, one chain step per point zoomed toward.
+        for i, ((x, y), wins) in enumerate(game_zooms):
+            last = i == len(game_zooms) - 1
+            graph += zoom_graph(f"game{i}", "game" if last else f"game{i + 1}", W, GAME_H, (x * W, y * GAME_H), wins,
+                                emphasis.GAME_ZOOM)
         if bodies:
             # The whole person bigger: the cam panel grows down over the game, keeping the cam's full
             # height (hands on the head stay in) and centred on the person; the game shows less, smaller.
@@ -871,8 +1143,12 @@ def find_emphasis(src, start, end, words, cam):
     track = emphasis.cam_track(src, cam, detector, start, end)
     heard = decode_audio(src)[int(start * 16000):int(end * 16000)]
     score, body, talking = emphasis.score_moments(heard, words, track, end - start)
+    person = emphasis.find_moments(score, body, talking, end - start, words)
+    # The game's own big moments, where the person shows no reaction (that would be theirs to show).
+    game = emphasis.game_moments(heard, words, end - start, quiet_face=score < emphasis.SURE)
+    game = [g for g in game if all(g[1] + 0.5 <= p[0] or p[1] + 0.5 <= g[0] for p in person)]
     return [(a + start, b + start, strength, kind)
-            for a, b, strength, kind in emphasis.find_moments(score, body, talking, end - start, words)]
+            for a, b, strength, kind in sorted(person + game)]
 
 
 def emphasis_through(moments, pieces):
@@ -973,9 +1249,12 @@ class SkipClip(Exception):
     """A clip the person doesn't want made into a short."""
 
 
-def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None, font="Classic"):
+def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, zoom=True, level=True, hook_at=None, font="Classic",
+               look=None):
     """Make one short from a horizontal video file. Returns the finished file's path."""
     info = info or {}
+    # The same clip keeps its look when it is made again; different clips get different looks.
+    look = check_look(look) if look else pick_look(look_key(info, os.path.basename(src)), title)
     out_dir = out_dir or OUT_DIR
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(WORK, exist_ok=True)
@@ -1055,13 +1334,14 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
     opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if hook else "off")
     intro = total - (end - start)
-    lines += [f"Caption font: {font}", f"Opening: {opening}", f"Timeline: {start:.3f} {intro:.3f}"]
+    lines += [f"Caption font: {font}", f"Look: {look_text(look)}", f"Opening: {opening}",
+              f"Timeline: {start:.3f} {intro:.3f}"]
     if plan and plan["teaser"]:
         a, b = plan["pieces"][0]
         lines.append(f"Hook: Opens with {a:.1f}–{b:.1f} s of the source, then plays from the start.")
     if plan and plan["emphasis"]:
         lines.append("Big moments shown bigger: " + ", ".join(
-            f"{t:.1f} s ({'whole person' if k == 'body' else 'face'})" for t, k in plan["moments"]))
+            f"{t:.1f} s ({moment_name(k)})" for t, k in plan["moments"]))
     if plan and plan.get("audio"):
         lines.append("Sound: talking evened out, set to the loudness YouTube and TikTok play at.")
     lines += [f"Said in it: {said or '(no speech found)'}", "",
@@ -1072,7 +1352,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         stressed = plan["emphasis"] if plan else []
         with open(ass_file, "w", encoding="utf-8") as f:
             f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed],
-                              windows_of(stressed, "body"), font))
+                              windows_of(stressed, "body"), font, look))
         with open(txt_file, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         try:
@@ -1542,16 +1822,36 @@ def plan_emphasis_list(plan, duration=None):
         try:
             a, b, kind = ((m["start"], m["end"], m.get("kind", "face")) if isinstance(m, dict) else (m[0], m[1], m[2]))
             a, b = float(a), float(b)
+            at = m.get("at") if isinstance(m, dict) else None
+            if kind == "game" and at is not None:
+                x, y = float(at[0]), float(at[1])
+                if not (0 <= x <= 1 and 0 <= y <= 1):
+                    raise ValueError
+                kind = f"game@{x:.2f},{y:.2f}"
         except (TypeError, ValueError, IndexError, KeyError):
-            raise ValueError("each big moment is {start, end, kind} in seconds")
-        if kind not in ("face", "body"):
-            raise ValueError('a big moment\'s kind is "face" (punch in) or "body" (the whole person bigger)')
+            raise ValueError("each big moment is {start, end, kind} in seconds (a game one may add at: [x, y], 0 to 1)")
+        if kind not in ("face", "body", "game") and not kind.startswith("game@"):
+            raise ValueError('a big moment\'s kind is "face" (punch in), "body" (the whole person bigger) '
+                             'or "game" (punch in on the game)')
         if duration is not None:
             a, b = max(0.0, a), min(duration, b)
         if not 0.5 <= b - a <= EMPHASIS_LONGEST + 0.01:
             raise ValueError(f"a big moment is 0.5 s to {EMPHASIS_LONGEST:.0f} s long ({m})")
         out.append((round(a, 3), round(b, 3), kind))
     return sorted(out)
+
+
+def plan_look(plan, info, key=""):
+    """The version's look: the plan's choice ("look" and "colours"), else the short's own, else one
+    picked for the clip. A plan may change only the colours, or only the look."""
+    title = plan_title(plan, info)
+    picked = pick_look(look_key(info, key), title)
+    own = parse_look(info.get("look")) or picked
+    if title and len(title) > 22 and own[0] in ("Outline", "Neon"):
+        own = picked[0], own[1]
+    style = str(plan.get("look") or own[0]).strip().capitalize()
+    colours = str(plan.get("colours") or own[1]).strip().lower()
+    return check_look((style, colours))
 
 
 def check_plan(plan, info, version, label):
@@ -1564,6 +1864,7 @@ def check_plan(plan, info, version, label):
         raise ValueError(f"the style is one of: {', '.join(STYLES)}")
     plan_title(plan, info)
     plan_emphasis_list(plan)
+    plan_look(plan, info)
 
 
 def make_version(src, plan, info, made_from, version, label="", out_dir=None):
@@ -1581,6 +1882,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     pieces = plan_pieces(plan, duration)
     title = plan_title(plan, info)
     font = caption_font(info)
+    chosen = plan_look(plan, info, made_from)
     found = camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
@@ -1613,7 +1915,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             except Exception as e:
                 log(f"  could not even out the talking by itself ({e.__class__.__name__}): evened as a whole")
         with open(ass_file, "w", encoding="utf-8") as f:
-            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body"), font))
+            f.write(build_ass(shown, total, title, [(a, b) for a, b, _ in stressed], windows_of(stressed, "body"), font, chosen))
         out_file = unique_path(out_dir, f"{base_name(made_from)} v{version}{' ' + label if label else ''}", ".mp4")
         changes = [str(c).strip().rstrip(".") for c in plan.get("changes") or [] if str(c).strip()]
         said = " ".join(censor(w["raw"]) for w in shown).strip()
@@ -1632,7 +1934,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             lines.append(f"Moment: {info['moment']}")
         lines += [
             "Trimmed: off (this version keeps the parts its edit plan chose).",
-            f"Version: {version} {label}".rstrip(), f"Caption font: {font}",
+            f"Version: {version} {label}".rstrip(), f"Caption font: {font}", f"Look: {look_text(chosen)}",
         ]
         if plan.get("style"):
             lines.append(f"Style: {plan['style']}")
@@ -1644,7 +1946,7 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         ]
         if stressed:
             lines.append("Big moments shown bigger: " + ", ".join(
-                f"{a:.1f} s ({'whole person' if k == 'body' else 'face'})" for a, _, k in stressed))
+                f"{a:.1f} s ({moment_name(k)})" for a, _, k in stressed))
         lines += [
             f"Said in it: {said or '(no speech found)'}", "",
             "Caption to paste:", version_caption(info, title),
@@ -1731,6 +2033,7 @@ def main():
     m.add_argument("--title")
     m.add_argument("--out", default=OUT_DIR)
     m.add_argument("--caption-font", choices=CAPTION_FONTS, default="Classic")
+    m.add_argument("--look", help='the title look and colours, as "Slam, purple-gold"; picked for the clip if left out')
     m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
     opening = m.add_mutually_exclusive_group()
     opening.add_argument("--hook-at", type=float, help="start a teaser here in the source, in seconds")
@@ -1792,7 +2095,7 @@ def main():
             off = {k: False for k in ("hook", "zoom", "level") if getattr(a, f"no_{k}")}
             if a.hook_at is not None:
                 off["hook_at"] = a.hook_at
-            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, **off)
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, look=parse_look(a.look), **off)
         except SkipClip as e:
             log(f"  skipped: {e}")
             sys.exit(3)

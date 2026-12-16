@@ -432,11 +432,20 @@ def doubtful(segment, names=""):
     """A stretch speech-to-text likely made up: a sign-off over music, a loop of the same words,
     something it is itself unsure was speech (on 2026-12-15 it wrote song lyrics under a gunfight), or
     the hint names read back over a quiet stretch ("Skippy, Migneato, Skippy, Cal", 2026-12-15)."""
-    hinted = {n.strip().lower() for n in names.split(",") if n.strip()}
-    said = [re.sub(r"[^\w']", "", w).lower() for w in (segment.text or "").split()]
-    said = [w for w in said if w]
-    if len(said) >= 3 and all(w in hinted for w in said) and (
-            len(set(said)) < len(said) or segment.no_speech_prob > 0.6):
+    def tokens(text):
+        return tuple(re.findall(r"[\w']+", text.lower()))
+
+    remaining = tokens(segment.text or "")
+    hints = sorted(filter(None, map(tokens, names.split(","))), key=len, reverse=True)
+    matched = []
+    while remaining:
+        name = next((hint for hint in hints if remaining[:len(hint)] == hint), None)
+        if not name:
+            break
+        matched.append(name)
+        remaining = remaining[len(name):]
+    if not remaining and len(matched) >= 3 and (
+            len(set(matched)) < len(matched) or segment.no_speech_prob > 0.6):
         return True
     return (MADE_UP.search(segment.text or "") is not None
             or getattr(segment, "compression_ratio", 1.0) > 2.4
@@ -640,21 +649,17 @@ def chunk_words(words):
         if not text:
             continue
         item = dict(w, text=text)
-        if cur and w.get("piece") == cur[-1].get("piece") and text in GLUED:
-            # The speech model splits "y'all" into "y" + "'all": one word on screen. "'cause" and
-            # "'em" are words of their own.
-            cur[-1] = dict(cur[-1], text=cur[-1]["text"] + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
-            continue
-        if cur and w.get("piece") == cur[-1].get("piece") and w["raw"].strip().startswith("-"):
-            # "non" + "-existent" is one word on screen: NON-EXISTENT.
-            cur[-1] = dict(cur[-1], text=cur[-1]["text"] + "-" + text, raw=cur[-1]["raw"] + w["raw"], end=w["end"])
-            continue
         if cur:
             gap = w["start"] - cur[-1]["end"]
-            ended = cur[-1]["raw"].endswith((".", "?", "!"))
+            ended = cur[-1]["raw"].rstrip().endswith((".", "?", "!"))
+            cut = w.get("piece", 0) != cur[-1].get("piece", 0)
+            hyphen = w["raw"].strip().startswith("-")
+            if not (cut or ended or gap > 0.6) and (hyphen or text in GLUED):
+                previous = cur.pop()
+                text = previous["text"] + ("-" if hyphen else "") + text
+                item = dict(previous, text=text, raw=previous["raw"] + w["raw"], end=w["end"])
             chars = sum(len(x["text"]) + 1 for x in cur) + len(text)
-            cut = w.get("piece", 0) != cur[-1].get("piece", 0)  # never one caption across a cut
-            if len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 13:
+            if cur and (len(cur) >= 3 or gap > 0.6 or ended or cut or w["end"] - cur[0]["start"] > 1.8 or chars > 13):
                 chunks.append(cur)
                 cur = []
         cur.append(item)
@@ -699,7 +704,7 @@ def wrap_title(title, width=12):
 
 
 # ---------------------------------------------------------------- title and name looks
-# The person picked these on 2026-12-15 (decisions/2026-12-15-title-looks-vary.md): titles in Anton with
+# The person picked these on 2026-12-15 (decisions/2026-12-15-captions-looks-and-zooms.md): titles in Anton with
 # a hard coloured shadow, never the same look on every short. Each look comes in three colourways; the
 # program picks one per clip, or an edit plan names one. ASS colours are BGR.
 DARK = "&H00140F10&"
@@ -754,6 +759,13 @@ def title_lines(title):
         if best[1] >= 150:
             break
     return best
+
+
+def look_key(info, fallback):
+    if info.get("url"):
+        return info["url"]
+    start = f"{info['from']:.1f}" if "from" in info else info.get("moment", "").partition(" ")[0]
+    return f"{info.get('source') or fallback}@{start}"
 
 
 def pick_look(key, title=None):
@@ -1134,8 +1146,9 @@ def find_emphasis(src, start, end, words, cam):
     person = emphasis.find_moments(score, body, talking, end - start, words)
     # The game's own big moments, where the person shows no reaction (that would be theirs to show).
     game = emphasis.game_moments(heard, words, end - start, quiet_face=score < emphasis.SURE)
+    game = [g for g in game if all(g[1] + 0.5 <= p[0] or p[1] + 0.5 <= g[0] for p in person)]
     return [(a + start, b + start, strength, kind)
-            for a, b, strength, kind in emphasis.join_close(sorted(person + game))]
+            for a, b, strength, kind in sorted(person + game)]
 
 
 def emphasis_through(moments, pieces):
@@ -1241,8 +1254,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     """Make one short from a horizontal video file. Returns the finished file's path."""
     info = info or {}
     # The same clip keeps its look when it is made again; different clips get different looks.
-    look = check_look(look) if look else pick_look(
-        info.get("url") or f"{info.get('source') or os.path.basename(src)}@{info.get('from', '')}", title)
+    look = check_look(look) if look else pick_look(look_key(info, os.path.basename(src)), title)
     out_dir = out_dir or OUT_DIR
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(WORK, exist_ok=True)
@@ -1832,7 +1844,11 @@ def plan_emphasis_list(plan, duration=None):
 def plan_look(plan, info, key=""):
     """The version's look: the plan's choice ("look" and "colours"), else the short's own, else one
     picked for the clip. A plan may change only the colours, or only the look."""
-    own = parse_look(info.get("look")) or pick_look(info.get("url") or info.get("source") or key, info.get("title"))
+    title = plan_title(plan, info)
+    picked = pick_look(look_key(info, key), title)
+    own = parse_look(info.get("look")) or picked
+    if title and len(title) > 22 and own[0] in ("Outline", "Neon"):
+        own = picked[0], own[1]
     style = str(plan.get("look") or own[0]).strip().capitalize()
     colours = str(plan.get("colours") or own[1]).strip().lower()
     return check_look((style, colours))

@@ -132,8 +132,28 @@ class Listening(Stubbed):
         got, _ = self.listen(lambda audio, vad: [read_back, real])
         self.assertEqual([w["raw"] for w in got], ["Skippy,", "get", "in", "the", "car"])
 
+    def test_a_multiword_hint_is_one_name_when_checking_for_read_back(self):
+        self.stub(shorts, caption_names=lambda: "Big Cal, Sam")
+        echo = segment([said(i * .4, w) for i, w in enumerate("Big Cal Sam Big Cal".split())])
+        real = segment([said(3, "Big"), said(3.4, "Cal"), said(3.8, "Sam")])
+        got, _ = self.listen(lambda audio, vad: [echo, real])
+        self.assertEqual([(w["raw"], w["start"]) for w in got], [("Big", 3), ("Cal", 3.4), ("Sam", 3.8)])
+
 
 class Looks(unittest.TestCase):
+    def test_old_recording_picks_the_same_look_as_a_fresh_cut_of_that_moment(self):
+        for start in ("5.0", "12.3", "24.5"):
+            info = {"source": "recording.mp4", "moment": f"{start} s to 35.0 s"}
+            self.assertEqual(shorts.plan_look({}, info), shorts.pick_look(f"recording.mp4@{start}"))
+
+    def test_a_long_replacement_title_keeps_the_colours_but_drops_inherited_hollow_letters(self):
+        info = {"look": "Outline, pink-cyan", "title": "Wait"}
+        plan = {"title": "Nobody expected that ending"}
+        style, colours = shorts.plan_look(plan, info)
+        self.assertNotIn(style, ("Neon", "Outline"))
+        self.assertEqual(colours, "pink-cyan")
+        self.assertEqual(shorts.plan_look(dict(plan, look="Neon"), info), ("Neon", "pink-cyan"))
+
     def test_each_clip_keeps_its_look_and_clips_differ(self):
         picks = {shorts.pick_look(f"https://clips.twitch.tv/Clip{i}") for i in range(40)}
         self.assertEqual(shorts.pick_look("x"), shorts.pick_look("x"))
@@ -189,6 +209,16 @@ class Looks(unittest.TestCase):
 
 
 class CaptionSize(unittest.TestCase):
+    def test_dialogue_dashes_do_not_join_sentences_or_bridge_pauses(self):
+        for first, start in [("you?", 0.3), ("you", 1.5)]:
+            words = [{"start": 0, "end": 0.3, "raw": first}, {"start": start, "end": start + .3, "raw": "-Yeah"}]
+            self.assertEqual([[w["text"] for w in c] for c in shorts.chunk_words(words)], [["YOU"], ["YEAH"]])
+
+    def test_the_whole_hyphenated_word_moves_to_the_next_caption_when_it_wont_fit(self):
+        words = [{"start": i * .3, "end": i * .3 + .3, "raw": word}
+                 for i, word in enumerate(["It's", "non", "-existent"])]
+        self.assertEqual([[w["text"] for w in c] for c in shorts.chunk_words(words)], [["IT'S"], ["NON-EXISTENT"]])
+
     def test_three_long_words_are_split_so_the_caption_stays_big(self):
         # 2026-12-15: "BIG SANTA'S BEEN" was drawn at 85 px, two thirds of the usual size
         words = [{"start": t, "end": t + 0.25, "raw": w} for t, w in ((0, "big"), (0.3, "Santa's"), (0.6, "been"))]
@@ -210,6 +240,27 @@ class CaptionSize(unittest.TestCase):
 
 
 class GameMoments(unittest.TestCase):
+    def test_a_nearby_game_zoom_cannot_erase_the_reaction_before_hook_selection(self):
+        with patch.object(shorts.cv2.FaceDetectorYN, "create"), patch.object(emphasis, "cam_track"), \
+                patch.object(shorts, "decode_audio", return_value=self.bang(9.6)), \
+                patch.object(emphasis, "score_moments", return_value=(np.zeros(300), [], [])), \
+                patch.object(emphasis, "find_moments", return_value=[(9, 10.5, 4.8, "face")]):
+            plan, _, _ = shorts.plan_emphasis("v", 0, 30, [], True, True, level=False)
+        self.assertEqual(plan["teaser"], (8.6, 11.6))
+
+    def test_game_sounds_can_zoom_but_only_a_reaction_opens_the_short(self):
+        game = self.bang(20)
+        moments = emphasis.game_moments(game, [], 30)
+        with patch.object(shorts, "find_emphasis", return_value=moments):
+            def plan(**options):
+                return shorts.plan_emphasis("v", 0, 30, [], True, True, level=False, **options)[0]
+
+            self.assertIsNone(plan()["teaser"])
+            self.assertEqual(plan(hook_at=20)["teaser"], (20, 23))
+            moments.insert(0, (9, 10.5, 4.8, "face"))
+            self.assertEqual(plan(zoom=False)["teaser"], (8.6, 11.6))
+            self.assertIn("game", [kind for _, kind in plan()["moments"]])
+
     def bang(self, at, seconds=30.0):
         audio = np.full(int(seconds * 16000), 0.01, np.float32)
         audio[int(at * 16000):int((at + 0.4) * 16000)] = 0.6

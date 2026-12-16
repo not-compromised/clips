@@ -361,7 +361,7 @@ def join_close(moments):
 
 def pick_hook(moments, words, duration):
     """(start, end) of the moment to show first, or None: only a clear one from later in the clip."""
-    later = [m for m in moments if m[0] >= HOOK_NOT_BEFORE]
+    later = [m for m in moments if m[0] >= HOOK_NOT_BEFORE and m[-1] in ("face", "body")]
     if not later or duration < 12:
         return None
     start = max(later, key=lambda m: m[2])[0]

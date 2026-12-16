@@ -11,6 +11,8 @@ def clean_commit():
         return subprocess.check_output(["git", *args], text=True).strip()
 
     try:
+        if git("rev-parse", "--show-prefix"):
+            return None
         commit = git("rev-parse", "--verify", "HEAD")
         if not git("status", "--porcelain", "--untracked-files=normal"):
             return commit

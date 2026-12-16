@@ -1,8 +1,10 @@
 """A contributor needs both suites on the commit the owner will review."""
 import io
+import subprocess
 import sys
+import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +13,22 @@ import check_change
 
 
 class ChangeChecks(unittest.TestCase):
+    def test_source_copy_cannot_claim_the_parent_commit(self):
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c",
+                                                "user.email=test@example.invalid", *args], text=True).strip()
+
+            git("init", "-q")
+            Path(".gitignore").write_text("archive/\n")
+            git("add", ".gitignore")
+            git("commit", "-qm", "Parent")
+            self.assertEqual(check_change.clean_commit(), git("rev-parse", "HEAD"))
+            Path("archive/tools").mkdir(parents=True)
+            Path("archive/tools/check_change.py").write_bytes(Path(check_change.__file__).read_bytes())
+            with chdir("archive"):
+                self.assertIsNone(check_change.clean_commit())
+
     def report(self, commits, app=True, panel=True):
         output = io.StringIO()
         with patch.object(check_change, "clean_commit", side_effect=commits), \

@@ -435,7 +435,8 @@ def doubtful(segment, names=""):
     hinted = {n.strip().lower() for n in names.split(",") if n.strip()}
     said = [re.sub(r"[^\w']", "", w).lower() for w in (segment.text or "").split()]
     said = [w for w in said if w]
-    if hinted and len(said) >= 3 and sum(w in hinted for w in said) >= 0.5 * len(said):
+    if len(said) >= 3 and all(w in hinted for w in said) and (
+            len(set(said)) < len(said) or segment.no_speech_prob > 0.6):
         return True
     return (MADE_UP.search(segment.text or "") is not None
             or getattr(segment, "compression_ratio", 1.0) > 2.4
@@ -484,7 +485,8 @@ def transcribe(video, audio=None, model_name=None):
         log(f"  could not load {name} ({e.__class__.__name__}), using {WHISPER_MODEL}")
         model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
                              download_root=MODELS)
-    hints = {} if long else {"hotwords": caption_names()} if caption_names() else {}
+    names = None if long else caption_names()
+    hints = {"hotwords": names} if names else {}
     careful = {} if long else {"beam_size": 5}
 
     def words_from(vad, part=None):
@@ -513,24 +515,28 @@ def transcribe(video, audio=None, model_name=None):
                           for w in s.words or [] if w.probability >= 0.2])
         return lines
 
-    def words_spread():
+    def words_spread(part=None):
         # Last resort: segment timings only, words spread evenly across each segment.
-        segments, _ = model.transcribe(audio, language="en", vad_filter=True,
-                                       condition_on_previous_text=False)
+        segments, _ = model.transcribe(audio if part is None else part, language="en", vad_filter=True,
+                                       condition_on_previous_text=False, **careful, **hints)
         out = []
         for s in segments:
+            if not long and doubtful(s, names or ""):
+                continue
             parts = s.text.split()
             step = (s.end - s.start) / max(len(parts), 1)
             for i, p in enumerate(parts):
                 out.append({"start": s.start + i * step, "end": s.start + (i + 1) * step, "raw": p})
         return out
 
-    # When the words of one stretch cannot be timed, the clip is heard again in short pieces, so one
-    # bad stretch costs only its own few seconds; plain segment times are the last resort.
-    tries = [lambda: words_from(True)]
-    if not long:
-        tries.append(lambda: in_chunks(lambda part: words_from(True, part), audio))
-    tries += [lambda: words_from(False), words_spread]
+    def recover_piece(part):
+        try:
+            return words_from(True, part)
+        except IndexError:
+            return words_spread(part)
+
+    tries = [lambda: words_from(True), lambda: words_from(False), words_spread] if long else [
+        lambda: words_from(True), lambda: in_chunks(recover_piece, audio)]
     for attempt in tries:
         try:
             heard = attempt()

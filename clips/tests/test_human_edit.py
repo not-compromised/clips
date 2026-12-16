@@ -65,6 +65,31 @@ class Listening(Stubbed):
         pieces = [a for a in asked if a["seconds"] <= shorts.CHUNK]
         self.assertEqual(len(pieces), 6)  # 20 s in 8 s pieces, for each listen
 
+    def test_real_dialogue_with_two_hint_names_survives_both_listens(self):
+        self.stub(shorts, caption_names=lambda: "Skippy, Cal, Migneato")
+        first = segment([said(0, "Skippy"), said(.4, "and"), said(.8, "Cal")])
+        missed = segment([said(2, "Cal"), said(2.4, "help"), said(2.8, "Skippy")])
+        got, _ = self.listen(lambda audio, vad: [first] if vad else [first, missed])
+        self.assertEqual([w["raw"] for w in got], "Skippy and Cal Cal help Skippy".split())
+
+    def test_segment_times_rescue_only_the_pieces_that_cannot_align(self):
+        def transcribe(audio, word_timestamps=False, **kw):
+            if word_timestamps:
+                if len(audio) == 8 * 16000:
+                    return [segment([said(1, "before")])], None
+                raise IndexError("find_alignment")
+            line = segment([], "hello there")
+            line.start, line.end = 1, 3
+            return [line, segment([], "Thanks for watching!")], None
+
+        model = SimpleNamespace(transcribe=transcribe)
+        with patch.dict(sys.modules, faster_whisper=SimpleNamespace(WhisperModel=lambda *a, **kw: model)):
+            for seconds, expected in [(6, [("hello", 1), ("there", 2)]),
+                                      (14, [("before", 1), ("hello", 9), ("there", 10)])]:
+                with self.subTest(seconds=seconds):
+                    got = shorts.transcribe("v", np.ones(16000 * seconds, np.float32))
+                    self.assertEqual([(w["raw"], w["start"]) for w in got], expected)
+
     def test_clips_use_the_careful_model_with_the_persons_names(self):
         names = os.path.join(self.tmp.name, "names.txt")
         with open(names, "w", encoding="utf-8") as f:

@@ -1863,6 +1863,104 @@ def version_of(info):
     return (int(m.group(1)), m.group(2)) if m else (1, "")
 
 
+# ---------------------------------------------------------------- clip IDs
+
+# Every short has a number, "C-142", to give an agent: "work on C-142". It is given the first time the
+# window lists the short, oldest clip first, and stays with the clip through every remake (one per
+# short_key). A number is never given twice, even after its short is gone.
+ID_PREFIX = "C-"
+OTHER_VERSIONS = "other versions"  # where the window keeps versions that lost an A/B pick or were replaced
+
+
+def short_key(name, info):
+    """One key per clip or moment, which stays the same when the short is remade."""
+    slug = clip_slug(info.get("url", ""))
+    if slug:
+        return slug
+    if info.get("source"):
+        return "file:" + os.path.normcase(info["source"]) + ("@" + info["moment"] if info.get("moment") else "")
+    return os.path.splitext(name)[0]
+
+
+def ids_path():
+    return os.path.join(STATE, "ids.json")
+
+
+def load_ids(path=None):
+    """{"next": n, "ids": {short key: number}}; None when the file is there but can't be read, so that
+    nothing is numbered again over it."""
+    try:
+        with open(path or ids_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {"next": 1, "ids": {}}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("ids"), dict):
+        return None
+    return data
+
+
+def give_ids(keys, path=None):
+    """Numbers for these short keys, oldest first: {key: "C-142"}. Keys without one get the next
+    numbers and are saved. {} when the saved numbers can't be read."""
+    path = path or ids_path()
+    data = load_ids(path)
+    if data is None:
+        return {}
+    ids = data["ids"]
+    nxt = max([int(data.get("next") or 1)] + [n + 1 for n in ids.values()])
+    new = [k for k in dict.fromkeys(keys) if k not in ids]
+    for k in new:
+        ids[k] = nxt
+        nxt += 1
+    if new:
+        data["next"] = nxt
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, path)
+    return {k: f"{ID_PREFIX}{ids[k]}" for k in keys if k in ids}
+
+
+def id_number(text):
+    """142 from "C-142", "c142", "#142" or "142"; None if it isn't one."""
+    m = re.fullmatch(r"\s*(?:c\s*-?\s*|#)?(\d+)\s*", text or "", re.I)
+    return int(m.group(1)) if m else None
+
+
+def find_id(text, out_dir=None, path=None):
+    """The short with this ID: {"id", "key", "url", "source", "files"}, its versions' videos newest first,
+    from the shorts folder and its other-versions and set-aside folders. None if no short has it."""
+    n = id_number(text)
+    data = load_ids(path)
+    if n is None or not data:
+        return None
+    key = next((k for k, v in data["ids"].items() if v == n), None)
+    if key is None:
+        return None
+    out_dir = out_dir or OUT_DIR
+    found, info_of = [], {}
+    for folder in (out_dir, os.path.join(out_dir, OTHER_VERSIONS), os.path.join(out_dir, ASIDE)):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith(".mp4") or name.endswith(".part.mp4"):
+                continue
+            info = read_txt(os.path.join(folder, os.path.splitext(name)[0] + ".txt"))
+            if short_key(name, info) == key:
+                path_ = os.path.join(folder, name)
+                found.append((version_of(info), os.path.getmtime(path_), path_))
+                info_of[path_] = info
+    found.sort(reverse=True)
+    newest = info_of[found[0][2]] if found else {}
+    return {"id": f"{ID_PREFIX}{n}", "key": key, "url": newest.get("url", ""), "source": newest.get("source", ""),
+            "files": [f[2] for f in found]}
+
+
 EMPHASIS_LONGEST = 6.0
 
 
@@ -2127,6 +2225,9 @@ def main():
     so.add_argument("short")
     so.add_argument("out")
     so.add_argument("--out-dir", default=OUT_DIR, help="the shorts folder the short is in")
+    ci = sub.add_parser("id", help="find a short by its ID, such as C-142, as the window shows it")
+    ci.add_argument("id")
+    ci.add_argument("--out-dir", default=OUT_DIR, help="the shorts folder")
     wd = sub.add_parser("words")
     wd.add_argument("video")
     wd.add_argument("out")
@@ -2158,6 +2259,14 @@ def main():
     elif a.cmd == "source":
         _, txt = short_files(a.short, a.out_dir)
         print(source_of(read_txt(txt), os.path.abspath(a.out)))
+    elif a.cmd == "id":
+        found = find_id(a.id, a.out_dir)
+        if not found:
+            print(f"No short has the ID {a.id}. The window gives each short its ID when it lists it.", file=sys.stderr)
+            sys.exit(2)
+        print(f"{found['id']}: {found['url'] or found['source'] or found['key']}")
+        for f in found["files"] or ["(no video of it is left in the shorts folder)"]:
+            print(f)
     elif a.cmd == "words":
         print(write_words(a.video, a.out))
     elif a.cmd == "reedit":

@@ -324,7 +324,7 @@ function renderList() {
     return `<li><button class="item" data-key="${esc(it.key)}" aria-current="${it.key === sel}" title="${esc(nameOf(it))}\n${esc(meta)}">
       <span class="thumb" ${it.thumb ? `style="background-image:url('${esc(it.thumb)}')"` : ""}></span>
       <span class="about"><span class="tline"><span class="t ${info.title ? "" : "said"}">${esc(label)}</span>${numbered(it) ? `<span class="no">${numbered(it).trim()}</span>` : ""}</span>
-      <span class="under"><span class="m">${esc(day(info.date) || day(it.made))}<span class="len">${secs(it.seconds) ? " · " + secs(it.seconds) : ""}</span><span class="game">${info.game ? " · " + esc(tight ? gameShort(info.game) : info.game) : ""}</span></span>${chips.join("")}</span></span></button></li>`;
+      <span class="under"><span class="m">${it.id ? `<span class="cid">${esc(it.id)}</span> · ` : ""}${esc(day(info.date) || day(it.made))}<span class="len">${secs(it.seconds) ? " · " + secs(it.seconds) : ""}</span><span class="game">${info.game ? " · " + esc(tight ? gameShort(info.game) : info.game) : ""}</span></span>${chips.join("")}</span></span></button></li>`;
   }).join("");
   if (html !== listSig) {
     const scroll = $("list").scrollTop;
@@ -650,6 +650,7 @@ const ACTS = {
   },
   copyLink: it => copy(it.info.url, "Twitch link", "copyLink"),
   copyPath: it => copy(it.path, "File location", "copyPath"),
+  copyId: it => copy(it.id, "ID", "copyId"),
   useWords: async it => {  // take the suggested opening words as the title
     const text = words(said(it), 70), slot = slotOf("postTitle", it.key, "", it.name), key = it.key, name = it.name;
     it.postTitle = text;

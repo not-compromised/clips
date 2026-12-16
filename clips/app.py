@@ -36,10 +36,11 @@ SCORES = os.path.join(shorts.STATE, "scores.json")
 OLD_SCORES = os.path.join(HERE, "scores.json")  # where scores were kept before 2026-11-28, inside the code
 DROPS = os.path.join(shorts.STATE, "drops.json")
 REEDITS = os.path.join(shorts.STATE, "reedits.json")
+IDS = None  # where the clip IDs are saved; None: in the state folder (shorts.ids_path)
 WEBHOOK_SERVICE = "stream-clips-t3-drop"  # Windows Credential Manager entry holding the T3 task's link
 REEDIT_SERVICE = "stream-clips-t3-reedit"  # the same for the task that makes A/B versions from his notes
 TALK_SERVICE = "stream-clips-t3-talk"  # and for the one that opens a thread to work on a clip with him
-OTHER = "other versions"  # versions that lost an A/B pick or were replaced, kept here; nothing is deleted
+OTHER = shorts.OTHER_VERSIONS  # versions that lost an A/B pick or were replaced, kept here; nothing is deleted
 REEDIT_WAIT = 60  # seconds after Send before a short goes to be re-edited, so Undo can still stop it
 STUCK_AFTER = dt.timedelta(hours=3)  # a re-edit with T3 this long can be sent again, like a long video
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".flv", ".m4v", ".avi", ".ts")
@@ -78,14 +79,7 @@ def _run(args):
 read_txt = shorts.read_txt  # the program reads the same .txt
 
 
-def short_key(name, info):
-    """One key per clip or moment, which stays the same when the short is remade."""
-    slug = shorts.clip_slug(info.get("url", ""))
-    if slug:
-        return slug
-    if info.get("source"):
-        return "file:" + os.path.normcase(info["source"]) + ("@" + info["moment"] if info.get("moment") else "")
-    return os.path.splitext(name)[0]
+short_key = shorts.short_key
 
 
 def edit_args(info):
@@ -635,6 +629,10 @@ class Api:
             found[key] = item
         # By the clip's own date, so a remade short keeps its place in the list.
         items = sorted(found.values(), key=lambda i: (i["info"].get("date") or i["made"][:10], i["key"]), reverse=True)
+        with _lock:  # the oldest clip gets the lowest number
+            ids = shorts.give_ids([i["key"] for i in reversed(items)], IDS)
+        for i in items:
+            i["id"] = ids.get(i["key"], "")
         by_key = {i["key"]: i for i in items}
         for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
             if e["key"] in by_key:
@@ -1743,8 +1741,9 @@ def bind_drop(window, api):
 def use_folder(out_dir):
     """Run against another shorts folder (for trying the app out): its scores live beside the shorts,
     so the real scores.json is never touched."""
-    global SCORES, OLD_SCORES, DROPS, REEDITS, TRIAL
+    global SCORES, OLD_SCORES, DROPS, REEDITS, IDS, TRIAL
     TRIAL = True
+    IDS = os.path.join(os.path.abspath(out_dir), "ids.json")
     DROPS = os.path.join(os.path.abspath(out_dir), "drops.json")
     REEDITS = os.path.join(os.path.abspath(out_dir), "reedits.json")
     shorts.OUT_DIR = os.path.abspath(out_dir)

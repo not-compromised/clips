@@ -1,5 +1,5 @@
 """Clip IDs: every short has a number such as C-142, shown in the window, to tell an agent which clip
-to work on. Asked for 2026-12-16: "ID every single clip so then if I want to make changes with an agent
+to work on. Asked for 2026-12-15: "ID every single clip so then if I want to make changes with an agent
 I can just ID the clip"."""
 import json
 import os
@@ -84,6 +84,30 @@ class FindingAShortByItsId(Folder):
         self.assertIsNone(shorts.find_id("C-9"))
         self.assertIsNone(shorts.find_id("hello"))
 
+    def test_a_short_set_aside_has_an_id_too_in_date_order(self):
+        # Review finding: a short already set aside got no ID, and the next number when brought back
+        self.made("GTA newer", "Newer-2", "2026-12-02")
+        self.made("GTA put away", "Away-1", "2026-10-01", folder=shorts.ASIDE)
+        state = app.Api().state()
+        self.assertEqual({i["key"]: i["id"] for i in state["items"]}, {"Newer-2": "C-2"})
+        self.assertEqual([(a["name"], a["id"]) for a in state["aside"]], [("GTA put away.mp4", "C-1")])
+        self.assertEqual(shorts.find_id("C-1")["files"], [os.path.join(self.out, shorts.ASIDE, "GTA put away.mp4")])
+
+    def test_a_held_ids_file_only_waits_for_the_next_look(self):
+        # Review finding: the backup reading ids.json as a new short came in made the save fail
+        shorts.give_ids(["a"])
+        real = os.replace
+
+        def held(src, dst):
+            raise PermissionError(32, "The process cannot access the file")
+        os.replace = held
+        try:
+            self.assertEqual(shorts.give_ids(["a", "b"]), {"a": "C-1"})
+        finally:
+            os.replace = real
+        self.assertEqual([n for n in os.listdir(shorts.STATE) if n.endswith(".tmp")], [])
+        self.assertEqual(shorts.give_ids(["a", "b"]), {"a": "C-1", "b": "C-2"})
+
     def test_a_trial_folder_numbers_its_own_shorts(self):
         real = shorts.ids_path()
         trial = os.path.join(self.tmp.name, "trial")
@@ -96,6 +120,7 @@ class FindingAShortByItsId(Folder):
             self.assertEqual(app.Api().state()["items"][0]["id"], "C-1")
             self.assertTrue(os.path.exists(os.path.join(trial, "ids.json")))
             self.assertFalse(os.path.exists(real))
+            self.assertEqual(shorts.find_id("C-1", trial)["files"], [os.path.join(trial, "GTA clip.mp4")])
         finally:
             for n, v in saved.items():
                 setattr(app, n, v)

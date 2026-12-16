@@ -1918,9 +1918,17 @@ def give_ids(keys, path=None):
         data["next"] = nxt
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=1, ensure_ascii=False)
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1, ensure_ascii=False)
+            os.replace(tmp, path)
+        except OSError:  # held for a moment (the backup reading it, say): the next look saves them
+            for k in new:
+                del ids[k]
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     return {k: f"{ID_PREFIX}{ids[k]}" for k in keys if k in ids}
 
 
@@ -1932,7 +1940,11 @@ def id_number(text):
 
 def find_id(text, out_dir=None, path=None):
     """The short with this ID: {"id", "key", "url", "source", "files"}, its versions' videos newest first,
-    from the shorts folder and its other-versions and set-aside folders. None if no short has it."""
+    from the shorts folder and its other-versions and set-aside folders. None if no short has it.
+    A trial folder (app.py --out) keeps its own numbers beside its shorts, and those are used for it."""
+    out_dir = out_dir or OUT_DIR
+    if path is None and os.path.isfile(os.path.join(out_dir, "ids.json")):
+        path = os.path.join(out_dir, "ids.json")
     n = id_number(text)
     data = load_ids(path)
     if n is None or not data:
@@ -1940,7 +1952,6 @@ def find_id(text, out_dir=None, path=None):
     key = next((k for k, v in data["ids"].items() if v == n), None)
     if key is None:
         return None
-    out_dir = out_dir or OUT_DIR
     found, info_of = [], {}
     for folder in (out_dir, os.path.join(out_dir, OTHER_VERSIONS), os.path.join(out_dir, ASIDE)):
         try:

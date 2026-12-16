@@ -355,7 +355,7 @@ function renderListAround(items) {
   let foot = `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>
     <div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder">Open folder</button></div>`;
   if (S.aside.length) foot += `<details ${$("listfoot").querySelector("details[open]") ? "open" : ""}><summary>${S.aside.length} set aside: bring back</summary><div class="aside">${S.aside.map(a =>
-    `<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button>`).join("")}</div></details>`;
+    `<span class="arow">${a.id ? `<button class="linkbtn cid" data-copyid="${esc(a.id)}" title="Copy this short's ID">${esc(a.id)}</button> · ` : ""}<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button></span>`).join("")}</div></details>`;
   put("listfoot", foot);
 }
 
@@ -810,6 +810,7 @@ $("listhead").addEventListener("change", e => {
 $("listfoot").addEventListener("click", async e => {
   const d = e.target.dataset;
   if (d.restore) { const r = await save(() => api().restore(d.restore)); showError(r.ok ? "" : r.error); refresh(true); }
+  else if (d.copyid) { const r = await api().copy(d.copyid); if (r.ok) toast(`Copied ${d.copyid}.`); else showError(r.error); }
   else if (d.act) headerAct(d.act);
 });
 $("blank").addEventListener("click", e => {

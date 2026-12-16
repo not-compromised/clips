@@ -629,10 +629,6 @@ class Api:
             found[key] = item
         # By the clip's own date, so a remade short keeps its place in the list.
         items = sorted(found.values(), key=lambda i: (i["info"].get("date") or i["made"][:10], i["key"]), reverse=True)
-        with _lock:  # the oldest clip gets the lowest number
-            ids = shorts.give_ids([i["key"] for i in reversed(items)], IDS)
-        for i in items:
-            i["id"] = ids.get(i["key"], "")
         by_key = {i["key"]: i for i in items}
         for e in load_reedits():  # the newest re-edit and T3 thread of each short, as the window shows them
             if e["key"] in by_key:
@@ -657,6 +653,15 @@ class Api:
                      for n in sorted(os.listdir(folder)) if n.lower().endswith(".mp4")]
         except OSError:
             aside = []
+        for a in aside:
+            a["key"] = short_key(a["name"], a["info"])
+        # Every short has an ID, set aside or not; the oldest clip gets the lowest number.
+        dated = [(i["info"].get("date") or i["made"][:10], i["key"]) for i in items]
+        dated += [(a["info"].get("date") or "", a["key"]) for a in aside]
+        with _lock:
+            ids = shorts.give_ids([k for _, k in sorted(dated)], IDS)
+        for i in items + aside:
+            i["id"] = ids.get(i["key"], "")
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),

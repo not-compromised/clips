@@ -65,6 +65,28 @@ GitHub routes reviews to the owner through CODEOWNERS. The owner merge records t
 
 ## Tests
 
+### Linux development server
+
+From the project root, set up a private test environment once with Python 3.12 and Git. Use a separate checkout from any Windows installation.
+
+```sh
+python3 -m venv clips/.venv
+clips/.venv/bin/python -m pip install -r clips/requirements-test.txt playwright==1.65.0
+clips/.venv/bin/python -m playwright install --only-shell chromium
+```
+
+On a minimal Ubuntu server, Chromium may also need system libraries. `clips/.venv/bin/python -m playwright install-deps --dry-run chromium` lists them. The administrator of the development environment can install them with `playwright install-deps chromium` from the same environment.
+
+After each change, run both suites with one command. They use simulated playback and saves and need no personal footage, speech model or Windows installation.
+
+```sh
+clips/.venv/bin/python -B tools/check_change.py
+```
+
+The last two lines give the test counts, skips and exact commit for the PR. A failed or empty suite, missing browser, uncommitted edit or change of commit during the run gives a nonzero exit. For a review result, rerun on the clean commit you plan to push. Share the summary alongside what you tried and what changed. Keep local logs private. GitHub still runs both Windows checks, including the installer trial.
+
+### Individual commands
+
 ```
 clips\.venv\Scripts\python.exe -m pip install -r clips\requirements-test.txt
 clips\.venv\Scripts\python.exe -B -m unittest discover -s clips/tests

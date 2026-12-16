@@ -198,9 +198,6 @@ def lower_priority():
     set_priority(BELOW_NORMAL)
 
 
-LIGHT = False  # set while the stream is live (or Twitch cannot be asked): only the work a short needs
-
-
 def match_priority_to_stream():
     """The watcher works while live too, at the lowest priority, so the game keeps the PC (decision
     2026-11-28-clip-watcher-works-while-live). If Twitch can't be asked, it is treated as live."""
@@ -209,8 +206,8 @@ def match_priority_to_stream():
     except Exception:
         live = "unknown"
     set_priority(BELOW_NORMAL if live == "offline" else LOWEST)
-    global LIGHT
-    LIGHT = live != "offline"
+    # A short made while live gets the same work as one made offline, only slower: most shorts are
+    # made during a stream (decisions/2026-12-12-second-listen-while-live.md).
     return live
 
 
@@ -476,7 +473,7 @@ def transcribe(video, audio=None):
     else:
         heard = []
     # Long recordings are scanned once for candidate moments. Recheck only the selected clips.
-    if LIGHT or audio.size > 16000 * (MAX_CLIP_SECONDS + 1) or not audio.any():
+    if audio.size > 16000 * (MAX_CLIP_SECONDS + 1) or not audio.any():
         return heard
     try:
         other = without_filter()
@@ -1005,7 +1002,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         w["start"] = max(0.0, w["start"])
     try:
         plan, shown, total = plan_emphasis(src, start, end, kept, cam, found.get("face"),
-                                            hook and not LIGHT, zoom and not LIGHT, level and not LIGHT, hook_at)
+                                            hook, zoom, level, hook_at)
         if plan["teaser"]:
             log(f"  hook: {plan['teaser'][0]:.1f}-{plan['teaser'][1]:.1f} s shown first")
         if plan["emphasis"]:

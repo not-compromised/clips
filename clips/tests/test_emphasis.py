@@ -300,13 +300,32 @@ class OpeningAndSound(Stubbed):
             raise RuntimeError("encoder failed")
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None})
-        self.stub(shorts, LIGHT=False, probe=lambda p: (1280, 720, 5), decode_audio=lambda p: np.zeros(5),
+        self.stub(shorts, probe=lambda p: (1280, 720, 5), decode_audio=lambda p: np.zeros(5),
                   transcribe=lambda *args: [], sound_track=lambda *args: np.ones((2048, 2), np.float32),
                   loudness_of=lambda path: -14, render=fail)
         with self.assertRaisesRegex(RuntimeError, "encoder failed"):
             shorts.make_short("trial.mp4", trim=False)
         self.assertFalse(os.listdir(shorts.WORK))
         self.assertFalse(os.listdir(self.out))
+
+    def test_a_short_made_while_live_keeps_its_teaser_zooms_and_levelling(self):
+        asked = []
+
+        def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None):
+            asked.append((hook, zoom, level))
+            raise RuntimeError("planned")  # the short goes on plain; only what was asked for matters here
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("encoder failed")
+
+        self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None})
+        self.stub(shorts, is_live=lambda: True, set_priority=lambda level: None, plan_emphasis=plan_emphasis,
+                  probe=lambda p: (1280, 720, 5), decode_audio=lambda p: np.zeros(5),
+                  transcribe=lambda *args: [], render=fail)
+        shorts.match_priority_to_stream()  # the watcher, while the person is live
+        with self.assertRaisesRegex(RuntimeError, "encoder failed"):
+            shorts.make_short("trial.mp4", trim=False)
+        self.assertEqual(asked, [(True, True, True)])
 
     def test_audio_fades_at_the_join_without_adding_time(self):
         self.stub(shorts, sound_track=lambda *a: np.ones((5 * emphasis.RATE, 2), np.float32),
@@ -327,7 +346,7 @@ class OpeningAndSound(Stubbed):
 
 
 class Listening(Stubbed):
-    def listen(self, light, second, seconds=1):
+    def listen(self, live, second, seconds=1):
         calls = []
 
         def transcribe(audio, vad_filter, **kwargs):
@@ -336,8 +355,14 @@ class Listening(Stubbed):
                 raise second
             return ([] if vad_filter else second), None
 
+        def is_live():
+            if live is None:
+                raise OSError("Twitch could not be asked")
+            return live
+
         model = SimpleNamespace(transcribe=transcribe)
-        self.stub(shorts, LIGHT=light)
+        self.stub(shorts, is_live=is_live, set_priority=lambda level: None)
+        shorts.match_priority_to_stream()  # what the watcher does before each clip
         with patch.dict(sys.modules, faster_whisper=SimpleNamespace(WhisperModel=lambda *a, **kw: model)):
             return shorts.transcribe("v", np.ones(16000 * seconds, np.float32)), calls
 
@@ -351,8 +376,10 @@ class Listening(Stubbed):
         self.assertEqual(calls, [True, False])
         self.assertEqual([w["raw"] for w in got], ["we", "made", "it"])
 
-    def test_live_or_unknown_stream_only_listens_once(self):
-        self.assertEqual(self.listen(True, []), ([], [True]))
+    def test_live_or_unknown_stream_still_listens_twice(self):
+        # decisions/2026-12-12-second-listen-while-live.md: most shorts are made while live
+        self.assertEqual(self.listen(True, []), ([], [True, False]))
+        self.assertEqual(self.listen(None, []), ([], [True, False]))
 
     def test_long_recordings_only_listen_once_before_moments_are_picked(self):
         self.assertEqual(self.listen(False, [], 190), ([], [True]))

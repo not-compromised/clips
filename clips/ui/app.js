@@ -69,8 +69,7 @@ const selected = () => S && S.items.find(i => i.key === sel);
 const said = it => { const s = (it.info || {}).said || ""; return s.startsWith("(no speech") ? "" : s.replace(/ -(?=\w)/g, "-").replace(/\s+\S*\s*-+$/, "").trim(); };
 const trimmed = it => { const t = (it.info || {}).trimmed || ""; return t && !t.startsWith("nothing") && !t.startsWith("off") ? t.split(" (")[0] : ""; };
 const job = key => S.jobs.find(j => j.state === "running" && j.key === key);
-// A comparison works beside the short and never changes it; only a remake replaces it.
-const comparing = j => ["Check captions and openings", "Render comparison"].includes(j.label);
+const comparing = j => !!j.compare;  // a comparison works beside the short and never changes it
 const reediting = it => it.reedit && ["waiting", "sent", "working"].includes(it.reedit.status);
 const styleOf = p => (p.info || {}).style || "";
 const day = iso => { if (!iso) return ""; const d = new Date(iso.length === 10 ? iso + "T12:00" : iso); return isNaN(d) ? iso : d.toLocaleDateString("en-US", {month: "short", day: "numeric"}); };

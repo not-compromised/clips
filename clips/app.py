@@ -835,7 +835,7 @@ class Api:
             compare.write(directory / (token + ".json"), options)
             args += ["--request", token]
         label = "Check captions and openings" if action == "prepare" else "Render comparison"
-        return {"ok": True, "job": self._job(label, args, key=key)}
+        return {"ok": True, "job": self._job(label, args, key=key, compare=True)}
 
     def set_watcher(self, on):
         if TRIAL:
@@ -858,11 +858,11 @@ class Api:
     STEPS = (("making one:", 1, "Getting the clip"), ("cam:", 2, "Writing captions"),
              ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"))
 
-    def _job(self, label, args, after=None, key=None):
+    def _job(self, label, args, after=None, key=None, compare=False):
         job_id = dt.datetime.now().strftime("%H%M%S%f")
         with _lock:
             _jobs[job_id] = {"label": label, "state": "running", "line": "Starting", "key": key, "step": 0,
-                             "started": time.time()}
+                             "started": time.time(), "compare": compare}
 
         def show(**changes):
             with _lock:

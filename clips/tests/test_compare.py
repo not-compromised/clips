@@ -328,6 +328,8 @@ class Experiments(Stubbed):
         with patch.object(app.Api, "_job") as job:
             self.assertFalse(self.action("prepare", wrong)["ok"])
             job.assert_not_called()
+            self.assertTrue(self.action("prepare", self.preview())["ok"])
+            self.assertTrue(job.call_args.kwargs["compare"])  # the window never calls it a remake
 
     def test_light_render_is_marked_and_queued_only_after_it_succeeds(self):
         def render(src, ass, cam, out, *args, **kwargs):

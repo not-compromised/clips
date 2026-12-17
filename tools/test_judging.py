@@ -215,12 +215,12 @@ class Judging(unittest.TestCase):
     def test_a_comparison_job_never_says_the_short_is_being_remade(self):
         self.page.evaluate("""() => {
           selected().posted = {};
-          S.jobs = [{label:"Render comparison", state:"running", key:sel, line:"Making the new cut"}];
+          S.jobs = [{label:"Render comparison", compare:true, state:"running", key:sel, line:"Making the new cut"}];
           renderShort(true);
         }""")
         self.assertIn("This short stays as it is", self.page.evaluate('veil.textContent'))
-        self.assertTrue(self.page.evaluate("comparing(S.jobs[0])"))
-        self.page.evaluate('S.jobs[0].label = "Remake"; renderShort(true)')
+        self.assertNotIn("remade", self.page.evaluate("document.body.innerHTML"))
+        self.page.evaluate('S.jobs[0].compare = false; renderShort(true)')
         self.assertIn("Remaking this short", self.page.evaluate('veil.textContent'))
 
 

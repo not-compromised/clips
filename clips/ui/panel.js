@@ -184,7 +184,7 @@ function fontPicker(info, off) {
 function fixBox(it) {
   if (it.pair || it.changes || finishing === it.key) return "";
   const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
-  const off = busy ? `disabled title="Being remade now"` : "";
+  const off = busy ? `disabled title="${comparing(busy) ? "Wait for the comparison cut" : "Being remade now"}"` : "";
   const whole = (info.trimmed || "").startsWith("off");
   const inside = `
     ${it.version > 1 ? `<span class="hint">This version was made from an edit plan, so its big text and cuts can't be changed here. Write what to change in the note and send it for changes.</span>` : can ? `<div class="flabel">Big text on the video <span><span class="long">first 3 seconds · a change remakes it</span><span class="short">a change remakes it</span></span></div>

@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -45,6 +46,13 @@ class GivingIds(Folder):
 
 
 class FindingAShortByItsId(Folder):
+    def setUp(self):
+        super().setUp()
+        # The window's state asks Windows for the watcher task; these tests also run on Linux.
+        patcher = mock.patch.object(app, "task_state", lambda: {"exists": False, "on": False})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def made(self, name, slug, date, version=None, folder=""):
         where = os.path.join(self.out, folder)
         os.makedirs(where, exist_ok=True)

@@ -349,6 +349,11 @@ class Experiments(Stubbed):
         self.assertIn("preview", info)
         # A light pass skips the teaser only for now: a later remake must not read that as "no opening".
         self.assertNotIn("--no-hook", app.edit_args(info))
+        # The creator's own "no opening" is still kept for remakes.
+        self.stub(shorts, render=lambda src, ass, cam, out, *a, **k: Path(out).write_bytes(b"plain"))
+        with patch.object(shorts, "transcribe", return_value=[]):
+            path = shorts.make_short("src.mp4", "Plain", info={"source": "src.mp4"}, trim=False, hook=False)
+        self.assertIn("--no-hook", app.edit_args(app.read_txt(str(Path(path).with_suffix(".txt")))))
 
     def test_full_analysis_uses_both_listens_and_preserves_failed_checks(self):
         from types import SimpleNamespace

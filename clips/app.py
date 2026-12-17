@@ -499,7 +499,7 @@ class VideoHandler(http.server.BaseHTTPRequestHandler):
         preview = re.fullmatch(r"cuts/([a-f0-9]{24})/((?:source|[a-f0-9]{16})\.mp4)", name)
         if preview:
             try:
-                path = compare.media(Path(shorts.OUT_DIR) / "cut previews" / preview[1], preview[2])
+                path = compare.media(Path(shorts.OUT_DIR).resolve() / "cut previews" / preview[1], preview[2])
             except ValueError:
                 self.send_error(404)
                 return

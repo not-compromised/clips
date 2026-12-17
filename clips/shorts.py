@@ -209,8 +209,9 @@ def match_priority_to_stream():
     except Exception:
         live = "unknown"
     set_priority(BELOW_NORMAL if live == "offline" else LOWEST)
-    # A short made while live gets the same work as one made offline, only slower: most shorts are
-    # made during a stream (decisions/2026-12-12-second-listen-while-live.md).
+    # In Full quality (the default) a short made while live gets the same work as one made offline,
+    # only slower (decisions/2026-12-12-second-listen-while-live.md). Performance and Balanced are the
+    # opt-in exceptions (decisions/2026-12-17-optional-light-pass-while-live.md).
     return live
 
 
@@ -1301,6 +1302,8 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     cam = found["crop"]
     log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
     audio = decode_audio(src)
+    # The .txt records the opening that was asked for: a light pass leaves it out only for now.
+    wanted_hook = hook
     if quick:
         hook = zoom = level = False
         heard = transcribe(src, audio, model_name=WHISPER_MODEL, quick=True)
@@ -1372,7 +1375,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append("Preview: Lightweight first pass. A full cut will be offered after the stream.")
     if game_words:
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
-    opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if hook else "off")
+    opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if wanted_hook else "off")
     intro = total - (end - start)
     lines += [f"Caption font: {font}", f"Look: {look_text(look)}", f"Opening: {opening}",
               f"Timeline: {start:.3f} {intro:.3f}"]

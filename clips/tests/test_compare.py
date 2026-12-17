@@ -345,7 +345,10 @@ class Experiments(Stubbed):
             self.assertEqual(speech.call_args.kwargs["model_name"], shorts.WHISPER_MODEL)
             self.assertEqual(effect.call_args.args[6:9], (False, False, False))
         self.assertTrue((compare.folder(path) / "queued.json").exists())
-        self.assertIn("preview", app.read_txt(str(Path(path).with_suffix(".txt"))))
+        info = app.read_txt(str(Path(path).with_suffix(".txt")))
+        self.assertIn("preview", info)
+        # A light pass skips the teaser only for now: a later remake must not read that as "no opening".
+        self.assertNotIn("--no-hook", app.edit_args(info))
 
     def test_full_analysis_uses_both_listens_and_preserves_failed_checks(self):
         from types import SimpleNamespace

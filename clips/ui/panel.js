@@ -293,7 +293,8 @@ function renderShort(force) {
     $(box).classList.toggle("on", !!pair && now === pair[i].label);
   });
   const busy = job(it.key);
-  $("veil").textContent = busy ? `Remaking this short: ${busy.line}. This is still the old one.` : "";
+  $("veil").textContent = !busy ? "" : comparing(busy) ? `Making a comparison cut: ${busy.line}. This short stays as it is.`
+    : `Remaking this short: ${busy.line}. This is still the old one.`;
   const sig = JSON.stringify([armed && armed.key === it.key ? armed.label : "", it.key, it.name, it.file, it.sent, it.posted, it.info, it.reedit, it.talk, it.pair && it.pair.map(p => [p.name, full(p.scores)]),
     it.offlineCut, it.changes, it.rounds.length, finishing === it.key, side, !!busy, where(it), scoresOpen === it.key, it.seconds, panelError, sure, fixOpen === it.key,
     it.sent ? redCopy(it) : ""]);  // the red moves on when a copy is done, back when its words change

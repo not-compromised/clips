@@ -212,6 +212,17 @@ class Judging(unittest.TestCase):
         self.page.click('[data-cu="mode"]')
         self.assertEqual(self.page.evaluate("saved"), ["Balanced"])
 
+    def test_a_comparison_job_never_says_the_short_is_being_remade(self):
+        self.page.evaluate("""() => {
+          selected().posted = {};
+          S.jobs = [{label:"Render comparison", state:"running", key:sel, line:"Making the new cut"}];
+          renderShort(true);
+        }""")
+        self.assertIn("This short stays as it is", self.page.evaluate('veil.textContent'))
+        self.assertTrue(self.page.evaluate("comparing(S.jobs[0])"))
+        self.page.evaluate('S.jobs[0].label = "Remake"; renderShort(true)')
+        self.assertIn("Remaking this short", self.page.evaluate('veil.textContent'))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,8 @@ const selected = () => S && S.items.find(i => i.key === sel);
 const said = it => { const s = (it.info || {}).said || ""; return s.startsWith("(no speech") ? "" : s.replace(/ -(?=\w)/g, "-").replace(/\s+\S*\s*-+$/, "").trim(); };
 const trimmed = it => { const t = (it.info || {}).trimmed || ""; return t && !t.startsWith("nothing") && !t.startsWith("off") ? t.split(" (")[0] : ""; };
 const job = key => S.jobs.find(j => j.state === "running" && j.key === key);
+// A comparison works beside the short and never changes it; only a remake replaces it.
+const comparing = j => ["Check captions and openings", "Render comparison"].includes(j.label);
 const reediting = it => it.reedit && ["waiting", "sent", "working"].includes(it.reedit.status);
 const styleOf = p => (p.info || {}).style || "";
 const day = iso => { if (!iso) return ""; const d = new Date(iso.length === 10 ? iso + "T12:00" : iso); return isNaN(d) ? iso : d.toLocaleDateString("en-US", {month: "short", day: "numeric"}); };
@@ -310,7 +312,7 @@ function renderList() {
     const info = it.info || {};
     const chips = [];
     if (it.fresh && !viewed.has(it.key)) chips.push(`<span class="chip new">New</span>`);
-    if (job(it.key)) chips.push(`<span class="chip busy">Remaking…</span>`);
+    if (job(it.key)) chips.push(`<span class="chip busy">${comparing(job(it.key)) ? "Comparing…" : "Remaking…"}</span>`);
     if (it.pair) chips.push(`<span class="chip new">A or B?</span>`);
     else if (it.changes) { const c = reeditChip(it); chips.push(`<span class="chip ${c.warn ? "warn" : "busy"}">${c.text}</span>`); }
     if (it.version > 1 && !it.sent) chips.push(`<span class="chip">version ${it.version}</span>`);

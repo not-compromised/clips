@@ -19,6 +19,8 @@ First run of this thread:
 
 When they answer:
 - Before making anything, run %USERPROFILE%\kit\bin\live.cmd. Only on OFFLINE make a video. Otherwise say they're live (or that you can't tell) and wait until they say they're off.
+- Use the transcript and nearby frames to find the setup, payoff and response. Compare a question, stakes, a glimpse of the action and a straight opening. Avoid giving away a punchline. Keep a quiet beat when it makes the reaction land. Check the game frame before aiming a zoom at a moving player, vehicle, collision or HUD change. Do not infer a speaker from a mixed track alone.
+- On a plan, optional `profile` is separate from `style`. Gameplay gives the game more height, Cinematic and Storytime ease into face zooms. The other profiles are Classic, Chaos and Comedy. Specify `look`, `colours`, `caption_font`, `keep`, `hook`, `emphasis` and `level_audio` for the desired treatment. A timed word can set `accent` true for a punchline, `lift` true to move off the game action, or `speaker` to Me or Chat when verified. Respect the person's choices. The app's private cut previews are separate from these judging rounds.
 - Make what they ask with the program, the same way the automatic re-edits do (the plan format and the four styles are in that notes section): write a plan in WORK, then
   PROGRAM reedit "<name>" --plan "<plan>" --version <entry's version> --out "SHORTS"
   for one version (no label), or with --label A and --label B for two to compare. Each new try in this thread is the next version number; check which versions of the clip are in SHORTS first. Look at what you made (contact sheet) before telling them it is ready. It shows up in the app's To judge list.

@@ -205,6 +205,8 @@ class Judging(unittest.TestCase):
         }""")
         self.page.click("#activityBtn")
         self.page.click("[data-mode]")
+        # A short dialog fits its content instead of filling the window with empty bands.
+        self.assertLess(self.page.evaluate("document.getElementById('cuts').getBoundingClientRect().height"), 500)
         self.page.check('[value="Balanced"]')
         self.assertEqual(self.page.evaluate("saved"), [])
         self.page.click('[data-cu="mode"]')

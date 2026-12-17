@@ -1,7 +1,7 @@
 #cuts { width: min(1190px, 97vw); max-width: none; height: min(860px, 96vh); max-height: none; padding: 0; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; }
 #cuts[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
 #cuts::backdrop { background: #090a0edb; }
-#cuts.compact { width: min(530px, 94vw); height: auto; grid-template-rows: auto auto auto; max-height: 94vh; }
+#cuts.compact { width: min(530px, 94vw); height: fit-content; grid-template-rows: auto auto auto; max-height: 94vh; }
 #cuts .cu-top, #cuts footer, .cu-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 #cuts .cu-top, #cuts footer { padding: 13px 20px; border-block-end: 1px solid var(--line); }
 #cuts h2, #cuts h3, #cuts p, #cuts ul { margin: 0; }

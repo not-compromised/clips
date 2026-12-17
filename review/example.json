@@ -1,0 +1,31 @@
+[
+  {
+    "title": "Perfect landing",
+    "question": "Does the tighter game zoom make the landing easier to follow? Compare the same eight seconds of synthetic footage.",
+    "seconds": 8,
+    "cuts": [
+      {"file": "original.mp4", "name": "Original cut", "revision": "PR #9 · d8de8ea"},
+      {"file": "gameplay.mp4", "name": "Gameplay", "revision": "Draft #10 · 9bf6eed"}
+    ],
+    "cues": [
+      {"at": 1.35, "label": "The title switches from red shadow to purple and gold."},
+      {"at": 2.25, "label": "The new captions emphasize “land”."},
+      {"at": 4.8, "label": "The zoom follows the landing instead of the center."},
+      {"at": 6.5, "label": "The original cuts to the face. Gameplay stays wide."}
+    ]
+  },
+  {
+    "title": "Title and reaction",
+    "question": "Which opening reads faster on a phone? These synthetic cuts use the same scripted words and camera position.",
+    "seconds": 8,
+    "cuts": [
+      {"file": "previous.mp4", "name": "Earlier release", "revision": "Clips 1.0.3"},
+      {"file": "original.mp4", "name": "Original cut", "revision": "PR #9 · d8de8ea"}
+    ],
+    "cues": [
+      {"at": 1, "label": "Compare the lettering and channel tag."},
+      {"at": 4.8, "label": "Only B moves closer to the game."},
+      {"at": 6.5, "label": "Both cuts move closer to the reaction."}
+    ]
+  }
+]

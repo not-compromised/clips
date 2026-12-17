@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clips · Cut room</title>
+<link rel="stylesheet" href="/review.css">
+<header>
+  <strong><svg viewBox="0 0 30 24" aria-hidden="true"><path d="M0 24 9 0h8L8 24zm13 0 9-24h8l-9 24z"/></svg> Clips <span>Cut room</span></strong>
+  <span id="viewer"></span>
+</header>
+<main>
+  <div class="heading">
+    <h1 id="title">Opening review…</h1>
+    <select id="library" aria-label="Switch comparison" hidden></select>
+    <button id="share" disabled>Copy moment link</button>
+  </div>
+  <p id="problem" role="alert"></p>
+  <div class="workspace" hidden>
+    <section aria-label="Compare cuts">
+      <div class="pair">
+        <figure><figcaption><b>A</b><div><strong></strong><small></small></div></figcaption><video muted playsinline preload="auto"></video></figure>
+        <figure><figcaption><b>B</b><div><strong></strong><small></small></div></figcaption><video muted playsinline preload="auto"></video></figure>
+      </div>
+      <div class="transport">
+        <button id="play" disabled>▶ Play both</button>
+        <input id="seek" type="range" min="0" step=".01" value="0" aria-label="Seek both cuts" disabled>
+        <output id="clock"></output>
+      </div>
+      <small id="source"></small>
+    </section>
+    <aside>
+      <h2>What changed</h2>
+      <p id="question"></p>
+      <div id="cues"></div>
+      <form>
+        <h2>Feedback <span id="stamp"></span></h2>
+        <div id="kinds" role="group" aria-label="Feedback type">
+          <button type="button" data-kind="A" aria-pressed="false">Prefer A</button>
+          <button type="button" data-kind="B" aria-pressed="false">Prefer B</button>
+          <button type="button" data-kind="issue" aria-pressed="true">Issue</button>
+          <button type="button" data-kind="idea" aria-pressed="false">New idea</button>
+        </div>
+        <textarea maxlength="500" rows="2" required aria-label="Note" placeholder="What did you notice here?"></textarea>
+        <div class="send"><small>Only shared here. No change to Clips.</small><button id="save" disabled>Add note</button></div>
+      </form>
+      <h2>Shared notes</h2>
+      <div id="notes"></div>
+      <p id="notice" role="status"></p>
+    </aside>
+  </div>
+</main>
+<script src="/review.js" type="module"></script>
+</html>

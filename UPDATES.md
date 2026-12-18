@@ -2,7 +2,7 @@
 
 Most changes reach a PC through the release alone. A few also need a step by hand on each PC that runs Clips, such as new text for one of its T3 tasks. Each is listed here under the pull request that made it, newest first.
 
-`tools/release_steps.py` lists the steps a release brings (`py -3 tools/release_steps.py v1.0.5 v1.0.6`), and each release's notes carry them. Do them on each PC that runs Clips, never while the person is live, and tell the person what changed.
+On each PC that runs Clips, `py -3 tools/release_steps.py` lists the released steps that PC has not done yet, and `--done <number>` records one as done. Each release's notes carry the steps it brings. Never do them while the person is live, and tell the person what changed.
 
 ## #10 Try another cut
 

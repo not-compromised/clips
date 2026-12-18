@@ -1,21 +1,25 @@
-"""List the steps by hand that a Clips release brings, from UPDATES.md.
+"""The steps by hand a Clips release needs on a PC, from UPDATES.md.
 
-  py -3 tools/release_steps.py v1.0.5             steps from every pull request merged after v1.0.5, up to shared main
-  py -3 tools/release_steps.py v1.0.5 v1.0.6      steps a PC needs when it goes from 1.0.5 to 1.0.6
+  py -3 tools/release_steps.py                    the released steps this PC has not done yet
+  py -3 tools/release_steps.py --done 10          record that #10's steps are done on this PC
+  py -3 tools/release_steps.py --notes v1.0.7 notes.md
+                                                  write the steps v1.0.7 brings, for its release notes
 
-Run it after Clips updates itself (the window shows the version), with the version you had and the one you
-have now. The releasing agent puts the same text into the release's notes. Exit 0 printed (perhaps "No steps
-by hand"), 2 the versions or the shared project could not be read.
+Each PC keeps its own record of the steps it has done, in .clips-release-steps in the home folder, so
+nobody has to know which version a PC had. Exit 0 printed, 2 the shared project or GitHub could not be read.
 """
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
-from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_upstream  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "not-compromised/clips"
-# A squash merge ends "(#10)"; a merge commit starts "Merge pull request #8".
-PR_IN_SUBJECT = re.compile(r"\(#(\d+)\)$|^Merge pull request #(\d+)\b")
+URL = f"https://github.com/{check_upstream.REPO}.git"
+MAIN = "refs/clips/shared-main"
 SECTION = re.compile(r"^## #(\d+)\b.*$", re.MULTILINE)
 
 
@@ -24,24 +28,17 @@ def git(*args, cwd=ROOT):
                           errors="replace", check=True, timeout=60).stdout
 
 
-def fetch(cwd=ROOT):
-    """The shared project's main and tags, kept apart from a fork's own branches and tags."""
-    git("fetch", "--no-tags", "--no-write-fetch-head", f"https://github.com/{REPO}.git",
-        "+refs/heads/main:refs/clips/shared-main", "+refs/tags/v*:refs/clips/tags/v*", cwd=cwd)
+def fetch(cwd=ROOT, url=URL):
+    """The shared project's main and release tags, kept apart from a fork's own branches and tags."""
+    git("fetch", "--no-tags", "--no-write-fetch-head", url,
+        f"+refs/heads/main:{MAIN}", "+refs/tags/v*:refs/clips/tags/v*", cwd=cwd)
 
 
-def ref(name):
-    return "refs/clips/shared-main" if name == "main" else f"refs/clips/tags/{name}"
-
-
-def pull_requests(start, end, cwd=ROOT):
-    """The pull requests merged into main after start, up to end, oldest first."""
-    numbers = []
-    for subject in git("log", "--first-parent", "--reverse", "--format=%s", f"{start}..{end}", cwd=cwd).splitlines():
-        match = PR_IN_SUBJECT.search(subject.strip())
-        if match:
-            numbers.append(int(match.group(1) or match.group(2)))
-    return numbers
+def releases(cwd=ROOT):
+    """The release tags, oldest first."""
+    names = git("for-each-ref", "--format=%(refname:strip=3)", "refs/clips/tags", cwd=cwd).split()
+    names = [n for n in names if re.fullmatch(r"v\d+\.\d+\.\d+", n)]
+    return sorted(names, key=lambda n: tuple(map(int, n[1:].split("."))))
 
 
 def sections(text):
@@ -54,17 +51,67 @@ def sections(text):
     return found
 
 
-def steps(start, end, cwd=ROOT, source=None):
-    """The text to follow, or to paste into a release's notes. UPDATES.md is read from source (shared main
-    when run as a command), so steps written down after a release still reach a PC that skipped them."""
+def listed(cwd=ROOT):
+    """The steps as shared main has them, so steps written down after a release still reach every PC."""
     try:
-        listed = sections(git("show", f"{source or end}:UPDATES.md", cwd=cwd))
+        return sections(git("show", f"{MAIN}:UPDATES.md", cwd=cwd))
     except subprocess.CalledProcessError:
-        listed = {}
-    needed = [listed[n] for n in pull_requests(start, end, cwd=cwd) if n in listed]
-    if not needed:
+        return {}
+
+
+def released_in(number, tag, cwd=ROOT):
+    """Whether pull request #number was merged and is in the release tag. GitHub names its merge commit, so a
+    squash, a merge commit and a rebase all count, whatever their titles say."""
+    pull = check_upstream.github(f"pulls/{number}")
+    sha = pull.get("merge_commit_sha") if pull.get("merged_at") else None
+    if not sha:
+        return False
+    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, f"refs/clips/tags/{tag}"], cwd=cwd,
+                          capture_output=True, timeout=60).returncode == 0
+
+
+def record_path():
+    return Path(os.environ.get("CLIPS_RELEASE_STEPS") or Path.home() / ".clips-release-steps")
+
+
+def done():
+    try:
+        return {int(n) for n in record_path().read_text(encoding="utf-8").split() if n.isdigit()}
+    except FileNotFoundError:
+        return set()
+
+
+def to_do(cwd=ROOT):
+    tags = releases(cwd)
+    if not tags:
+        raise ValueError("no releases found")
+    latest, finished = tags[-1], done()
+    steps = {n: text for n, text in listed(cwd).items() if n not in finished and released_in(n, latest, cwd)}
+    if not steps:
+        return f"Nothing to do by hand on this PC for Clips {latest}."
+    order = sorted(steps)
+    return "\n\n".join([
+        f"Clips {latest} is the latest release. Steps by hand still to do on this PC, never while the person is live:",
+        *(steps[n] for n in order),
+        f"Where a step names a file in this repository, use it as it is in {latest}: "
+        f"git show refs/clips/tags/{latest}:<file>",
+        "When a step is done, record it: py -3 tools/release_steps.py --done "
+        + " ".join(str(n) for n in order) + "  (only the ones you did)",
+    ])
+
+
+def notes(tag, cwd=ROOT):
+    tags = releases(cwd)
+    if tag not in tags:
+        raise ValueError(f"{tag} is not a release")
+    earlier = tags[tags.index(tag) - 1] if tags.index(tag) else None
+    steps = [text for n, text in sorted(listed(cwd).items())
+             if released_in(n, tag, cwd) and not (earlier and released_in(n, earlier, cwd))]
+    if not steps:
         return "No steps by hand: this update needs only the release."
-    return "Steps by hand on each PC that runs Clips (from UPDATES.md):\n\n" + "\n\n".join(needed)
+    return "\n\n".join(["Steps by hand on each PC that runs Clips (from UPDATES.md). An agent there runs "
+                        "`py -3 tools/release_steps.py` in its Clips checkout, brought up to shared main, "
+                        "and does what it lists.", *steps])
 
 
 def main(argv=None):
@@ -72,16 +119,24 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:] if argv is None else argv
-    if len(args) not in (1, 2) or not all(re.fullmatch(r"v\d+\.\d+\.\d+", a) for a in args):
-        print(__doc__.strip(), file=sys.stderr)
-        return 2
-    start, end = ref(args[0]), ref(args[1] if len(args) == 2 else "main")
     try:
-        fetch()
-        print(steps(start, end, source=ref("main")))
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"Could not read the shared project's versions ({exc}). Check the names with "
-              f"gh release list --repo {REPO}.", file=sys.stderr)
+        if not args:
+            fetch(ROOT, URL)
+            print(to_do(ROOT))
+        elif args[0] == "--done" and len(args) > 1 and all(a.isdigit() for a in args[1:]):
+            record_path().write_text("\n".join(str(n) for n in sorted(done() | {int(a) for a in args[1:]})) + "\n",
+                                     encoding="utf-8")
+            print("Recorded as done on this PC: " + " ".join(f"#{a}" for a in args[1:]))
+        elif args[0] == "--notes" and len(args) == 3 and re.fullmatch(r"v\d+\.\d+\.\d+", args[1]):
+            fetch(ROOT, URL)
+            Path(args[2]).write_text(notes(args[1], ROOT) + "\n", encoding="utf-8")
+            print(f"Wrote {args[2]}")
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"Could not read the shared project's releases ({exc}). Check them with "
+              f"gh release list --repo {check_upstream.REPO}.", file=sys.stderr)
         return 2
     return 0
 

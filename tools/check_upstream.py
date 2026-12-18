@@ -46,6 +46,8 @@ def check():
         print(git("diff", "--name-status", "HEAD..." + main))
     release = github("releases/latest")
     print("Latest published build:", release["tag_name"], release["html_url"])
+    if (release.get("body") or "").strip():
+        print(release["body"].strip())
     print("Open work, including drafts:")
     page = 1
     while True:

@@ -35,6 +35,12 @@ class SharedProject(unittest.TestCase):
         for expected in ("Draft example Change fonts", "Local edits", "New captions", "v1.0.2"):
             self.assertIn(expected, report)
 
+    def test_the_latest_release_notes_show_its_steps_by_hand(self):
+        release = dict(self.release, body="Steps by hand on each PC that runs Clips:\n\n## #10 Try another cut")
+        code, report = self.run_check("0 0", [release, []])
+        self.assertEqual(code, 0)
+        self.assertIn("## #10 Try another cut", report)
+
     def test_diverged_checkout_needs_review(self):
         code, report = self.run_check("3 2", [self.release, []])
         self.assertEqual(code, 1)

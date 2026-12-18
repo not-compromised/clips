@@ -15,9 +15,16 @@ Exit 1 means shared main moved ahead. Preserve local changes and start from the 
 1. Work on a branch, never on `main` directly.
 2. Run the tests (`README.md`, "Tests"). On a Linux development server, `clips/.venv/bin/python -B tools/check_change.py` runs the app and judging panel tests together. Every bug a review or the person finds gets a test that fails without the fix.
 3. Push and open a pull request into `main`. GitHub runs the Windows tests (`clips.yml`). On every pull request it also builds the installer and tries it on a clean Windows runner (`installer.yml`): install, make a short, update, uninstall. Both must pass.
+   - Some changes also need a step by hand on each PC after the release, such as new text for a T3 task, a setting or a Credential Manager entry. List those steps in `UPDATES.md`, under `## #<PR number> <title>`, in the same pull request. Also put them in its description under "For the other maintainer's agent", worded so that agent can follow them as they are.
 4. Only the repository owner's account merges into main, after the owner or an agent working for the owner reviews the latest commit, resolves review conversations and verifies both Windows checks against current main. A contributor's agent opens or updates the PR and leaves it for that review. Merge and release only with the owner's authorization.
 5. To release, push a tag one version above the newest release (`gh release list --repo not-compromised/clips`), such as `v1.0.2`, on the merged `main`. The tag build runs the tests, builds Setup.exe and publishes the release. Check that it appears in `gh release list` with its assets.
+   - Then write the release's notes: `python tools/release_steps.py v1.0.1 v1.0.2 > notes.md` (the previous release and this one), then `gh release edit v1.0.2 --repo not-compromised/clips --notes-file notes.md`.
+   - When the notes list steps, give the person a message to forward to the other maintainer. It says the version, links the release, and says to have their agent run `py -3 tools/release_steps.py` from the version they had to this one.
 6. The installed Clips finds the release when it opens and every 6 hours, downloads it in the background, and puts it in the next time its window opens (or at once with Restart now in the window). It never puts one in while a short is being made.
+
+## After an update you did not make
+
+When Clips updates itself, or the other maintainer says a release is out, run `py -3 tools/release_steps.py <version you had> <version you have now>` in this repository. Do each step it lists on this PC, never while the person is live, and tell the person what changed. `tools/check_upstream.py` also prints the latest release's notes.
 
 ## Never
 
@@ -32,4 +39,4 @@ When the person names a short by its ID, such as "C-142", find it with `%LOCALAP
 
 ## The T3 tasks
 
-The prompts of the T3 tasks the app wakes are in `tools/t3-*-prompt.md`. Each T3 task keeps its own copy of its prompt, so after a change to one is released, paste the new text into its task. The tasks' links live in Windows Credential Manager, never in this repository.
+The prompts of the T3 tasks the app wakes are in `tools/t3-*-prompt.md`. Each T3 task keeps its own copy of its prompt, so a change to one gets an `UPDATES.md` entry: after the release, each PC pastes the new text into its task. The tasks' links live in Windows Credential Manager, never in this repository.

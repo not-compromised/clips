@@ -40,6 +40,10 @@ Kept in `state/scores.json` beside the scores: `posted` (platform: date), `post_
 
 The window plays the videos through a small server on this PC only (127.0.0.1).
 
+## Clip IDs (2026-12-15)
+
+Every short has a number such as C-142, to tell an agent which clip to work on. The window shows it beside the date in the list and as a "Copy ID" button beside the title. It belongs to the clip, so every version shares it. Numbers go oldest clip first and are never reused; they are kept in `state/ids.json`. To find a short from its ID: `clips-cli.exe id C-142` (from source `clips\.venv\Scripts\python.exe clips\shorts.py id C-142`) prints its Twitch link or source and every version's video, newest first. Why: `decisions/2026-12-15-clip-ids.md`.
+
 ## Judging rounds, A/B versions and Finished (2026-11-29)
 
 Why: `decisions/2026-11-29-judging-rounds-ab-versions-and-finished.md`. Replaced the earlier flow of the same day, where Send moved a short to Judged and a re-edit made one "(final)".

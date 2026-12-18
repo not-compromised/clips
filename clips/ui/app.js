@@ -324,7 +324,7 @@ function renderList() {
     return `<li><button class="item" data-key="${esc(it.key)}" aria-current="${it.key === sel}" title="${esc(nameOf(it))}\n${esc(meta)}">
       <span class="thumb" ${it.thumb ? `style="background-image:url('${esc(it.thumb)}')"` : ""}></span>
       <span class="about"><span class="tline"><span class="t ${info.title ? "" : "said"}">${esc(label)}</span>${numbered(it) ? `<span class="no">${numbered(it).trim()}</span>` : ""}</span>
-      <span class="under"><span class="m">${esc(day(info.date) || day(it.made))}<span class="len">${secs(it.seconds) ? " · " + secs(it.seconds) : ""}</span><span class="game">${info.game ? " · " + esc(tight ? gameShort(info.game) : info.game) : ""}</span></span>${chips.join("")}</span></span></button></li>`;
+      <span class="under"><span class="m">${it.id ? `<span class="cid">${esc(it.id)}</span> · ` : ""}${esc(day(info.date) || day(it.made))}<span class="len">${secs(it.seconds) ? " · " + secs(it.seconds) : ""}</span><span class="game">${info.game ? " · " + esc(tight ? gameShort(info.game) : info.game) : ""}</span></span>${chips.join("")}</span></span></button></li>`;
   }).join("");
   if (html !== listSig) {
     const scroll = $("list").scrollTop;
@@ -355,7 +355,7 @@ function renderListAround(items) {
   let foot = `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>
     <div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder">Open folder</button></div>`;
   if (S.aside.length) foot += `<details ${$("listfoot").querySelector("details[open]") ? "open" : ""}><summary>${S.aside.length} set aside: bring back</summary><div class="aside">${S.aside.map(a =>
-    `<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button>`).join("")}</div></details>`;
+    `<span class="arow">${a.id ? `<button class="linkbtn cid" data-copyid="${esc(a.id)}" title="Copy this short's ID">${esc(a.id)}</button> · ` : ""}<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button></span>`).join("")}</div></details>`;
   put("listfoot", foot);
 }
 
@@ -650,6 +650,7 @@ const ACTS = {
   },
   copyLink: it => copy(it.info.url, "Twitch link", "copyLink"),
   copyPath: it => copy(it.path, "File location", "copyPath"),
+  copyId: it => copy(it.id, "ID", "copyId"),
   useWords: async it => {  // take the suggested opening words as the title
     const text = words(said(it), 70), slot = slotOf("postTitle", it.key, "", it.name), key = it.key, name = it.name;
     it.postTitle = text;
@@ -809,6 +810,7 @@ $("listhead").addEventListener("change", e => {
 $("listfoot").addEventListener("click", async e => {
   const d = e.target.dataset;
   if (d.restore) { const r = await save(() => api().restore(d.restore)); showError(r.ok ? "" : r.error); refresh(true); }
+  else if (d.copyid) { const r = await api().copy(d.copyid); if (r.ok) toast(`Copied ${d.copyid}.`); else showError(r.error); }
   else if (d.act) headerAct(d.act);
 });
 $("blank").addEventListener("click", e => {

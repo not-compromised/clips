@@ -26,6 +26,10 @@ Exit 1 means shared main moved ahead. Preserve local changes and start from the 
 - Never make shorts or run speech-to-text while the person is live: run their live check first where the PC has one (`%USERPROFILE%\kit\bin\live.cmd`).
 - This repository and its releases are public. Commit no links, keys, passwords, or the person's own clips or judging.
 
+## A short named by its ID
+
+When the person names a short by its ID, such as "C-142", find it with `%LOCALAPPDATA%\Clips\current\clips-cli.exe id C-142` on the PC with the installed Clips (from source: `clips\.venv\Scripts\python.exe clips\shorts.py id C-142`). It prints the clip's Twitch link or source file and every version's video, newest first. The window gives each short its ID the first time it lists it.
+
 ## The T3 tasks
 
 The prompts of the T3 tasks the app wakes are in `tools/t3-*-prompt.md`. Each T3 task keeps its own copy of its prompt, so after a change to one is released, paste the new text into its task. The tasks' links live in Windows Credential Manager, never in this repository.

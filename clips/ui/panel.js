@@ -315,7 +315,7 @@ function renderShort(force) {
     ? `<span class="chip warn" title="Check for missed speech. Use Mark to flag a line.">No captions${it.pair ? " on " + silent.map(p => esc(p.label)).join(" + ") : ""}</span>` : "";
   const more = said(it) && (info.title || said(it).length > 60);
   const head = `<div class="head">
-    <h2>${esc(nameOf(it) + numbered(it))}</h2>
+    <div class="htop"><h2>${esc(nameOf(it) + numbered(it))}</h2>${it.id ? `<button type="button" class="btn quiet idbtn" data-act="copyId" title="Copy this short's ID, to tell an agent which clip to work on">${esc(it.id)} · Copy ID</button>` : ""}</div>
     <div class="meta"><span class="place">${STEP[where(it)]}${at ? ` · ${at}` : ""}</span><span>${esc(meta || it.name)}</span>${missing}${
       it.sent ? `<span class="chip ov">Overall ${esc((it.finalScores.Overall || it.scores.Overall) ?? "–")}</span>` : ""}${
       more ? `<details class="said" ${saidOpen ? "open" : ""}><summary><span class="long">All that is said</span><span class="short">What's said</span></summary><p>“${esc(said(it))}”</p></details>` : ""}${

@@ -573,7 +573,7 @@ class Rounds(Window):
         real = app.REEDITS
         trial = os.path.join(self.tmp.name, "trial")
         os.makedirs(trial)
-        for name in ("SCORES", "OLD_SCORES", "DROPS", "REEDITS", "TRIAL"):
+        for name in ("SCORES", "OLD_SCORES", "DROPS", "REEDITS", "IDS", "TRIAL"):
             self.stub(app, **{name: getattr(app, name)})
         self.stub(shorts, OUT_DIR=shorts.OUT_DIR)
         app.use_folder(trial)

@@ -37,7 +37,7 @@ class Shared(unittest.TestCase):
         self.shared, self.mine = self.dir / "shared", self.dir / "mine"
         self.shared.mkdir()
         self.git(self.shared, "init", "-q")
-        self.merges, self.latest = {}, None
+        self.merges, self.latest, self.out = {}, None, set()
         steps.merged.cache_clear()
         self.merge(1, "first")
         self.release("v1.0.0")
@@ -57,6 +57,7 @@ class Shared(unittest.TestCase):
         self.git(self.shared, "tag", tag)
         if published:
             self.latest = tag
+            self.out.add(tag)
 
     def git(self, cwd, *args):
         return subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
@@ -74,6 +75,8 @@ class Shared(unittest.TestCase):
         """GitHub: the published release, and each pull request's merge."""
         if path == "releases/latest":
             return {"tag_name": self.latest}
+        if path.startswith("releases?"):
+            return [{"tag_name": t, "draft": False} for t in self.out]
         number = int(path.split("/")[1])
         if number >= 900:
             raise steps.check_upstream.HTTPError(path, 404, "Not Found", None, None)
@@ -121,6 +124,22 @@ class Shared(unittest.TestCase):
         self.assertIn("## #10 Try another cut", text)
         self.assertNotIn("#999", text)
         self.assertIn("#999, which is not a pull request", warning.getvalue())
+
+    def test_a_failed_release_s_steps_go_in_the_next_release_s_notes(self):
+        self.merge(10, "feat(cuts): try another cut (#10)", ENTRIES)
+        self.release("v1.0.1", published=False)  # its build failed
+        self.merge(13, "fix(window): the build (#13)")
+        self.release("v1.0.2")
+        notes = self.dir / "notes.md"
+        code, report = self.run_main("--notes", "v1.0.2", str(notes))
+        self.assertEqual(code, 0, report)
+        self.assertIn("## #10 Try another cut", notes.read_text(encoding="utf-8"))
+
+    def test_a_mistyped_heading_through_gh_is_skipped_too(self):
+        failure = subprocess.CalledProcessError(1, ["gh"], stderr=b"gh: Not Found (HTTP 404)")
+        with patch.object(steps.check_upstream, "github", side_effect=failure), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(steps.merged(998))
 
     def test_only_a_listed_step_can_be_recorded(self):
         self.merge(10, "feat(cuts): try another cut (#10)", ENTRIES)

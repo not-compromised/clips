@@ -66,8 +66,10 @@ def merged(number):
     request (a mistyped heading warns and is skipped, so it never blocks the other steps)."""
     try:
         pull = check_upstream.github(f"pulls/{number}")
-    except check_upstream.HTTPError as exc:
-        if exc.code != 404:
+    except (check_upstream.HTTPError, subprocess.CalledProcessError) as exc:
+        # Straight from GitHub, or through gh when the anonymous quota is used up.
+        missing = exc.code == 404 if isinstance(exc, check_upstream.HTTPError) else b"404" in (exc.stderr or b"")
+        if not missing:
             raise
         print(f"UPDATES.md has a heading for #{number}, which is not a pull request; skipped.", file=sys.stderr)
         return None
@@ -130,11 +132,18 @@ def to_do(cwd=ROOT):
     ])
 
 
+def published():
+    """The tags of published releases: a tag whose build failed is not one, and its steps belong to the
+    next release that is."""
+    return {r["tag_name"] for r in check_upstream.github("releases?per_page=100") if not r.get("draft")}
+
+
 def notes(tag, cwd=ROOT):
     tags = releases(cwd)
     if tag not in tags:
         raise ValueError(f"{tag} is not a release")
-    earlier = tags[tags.index(tag) - 1] if tags.index(tag) else None
+    out = published()
+    earlier = next((t for t in reversed(tags[:tags.index(tag)]) if t in out), None)
     entries = listed(cwd)
     steps = [entries[n] for n in by_merge(n for n in entries
                                          if released_in(n, tag, cwd) and not (earlier and released_in(n, earlier, cwd)))]

@@ -8,6 +8,7 @@
 Each PC keeps its own record of the steps it has done, in .clips-release-steps in the home folder, so
 nobody has to know which version a PC had. Exit 0 printed, 2 the shared project or GitHub could not be read.
 """
+import functools
 import os
 from pathlib import Path
 import re
@@ -59,13 +60,29 @@ def listed(cwd=ROOT):
         return {}
 
 
+@functools.lru_cache(maxsize=None)
+def merged(number):
+    """(merge time, merge commit) of pull request #number, or None when it is not merged or not a pull
+    request (a mistyped heading warns and is skipped, so it never blocks the other steps)."""
+    try:
+        pull = check_upstream.github(f"pulls/{number}")
+    except check_upstream.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        print(f"UPDATES.md has a heading for #{number}, which is not a pull request; skipped.", file=sys.stderr)
+        return None
+    if not pull.get("merged_at") or not pull.get("merge_commit_sha"):
+        return None
+    return pull["merged_at"], pull["merge_commit_sha"]
+
+
 def released_in(number, tag, cwd=ROOT):
-    """Whether pull request #number was merged and is in the release tag. GitHub names its merge commit, so a
-    squash, a merge commit and a rebase all count, whatever their titles say."""
-    pull = check_upstream.github(f"pulls/{number}")
-    sha = pull.get("merge_commit_sha") if pull.get("merged_at") else None
-    if not sha:
+    """Whether pull request #number is in the release tag. GitHub names its merge commit, so a squash, a merge
+    commit and a rebase all count, whatever their titles say."""
+    found = merged(number)
+    if not found:
         return False
+    sha = found[1]
     return subprocess.run(["git", "merge-base", "--is-ancestor", sha, f"refs/clips/tags/{tag}"], cwd=cwd,
                           capture_output=True, timeout=60).returncode == 0
 
@@ -81,15 +98,28 @@ def done():
         return set()
 
 
+def latest_release():
+    """The newest published release: a tag whose build has not finished, or failed, is not one."""
+    return check_upstream.github("releases/latest")["tag_name"]
+
+
+def by_merge(numbers):
+    return sorted(numbers, key=lambda n: merged(n)[0])
+
+
+def pending(cwd=ROOT):
+    """(latest release, {number: steps}) for the released steps this PC has not done."""
+    latest, finished = latest_release(), done()
+    if latest not in releases(cwd):
+        raise ValueError(f"{latest} is published but its tag was not fetched")
+    return latest, {n: text for n, text in listed(cwd).items() if n not in finished and released_in(n, latest, cwd)}
+
+
 def to_do(cwd=ROOT):
-    tags = releases(cwd)
-    if not tags:
-        raise ValueError("no releases found")
-    latest, finished = tags[-1], done()
-    steps = {n: text for n, text in listed(cwd).items() if n not in finished and released_in(n, latest, cwd)}
+    latest, steps = pending(cwd)
     if not steps:
         return f"Nothing to do by hand on this PC for Clips {latest}."
-    order = sorted(steps)
+    order = by_merge(steps)
     return "\n\n".join([
         f"Clips {latest} is the latest release. Steps by hand still to do on this PC, never while the person is live:",
         *(steps[n] for n in order),
@@ -105,8 +135,9 @@ def notes(tag, cwd=ROOT):
     if tag not in tags:
         raise ValueError(f"{tag} is not a release")
     earlier = tags[tags.index(tag) - 1] if tags.index(tag) else None
-    steps = [text for n, text in sorted(listed(cwd).items())
-             if released_in(n, tag, cwd) and not (earlier and released_in(n, earlier, cwd))]
+    entries = listed(cwd)
+    steps = [entries[n] for n in by_merge(n for n in entries
+                                         if released_in(n, tag, cwd) and not (earlier and released_in(n, earlier, cwd)))]
     if not steps:
         return "No steps by hand: this update needs only the release."
     return "\n\n".join(["Steps by hand on each PC that runs Clips (from UPDATES.md). An agent there runs "
@@ -124,9 +155,16 @@ def main(argv=None):
             fetch(ROOT, URL)
             print(to_do(ROOT))
         elif args[0] == "--done" and len(args) > 1 and all(a.isdigit() for a in args[1:]):
-            record_path().write_text("\n".join(str(n) for n in sorted(done() | {int(a) for a in args[1:]})) + "\n",
-                                     encoding="utf-8")
-            print("Recorded as done on this PC: " + " ".join(f"#{a}" for a in args[1:]))
+            fetch(ROOT, URL)
+            latest, steps = pending(ROOT)
+            numbers = {int(a) for a in args[1:]}
+            if not numbers <= set(steps):
+                wrong = " ".join(f"#{n}" for n in sorted(numbers - set(steps)))
+                print(f"Nothing recorded: {wrong} is not a step still to do on this PC for Clips {latest}. "
+                      "Run release_steps.py with no words to see the list.", file=sys.stderr)
+                return 2
+            record_path().write_text("\n".join(str(n) for n in sorted(done() | numbers)) + "\n", encoding="utf-8")
+            print("Recorded as done on this PC: " + " ".join(f"#{n}" for n in sorted(numbers)))
         elif args[0] == "--notes" and len(args) == 3 and re.fullmatch(r"v\d+\.\d+\.\d+", args[1]):
             fetch(ROOT, URL)
             Path(args[2]).write_text(notes(args[1], ROOT) + "\n", encoding="utf-8")

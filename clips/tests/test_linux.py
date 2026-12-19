@@ -144,10 +144,13 @@ class Rendering(Stubbed):
         self.ffmpeg = FakeFfmpeg()
         self.stub(shorts, run=self.ffmpeg, tool=lambda name: name, probe=lambda p: (1920, 1080, 30.0))
         self.cwd = os.getcwd()
-        self.addCleanup(os.chdir, self.cwd)
         os.chdir(self.tmp.name)
         open("clip.mp4", "w").close()
         os.makedirs("mine")
+
+    def tearDown(self):
+        os.chdir(self.cwd)  # Windows can't remove the folder a process is in
+        super().tearDown()
 
     def test_a_relative_out_folder_gets_the_short(self):
         # Found 2026-12-18: `make --out out/turbo` failed, as FFmpeg runs in the work folder.

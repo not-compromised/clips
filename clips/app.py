@@ -604,6 +604,7 @@ class Api:
     def state(self):
         out_dir = shorts.OUT_DIR
         scores = load_scores()
+        mine = style.read(style_path())
         found = {}
         names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
         files = {}  # key -> [(version, label, mtime, name, path, st, info)]
@@ -636,7 +637,7 @@ class Api:
                 "rounds": [{k: r.get(k) for k in ("version", "file", "scores", "note", "at")} for r in s.get("rounds", [])],
                 "changes": bool(s.get("changes")),
                 "fresh": not s and (dt.datetime.now() - made) < dt.timedelta(hours=24),
-                "reedit": None, "talk": None,
+                "reedit": None, "talk": None, "inMyStyle": style.of_short(info)[1] == mine["values"],
             })
             if info.get("preview"):
                 try:
@@ -683,7 +684,6 @@ class Api:
             ids = shorts.give_ids([k for _, k in sorted(dated)], IDS)
         for i in items + aside:
             i["id"] = ids.get(i["key"], "")
-        mine = style.read(style_path())
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
                 "style": {"revision": mine["revision"], "problem": mine["problem"]},
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
@@ -1168,9 +1168,10 @@ class Api:
         """The window's Save: every setting changed in the panel, as one change by "you"."""
         try:
             with _lock:
-                return self._style_done(style.save(style_path(), values or {}, "you", expect=revision))
+                done = style.save(style_path(), values or {}, "you", expect=revision)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+        return self._style_done(done)
 
     def style_set(self, setting, value, by="you"):
         """One setting of My style, for a button such as "Make this my default". by: "you" or "an agent"."""
@@ -1180,19 +1181,20 @@ class Api:
     def style_reset(self, revision):
         try:
             with _lock:
-                now = style.read(style_path())
-                if int(revision) != now["revision"]:
+                if int(revision) != style.read(style_path())["revision"]:
                     raise ValueError("Your style was changed meanwhile. Look at it again first.")
-                return self._style_done(style.reset(style_path(), "you"))
+                done = style.reset(style_path(), "you")
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+        return self._style_done(done)
 
     def style_undo(self):
         try:
             with _lock:
-                return self._style_done(style.undo(style_path(), "you"))
+                done = style.undo(style_path(), "you")
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+        return self._style_done(done)
 
     def style_preview(self, name, values):
         """Make one of his shorts again in the style being edited, into the preview folder, to set beside the

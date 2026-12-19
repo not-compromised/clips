@@ -1,4 +1,5 @@
 """Exercise the real Clips panel with two simulated playback clocks and an in-memory save."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -222,6 +223,77 @@ class Judging(unittest.TestCase):
         self.assertNotIn("remade", self.page.evaluate("document.body.innerHTML"))
         self.page.evaluate('S.jobs[0].compare = false; renderShort(true)')
         self.assertIn("Remaking this short", self.page.evaluate('veil.textContent'))
+
+
+class MyStyle(unittest.TestCase):
+    """The My style panel against the program's own list of settings, with the saves kept in memory."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clips"))
+        import style
+        settings = [{"key": x.key, "group": x.group, "label": x.label, "kind": x.kind, "allowed": x.allowed, "low": x.low,
+                     "high": x.high, "step": x.step, "help": x.help, "default": style.DEFAULTS[x.key]} for x in style.SETTINGS]
+        state = {"values": style.DEFAULTS, "revision": 3, "problem": None, "history": [], "canUndo": False,
+                 "settings": settings, "languages": style.LANGUAGES, "preview": None, "names": "names.txt"}
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1280, "height": 800})
+        self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        self.page.evaluate("""state => {
+          window.saved = [];
+          window.answer = null;
+          window.pywebview = {api: {
+            style_state: async () => structuredClone(state),
+            style_save: async (values, revision) => { saved.push([values, revision]);
+              return answer || {...structuredClone(state), ok: true, revision: revision + 1, values: {...state.values, ...values}}; },
+            state: async () => S,
+          }};
+          S = {categories: [], jobs: [], items: [{key: "k", name: "GTA.mp4", file: "", id: "C-4", info: {url: "u", title: "NO WAY"}}]};
+          window.refresh = async () => {};
+        }""", state)
+        self.page.click("#styleBtn")
+        self.page.wait_for_selector("#mystyle[open] .ms-group")
+
+    def test_every_setting_shows_and_save_sends_only_what_changed_for_new_shorts(self):
+        groups = self.page.eval_on_selector_all(".ms-group h3", "els => els.map(e => e.textContent.trim())")
+        self.assertEqual(len(groups), 10)
+        self.assertEqual(self.page.get_attribute('[data-ms="save"]', "aria-disabled"), "true")
+        self.page.click('[data-key="zoom_amount"][data-value="More"]')
+        self.page.select_option('[data-key="caption_letters"]', "16")
+        self.page.uncheck('[data-key="show_channel_name"]')
+        self.assertIn("3 settings changed, not saved yet", self.page.inner_text("#msMessage"))
+        self.page.click('[data-ms="save"]')
+        self.page.wait_for_function("saved.length === 1")
+        self.assertEqual(self.page.evaluate("saved[0]"),
+                         [{"zoom_amount": "More", "caption_letters": 16, "show_channel_name": False}, 3])
+        self.assertIn("New shorts use it from now on", self.page.inner_text("#msMessage"))
+        self.assertEqual(self.page.get_attribute('[data-ms="save"]', "aria-disabled"), "true")
+
+    def test_a_refused_save_says_why_and_keeps_the_changes(self):
+        self.page.evaluate('answer = {ok: false, error: "Your style was changed meanwhile (an agent). Look at it again, then make your change."}')
+        self.page.click('[data-key="opening"][data-value="Never"]')
+        self.page.click('[data-ms="save"]')
+        self.page.wait_for_function("saved.length === 1")
+        self.assertIn("changed meanwhile (an agent)", self.page.inner_text("#msMessage"))
+        self.assertEqual(self.page.get_attribute('[data-key="opening"][data-value="Never"]', "aria-checked"), "true")
+
+    def test_at_least_one_look_stays_ticked(self):
+        for look in ("Shadow", "Stack", "Outline", "Slam", "Fill"):
+            self.page.uncheck(f'[data-key="title_looks"][data-item="{look}"]')
+        self.page.click('[data-key="title_looks"][data-item="Neon"]')
+        self.assertTrue(self.page.is_checked('[data-key="title_looks"][data-item="Neon"]'))
+        self.assertIn("Keep at least one ticked", self.page.inner_text("#msMessage"))
+
+    def test_a_style_file_that_cant_be_read_is_shown_and_not_saved_over(self):
+        self.page.evaluate("""() => { const real = pywebview.api.style_state;
+          pywebview.api.style_state = async () => ({...await real(), problem: "Your saved style can't be read, so the built-in style is used."}); }""")
+        self.page.click('[data-ms="close"]')
+        self.page.click("#styleBtn")
+        self.page.wait_for_selector(".ms-banner")
+        self.page.click('[data-key="zoom_amount"][data-value="More"]')
+        self.assertEqual(self.page.get_attribute('[data-ms="save"]', "aria-disabled"), "true")
 
 
 if __name__ == "__main__":

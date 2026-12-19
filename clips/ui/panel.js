@@ -181,6 +181,8 @@ function fontPicker(info, off) {
         ${font === current ? "disabled" : off}><span style="background-position: 0 ${i * 100 / 3}%"></span>${font}</button>`).join("")}</div>`;
 }
 
+const myStyleRevision = info => parseInt((info.my_style || "0").split(" ")[0], 10) || 0;
+
 function fixBox(it) {
   if (it.pair || it.changes || finishing === it.key) return "";
   const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
@@ -196,6 +198,9 @@ function fixBox(it) {
       <div class="row"><span class="hint grow">${info.hook ? esc(info.hook) : "Pause on the action to show a 3-second preview first."}</span>
       <button class="btn" data-act="teaser" ${off}>Open from here</button>
       ${info.hook ? `<button class="btn" data-act="noTeaser" ${off}>Remove teaser</button>` : ""}</div>` : ""}
+    ${can && !it.sent && !it.inMyStyle ? `<div class="flabel">My style <span>remakes the short</span></div>
+      <div class="row"><span class="hint grow">${myStyleRevision(info) ? "Made with an earlier version of My style." : "Made before your current My style."} Its big text, trim and teaser stay.</span>
+      <button class="btn" data-act="restyle" ${off}>Remake with My style</button></div>` : ""}
     ${trimmed(it) ? `<div class="row"><span class="hint grow">The program cut ${esc(trimmed(it))} where nothing happens.</span><button class="btn" data-act="untrim" ${off}>Put the cut back</button></div>` : ""}
     ${whole && can && !info.moment ? `<div class="row"><span class="hint grow">This one keeps the whole clip.</span><button class="btn" data-act="retrim" ${off}>Trim the dull start</button></div>` : ""}
     ${errorIn(it, "fix")}

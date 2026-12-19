@@ -215,6 +215,8 @@ function renderTop() {
   const stuck = (S.drops || []).filter(d => d.status.startsWith("not sent")).length;
   put("activityCount", stuck ? ` · ${stuck} not sent` : "");
   $("activityBtn").classList.toggle("attention", !!stuck);
+  $("styleBtn").classList.toggle("attention", !!(S.style && S.style.problem));
+  $("styleBtn").title = S.style && S.style.problem ? S.style.problem : "What every new short starts from: zooms, captions, big text, your name";
   $("activityBtn").title = stuck ? `${stuck} long video${stuck === 1 ? "" : "s"} not sent to T3` : "";
 }
 
@@ -612,6 +614,12 @@ async function changeFont(it, font) {
 
 const ACTS = {
   experiment: it => cuts.open(it),
+  restyle: async it => {
+    video.pause();
+    await flush();
+    outcome(it, "fix", await api().restyle(it.name));
+    await refresh(true);
+  },
   changes: it => sendChanges(it),
   finishing: it => { finishing = it.key; cur = firstUnscored(it); renderShort(true); },
   cancelFinish: it => { finishing = null; cur = firstUnscored(it); renderShort(true); },
@@ -871,6 +879,7 @@ async function headerAct(act) {
 }
 const showActivity = on => { $("activity").hidden = !on; $("activityBtn").setAttribute("aria-expanded", on); if (on) renderActivity(); };
 $("activityBtn").onclick = e => { e.stopPropagation(); showActivity($("activity").hidden); };
+$("styleBtn").onclick = e => { e.stopPropagation(); showActivity(false); myStyle.open(); };
 $("activity").addEventListener("click", async e => {
   e.stopPropagation();
   const d = e.target.dataset;
@@ -983,7 +992,7 @@ $("choose").onclick = async () => window.dropped(await api().choose_files($("mkT
 
 // Keys, for judging without the mouse. Never while typing in a box.
 document.addEventListener("keydown", e => {
-  if ($("cuts")?.open) return;
+  if ($("cuts")?.open || $("mystyle")?.open) return;
   if (e.key === "Escape") {
     if (armed) { armed = null; renderShort(false); }  // Esc lets go of a pick waiting for its second press
     const inBox = document.activeElement && document.activeElement !== document.body;

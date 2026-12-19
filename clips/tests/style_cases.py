@@ -103,7 +103,7 @@ def make(shorts, title=None, cam=True, seconds=26.0, heard=None, sound=None, mot
                      tool=lambda n: n, run=run, probe=lambda p: (1920, 1080, seconds),
                      decode_audio=lambda p: audio(seconds, 4) if sound is None else sound,
                      transcribe=lambda *a, **k: [dict(w) for w in heard],
-                     without_game_voices=lambda v, w: (w, []),
+                     without_game_voices=lambda v, w, notes=None: (w, []),
                      motion_profile=lambda p: [0.0] * 8 + [9.0] * 96 if motion is None else motion,
                      sound_track=lambda s, a, b: np.full((int((b - a) * em.RATE), 2), 0.1, np.float32),
                      loudness_of=lambda p: -20.0)

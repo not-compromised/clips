@@ -3,6 +3,8 @@ clips/.venv/
 clips/models/
 clips/work/
 clips/state/
+# FFmpeg for the engine on Linux (notes/clips.md, "The engine on Linux").
+clips/bin/
 # Judging saved by old versions inside the code folder: personal data, kept off GitHub.
 clips/scores.json
 __pycache__/

@@ -41,9 +41,15 @@ import gametext  # noqa: E402
 import style  # noqa: E402
 
 CHANNEL = "inviserlive"
-OUT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "shorts to post")
+WINDOWS = sys.platform == "win32"
 INSTALLED = getattr(sys, "frozen", False)  # the installed app: its code folder is replaced by each update
-DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "Clips data") if INSTALLED else HERE
+if WINDOWS or INSTALLED:  # the installed Clips is the Windows one
+    OUT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "shorts to post")
+    DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "Clips data") if INSTALLED else HERE
+else:  # the engine on a Linux server (decisions/2026-12-18-engine-runs-on-linux.md)
+    DATA = os.environ.get("CLIPS_DATA") or os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "clips")
+    OUT_DIR = os.path.join(DATA, "shorts to post")
 WORK = os.path.join(DATA, "work")
 STATE = os.path.join(DATA, "state")
 ASSETS = os.path.join(HERE, "assets")
@@ -107,9 +113,10 @@ def caption_size(chunk, widths, big, scale=1.0):
     return min(size, max(1, int(900000 / width)))
 
 
-NO_WINDOW = 0x08000000      # CREATE_NO_WINDOW: never flash a console window (MON2 may be on stream)
+NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW: never flash a console window (MON2 may be on stream)
 BELOW_NORMAL = 0x00004000   # BELOW_NORMAL_PRIORITY_CLASS
 LOWEST = 0x00000040         # IDLE_PRIORITY_CLASS: only what the game and everything else leave over
+NICENESS = {BELOW_NORMAL: 10, LOWEST: 19}  # the same two levels off Windows
 
 
 # ---------------------------------------------------------------- helpers
@@ -163,12 +170,18 @@ def bring_in_old_copy(old=OLD_COPY, data=DATA):
 
 
 def tool(name):
-    bundled = os.path.join(HERE, "bin", name + ".exe")  # the installed app carries the versions it was tested with
+    exe = name + ".exe" if WINDOWS else name
+    bundled = os.path.join(HERE, "bin", exe)  # the installed app carries the versions it was tested with
     if os.path.isfile(bundled):
         return bundled
     found = shutil.which(name)
     if found:
         return found
+    beside = os.path.join(os.path.dirname(sys.executable), exe)  # yt-dlp installed into the engine's own Python
+    if os.path.isfile(beside):
+        return beside
+    if not WINDOWS:
+        raise RuntimeError(f"{name} is not installed")
     # Scheduled tasks may start without the winget folders on PATH.
     pkgs = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages")
     for root, _dirs, files in os.walk(pkgs):
@@ -188,6 +201,9 @@ def run(args, **kw):
 
 def set_priority(level):
     """This process's priority; the tools it starts (yt-dlp, FFmpeg) start with the same one."""
+    if not WINDOWS:
+        set_niceness(NICENESS[level])
+        return
     try:
         # The handle is pointer-sized. Left to ctypes' defaults it was cut short and the call failed
         # without a word, so nothing ever ran at lower priority (found 2026-11-28 by measuring).
@@ -197,6 +213,17 @@ def set_priority(level):
         if not k.SetPriorityClass(k.GetCurrentProcess(), level):
             log(f"could not set the priority (Windows error {ctypes.get_last_error()})")
     except Exception as e:
+        log(f"could not set the priority ({e})")
+
+
+def set_niceness(wanted):
+    """Off Windows: nice 10 or 19. A process may not raise its own priority again, so after a live
+    stretch at 19 it stays at 19 until it ends; that only ever errs towards leaving the computer alone."""
+    try:
+        now = os.getpriority(os.PRIO_PROCESS, 0)
+        if wanted > now:
+            os.setpriority(os.PRIO_PROCESS, 0, wanted)
+    except OSError as e:
         log(f"could not set the priority ({e})")
 
 
@@ -487,6 +514,28 @@ def in_chunks(listen, audio, seconds=CHUNK, audit=None):
     return out
 
 
+def speech_threads():
+    """Processor threads for speech-to-text. Four on Windows, where the game needs the rest of the
+    gaming PC. Elsewhere one per core this process may use, counting two threads a core as one."""
+    if WINDOWS:
+        return 4
+    try:
+        usable = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        usable = os.cpu_count() or 4
+    return max(4, min(usable, cpu_quota() or usable) // 2)
+
+
+def cpu_quota():
+    """Whole processors a container's limit allows (cgroup v2 cpu.max), or None when unlimited."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            quota, period = f.read().split()[:2]
+        return None if quota == "max" else max(1, int(int(quota) / int(period)))
+    except (OSError, ValueError):
+        return None
+
+
 def transcribe(video, audio=None, model_name=None, audit=None, quick=False, names_path=None, language="en"):
     """The words heard, with times. language: My style's, or None to let speech-to-text work it out."""
     from faster_whisper import WhisperModel
@@ -497,14 +546,15 @@ def transcribe(video, audio=None, model_name=None, audit=None, quick=False, name
     long = audio.size > 16000 * (MAX_CLIP_SECONDS + 1)
     name = model_name or (WHISPER_MODEL if long else CAPTION_MODEL)
     try:
-        model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=4, download_root=MODELS)
+        model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=speech_threads(),
+                             download_root=MODELS)
     except Exception as e:  # not downloaded and no internet: the faster model still makes captions
         if name == WHISPER_MODEL:
             raise
         if audit is not None:
             audit["warnings"].append("The careful speech model was unavailable. Used the faster model.")
         log(f"  could not load {name} ({e.__class__.__name__}), using {WHISPER_MODEL}")
-        model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=4,
+        model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=speech_threads(),
                              download_root=MODELS)
     names = None if long else (caption_names(names_path) if names_path else caption_names())
     hints = {"hotwords": names} if names else {}
@@ -1059,6 +1109,7 @@ def moment_name(kind):
 
 
 def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=None):
+    src, out_file = os.path.abspath(src), os.path.abspath(out_file)  # FFmpeg runs in WORK
     sw, sh, duration = probe(src)
     end = duration if end is None else end
     cut = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"] if (start > 0 or end < duration) else []
@@ -1155,6 +1206,8 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
          "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
         ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
     ]
+    if not has_nvidia():
+        encoders = encoders[1:]
     tmp = out_file + ".part.mp4"
     last = None
     for enc in encoders:
@@ -1167,6 +1220,11 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
             if os.path.exists(tmp):
                 os.remove(tmp)
     raise last
+
+
+def has_nvidia():
+    """Whether NVENC is worth a try: always on Windows (the gaming PC), elsewhere only with NVIDIA's driver."""
+    return WINDOWS or os.path.exists("/dev/nvidiactl")
 
 
 def sound_track(src, start, end):
@@ -1304,15 +1362,22 @@ def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level
     return plan, shown, length + (teaser[1] - teaser[0] if teaser else 0.0) - cut
 
 
-def without_game_voices(video, words):
+GAME_VOICES_KEPT = ("Game voices: NOT left out. This computer could not read the game's subtitles, "
+                    "so the captions may have the game's lines in them.")
+
+
+def without_game_voices(video, words, notes=None):
     """Captions carry only the person and people in their Discord or game chat (decision 0010).
-    Returns (people's words, the game's words)."""
+    Returns (people's words, the game's words). Without a reader, `notes` gets a line for the .txt."""
     if not words:
         return words, []
     try:
         screen = gametext.read_screen_text(video)
     except Exception as e:  # without the reader, caption everything and say so
-        log(f"  could not read the game's subtitles ({e.__class__.__name__}): game voices not left out")
+        log(f"  WARNING: could not read the game's subtitles ({e.__class__.__name__}: {str(e)[:200]}): "
+            "game voices NOT left out of the captions")
+        if notes is not None:
+            notes.append(GAME_VOICES_KEPT)
         return words, []
     return gametext.drop_game_lines(words, screen)
 
@@ -1360,7 +1425,8 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         heard = transcribe(src, audio, model_name=WHISPER_MODEL, quick=True, language=tune["language"])
     else:
         heard = transcribe(src, audio, language=tune["language"])
-    words, game_words = without_game_voices(src, heard)
+    notes = []
+    words, game_words = without_game_voices(src, heard, notes)
     log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
     # The game talking still counts as something happening, so the trim looks at everything heard.
     motion = motion_profile(src) if trim else None
@@ -1431,6 +1497,7 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append("Preview: Lightweight first pass. A full cut will be offered after the stream.")
     if game_words:
         lines.append(f"Game voices left out of the captions: {len(game_words)} words")
+    lines += notes
     opening = f"{hook_at:.3f}" if hook_at is not None else ("auto" if wanted_hook else "off")
     intro = total - (end - start) + sum(b - a for a, b in cuts)
     lines += [f"Caption font: {font}", f"Look: {look_text(look)}", f"Opening: {opening}",
@@ -1502,11 +1569,26 @@ def mark_seen(slug, entry):
     save_seen(seen)
 
 
+def alive(pid):
+    """Off Windows: whether a process with this id is running."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def checking():
     """True while a check of Twitch (the watcher's or Check now) is running."""
     try:
         with open(LOCK) as f:
             pid = int(f.read().strip() or 0)
+        if not WINDOWS:
+            return alive(pid)
         h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
         if h:
             code = ctypes.c_ulong()

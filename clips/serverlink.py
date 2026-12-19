@@ -386,13 +386,15 @@ def on_server(quiet=False, ask=False, paths=None, line=None, pc_version=None, lo
     for f in done["new"]:
         log(f"  from your server: {os.path.basename(f)}")
     n, bad = len(done["new"]), done["damaged"]
-    said = (done["status"].get("last") or {}).get("text") or "it hasn't checked Twitch yet"
+    last = done["status"].get("last") or {}
+    checked = _when(last.get("at"))
+    said = (f"it last checked {clock(checked)}: {last.get('text', '')}" if checked else "it hasn't checked Twitch yet")
     parts = [f"{n} new short{'' if n == 1 else 's'} from your server"] if n else []
     if bad:
         log(f"  {bad} short{'' if bad == 1 else 's'} from your server arrived damaged and {'was' if bad == 1 else 'were'} not kept")
         parts.append(f"{bad} short{'' if bad == 1 else 's'} from your server arrived damaged and {'was' if bad == 1 else 'were'} "
                      "not kept; it is fetched again at the next check")
-    last_check(", ".join(parts) if parts else f"your server: {said}")
+    last_check(", ".join(parts) if parts else f"nothing new from your server; {said}")
     return "server"
 
 

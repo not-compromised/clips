@@ -4,7 +4,7 @@ const maker = (() => {
   const box = $("maker");
   let pasting = false;
   const m = () => S.maker || {where: "pc", configured: false, state: "never", line: "", warnings: []};
-  const message = (text, error = false) => { const el = $("svMessage"); if (el) { el.textContent = text; el.className = error ? "sv-alert" : "sv-ok"; } };
+  const message = (text, kind = "") => { const el = $("svMessage"); if (el) { el.textContent = text; el.className = kind === true ? "sv-alert" : kind; } };
 
   function render() {
     const now = m(), onServer = now.where === "server";
@@ -38,7 +38,7 @@ const maker = (() => {
       pasting = false;
       await refresh(true);
       render();
-      message(r.message);
+      message(r.message, "sv-ok");
       return;
     }
     if (what === "server" && !m().configured) {
@@ -53,7 +53,7 @@ const maker = (() => {
     pasting = false;
     await refresh(true);
     render();
-    message(what === "server" ? "New shorts are made on your server." : "New shorts are made on this PC.");
+    message(what === "server" ? "New shorts are made on your server." : "New shorts are made on this PC.", "sv-ok");
   }
 
   box.addEventListener("click", e => {

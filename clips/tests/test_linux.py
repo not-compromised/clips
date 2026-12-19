@@ -41,7 +41,7 @@ class OneCheckAtATime(Stubbed):
         check = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "shorts.py", "watch"])
         self.addCleanup(check.wait)
         self.addCleanup(check.kill)
-        for _ in range(500):  # until the child has started Python: before that it shows this test's command
+        for _ in range(500 if os.path.isdir("/proc") else 0):  # until the child has started Python
             with open(f"/proc/{check.pid}/cmdline", "rb") as f:
                 if b"shorts.py" in f.read():
                     break

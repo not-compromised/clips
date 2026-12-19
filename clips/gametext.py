@@ -64,7 +64,7 @@ def pictures(video):
 
 def text_lines(letters):
     """(top, bottom, left, right) of each line of letters in a True-where-letters picture."""
-    rows = letters.sum(axis=1) > 2
+    rows = letters.sum(axis=1) > 12
     runs, start, gap = [], None, 0
     for y, on in enumerate(list(rows) + [False] * (LINE_GAP + 1)):
         if on:
@@ -76,13 +76,33 @@ def text_lines(letters):
                 start, gap = None, 0
     boxes = []
     for top, bottom in runs:
-        if not LINE_HEIGHT[0] <= bottom - top <= LINE_HEIGHT[1]:
+        height = bottom - top
+        if not LINE_HEIGHT[0] <= height <= LINE_HEIGHT[1]:
             continue
-        cols = np.flatnonzero(letters[top:bottom].any(axis=0))
-        pad = (bottom - top) // 2
+        strokes = letters[top:bottom].sum(axis=0) > max(3, height // 12)  # letters, not a thin edge
+        if not strokes.any():
+            continue
+        middle = centre_words(np.flatnonzero(strokes), height, letters.shape[1])
+        if middle is None:
+            continue
+        left, right = middle
+        pad = height // 2
         boxes.append((max(0, top - 4), min(letters.shape[0], bottom + 4),
-                      max(0, cols[0] - pad), min(letters.shape[1], cols[-1] + pad)))
+                      max(0, left - pad), min(letters.shape[1], right + pad)))
     return boxes
+
+
+def centre_words(cols, height, width):
+    """(left, right) of the run of words across the middle, or None. Subtitles are centred; the map,
+    chat and other writing at the sides are further off than the space between words."""
+    pieces, start = [], cols[0]
+    for a, b in zip(cols, cols[1:]):
+        if b - a > 1.5 * height:
+            pieces.append((start, a))
+            start = b
+    pieces.append((start, cols[-1]))
+    middle = width / 2
+    return next((p for p in pieces if p[0] - height <= middle <= p[1] + height), None)
 
 
 class OnnxReader:

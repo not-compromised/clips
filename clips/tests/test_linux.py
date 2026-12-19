@@ -153,6 +153,22 @@ class GameVoicesOnLinux(Stubbed):
         self.assertTrue(screen)
         self.assertIn("get in the car, we are leaving this town tonight", screen[0][1].lower())
 
+    def test_writing_at_the_sides_is_not_read_into_the_line(self):
+        # Found 2026-12-18 on a GTA VI clip: the map's letters were glued to the line ("MAMA W maybe
+        # you'l forgive me"), so a game line split over two subtitles stayed in the captions.
+        import cv2
+        frame = cv2.imread(PICTURE)
+        for colour, thickness in (((0, 0, 0), 7), ((255, 255, 255), 2)):
+            cv2.putText(frame, "MAP 12", (170, 950), cv2.FONT_HERSHEY_DUPLEX, 1.3, colour, thickness)
+            cv2.putText(frame, "SHOP", (1680, 1000), cv2.FONT_HERSHEY_DUPLEX, 1.3, colour, thickness)
+        sides = os.path.join(self.tmp.name, "sides.png")
+        cv2.imwrite(sides, frame)
+        reads = [text.lower() for _, text in gametext.read_screen_text(sides)]
+        self.assertIn("get in the car, we are leaving this town tonight.", reads)
+        for text in reads:
+            self.assertFalse({"map", "12", "shop"} & set(text.replace(".", " ").split()), text)
+            self.assertTrue(text.startswith("get in"), text)
+
     def test_the_game_line_is_left_out_and_the_person_is_kept(self):
         person = heard("No way, bro.", 0.0)
         game = heard("Get in the car, we are leaving this town tonight.", 0.9)

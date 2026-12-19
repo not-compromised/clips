@@ -389,6 +389,13 @@ def remember(paths, answer):
                             "status": keep, "told": "server"})
 
 
+def give_back(paths):
+    """While this PC makes new shorts, every clip the server made but this PC never received (a damaged
+    download, say) is this PC's to make again, so none is left unmade."""
+    have = keys_here(paths)
+    write_json(paths.elsewhere, {k: v for k, v in shorts_elsewhere(paths).items() if k in have})
+
+
 def on_server(quiet=False, ask=False, paths=None, line=None, pc_version=None, log=None, last_check=None):
     """Called by the PC's watcher under its check lock. "server": the server is in charge, nothing is made
     here. "pc": this PC makes new shorts (it was chosen, or the server has been away 30 minutes)."""
@@ -396,6 +403,7 @@ def on_server(quiet=False, ask=False, paths=None, line=None, pc_version=None, lo
     log = log or shorts.log
     last_check = last_check or shorts.last_check
     if where(paths) != "server":
+        give_back(paths)
         if read_json(paths.link, {}).get("told", "pc") != "pc":
             try:
                 line = line if line is not None else saved_line()
@@ -571,8 +579,7 @@ def choose(paths, place, trial=False):
         return {"ok": True}
     link = read_json(paths.link, {})
     write_json(paths.link, dict(link, down_since=None, took_over=False))
-    have = keys_here(paths)
-    write_json(paths.elsewhere, {k: v for k, v in shorts_elsewhere(paths).items() if k in have})
+    give_back(paths)
     if line and link.get("told", "pc") != "pc":
         try:
             tell(paths, line, "pc")

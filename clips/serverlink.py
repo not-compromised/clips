@@ -200,7 +200,10 @@ class Server:
         try:
             with self.open("GET", path, timeout=FETCH_TIMEOUT) as r:
                 while True:
-                    block = r.read(1 << 20)
+                    try:
+                        block = r.read(1 << 20)
+                    except (http.client.HTTPException, OSError) as e:
+                        raise Unreachable("your server stopped answering partway") from e
                     if not block:
                         break
                     got += len(block)
@@ -208,12 +211,10 @@ class Server:
                         break
                     h.update(block)
                     (out.write if out else chunks.append)(block)
-        except BaseException as e:
+        except BaseException:
             if out:
                 out.close()
                 os.remove(dest)
-            if isinstance(e, (http.client.HTTPException, OSError)):
-                raise Unreachable("your server stopped answering partway") from e
             raise
         if out:
             out.close()
@@ -231,7 +232,10 @@ def keys_here(paths):
     keys = set()
     since = now() - RECENT
     for key, e in read_json(paths.seen, {}).items():
-        if (e.get("done") or e.get("skipped") or e.get("making")) and (_when(e.get("at")) or since) >= since:
+        at = _when(e.get("at")) or since
+        if e.get("making") and now() - at > dt.timedelta(minutes=30):
+            continue
+        if (e.get("done") or e.get("skipped") or e.get("making")) and at >= since:
             keys.add(key)
     for folder in (paths.out_dir, os.path.join(paths.out_dir, shorts.ASIDE), os.path.join(paths.out_dir, shorts.OTHER_VERSIONS)):
         try:
@@ -239,12 +243,14 @@ def keys_here(paths):
         except OSError:
             continue
         for name in names:
+            if not name.lower().endswith(".txt"):
+                continue
             path = os.path.join(folder, name)
             try:
-                recent = dt.datetime.fromtimestamp(os.path.getmtime(path)) >= since
+                recent = time.time() - os.path.getmtime(path) <= RECENT.total_seconds()
             except OSError:
                 continue
-            if name.lower().endswith(".txt") and recent:
+            if recent:
                 keys.add(shorts.short_key(name, shorts.read_txt(path)))
     return {k for k in keys if KEY.fullmatch(k)}
 
@@ -319,6 +325,7 @@ def contact(paths, line, pc_version="", ask=False):
     {"new": [files], "already": n, "status": the server's status}. Raises Unreachable."""
     server = Server(line)
     if ask:
+        server.call("POST", "/v1/sync", report(paths, keys_here(paths), pc_version, "server"))
         server.call("POST", "/v1/check", {})
         waited = time.monotonic()
         while time.monotonic() - waited < ASK_WAIT:
@@ -555,13 +562,21 @@ def choose(paths, place, trial=False):
     if place == "server" and not saved_line(trial):
         return {"ok": False, "error": "Paste the line from your server first."}
     set_where(paths, place)
-    if place == "pc":
-        link = read_json(paths.link, {})
-        write_json(paths.link, dict(link, down_since=None, took_over=False))
-        line = saved_line(trial)
-        if line and link.get("told", "pc") != "pc":
-            try:
-                tell(paths, line, "pc")
-            except (Unreachable, ValueError):
-                return {"ok": True, "note": "Your server couldn't be told just now; the watcher tells it at its next check."}
+    line = saved_line(trial)
+    if place == "server":
+        try:
+            tell(paths, line, "server")
+        except (Unreachable, ValueError):
+            pass
+        return {"ok": True}
+    link = read_json(paths.link, {})
+    write_json(paths.link, dict(link, down_since=None, took_over=False))
+    have = keys_here(paths)
+    write_json(paths.elsewhere, {k: v for k, v in shorts_elsewhere(paths).items() if k in have})
+    if line and link.get("told", "pc") != "pc":
+        try:
+            tell(paths, line, "pc")
+        except (Unreachable, ValueError):
+            return {"ok": True, "note": "Your server couldn't be told just now, so it may make new shorts too until "
+                                        "this PC reaches it: the watcher, when on, tries at each check."}
     return {"ok": True}

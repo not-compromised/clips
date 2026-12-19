@@ -37,7 +37,7 @@ def main():
     before = clean_commit()
     app, app_ok = check("App", "clips/tests", "test*.py")
     panel, panel_ok = check("Judging panel", "tools", "test_judging.py")
-    print(f"{app}. {panel}. Windows CI is separate.")
+    print(f"{app}. {panel}. GitHub runs these on Ubuntu and the app tests on Windows too.")
     if not (app_ok and panel_ok):
         print("Checks failed. See the errors above and README > Tests for setup.")
         return 1

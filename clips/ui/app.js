@@ -363,7 +363,7 @@ function renderListAround(items) {
   const state = `Watcher ${S.watcher.on ? "on" : "off"}.`;
   const mk = S.maker || {};
   let foot = onServer()
-    ? `<p title="${esc(watcherSentence())}" class="${mk.state === "ok" ? "" : "bad"}">${esc(mk.line)}</p>${(mk.warnings || []).slice(0, 1).map(w => `<p class="bad">${esc(w)}</p>`).join("")}`
+    ? `${S.watcher.on ? "" : `<p class="bad">Watcher off: nothing fetches new shorts from your server.</p>`}<p title="${esc(watcherSentence())}" class="${mk.state === "ok" ? "" : "bad"}">${esc(mk.line)}</p>${(mk.warnings || []).slice(0, 1).map(w => `<p class="bad">${esc(w)}</p>`).join("")}`
     : `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>`;
   foot += `
 <div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder">Open folder</button></div>`;

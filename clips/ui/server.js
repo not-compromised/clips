@@ -53,7 +53,7 @@ const maker = (() => {
     pasting = false;
     await refresh(true);
     render();
-    message(what === "server" ? "New shorts are made on your server." : "New shorts are made on this PC.", "sv-ok");
+    message(r.note || (what === "server" ? "New shorts are made on your server." : "New shorts are made on this PC."), r.note ? true : "sv-ok");
   }
 
   box.addEventListener("click", e => {

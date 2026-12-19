@@ -36,6 +36,7 @@ MAX_BODY = 1 << 20
 MAX_NAMES = 64 << 10
 MAX_HAVE = 5000
 KEEP_DAYS = 7
+UNCONFIRMED_DAYS = 30
 SHOWN_FAILURES = 10
 KEY = re.compile(r"[A-Za-z0-9_-]{1,100}")
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -237,13 +238,12 @@ def refresh(place):
 
 def tidy(place, book, today=None):
     """Shorts the PC confirmed more than KEEP_DAYS ago are removed, so the disk can't fill. A short the
-    PC has not confirmed stays."""
+    PC has not confirmed stays UNCONFIRMED_DAYS, in case the PC is away that long."""
     today = today or dt.datetime.now()
     gone = []
     for sha, e in list(book.items()):
-        if not e.get("confirmed"):
-            continue
-        if today - dt.datetime.fromisoformat(e["confirmed"]) < dt.timedelta(days=KEEP_DAYS):
+        since, days = (e["confirmed"], KEEP_DAYS) if e.get("confirmed") else (e["made"], UNCONFIRMED_DAYS)
+        if today - dt.datetime.fromisoformat(since) < dt.timedelta(days=days):
             continue
         base = os.path.join(place.out, e["name"])
         for path in (base, os.path.splitext(base)[0] + ".txt"):
@@ -255,7 +255,8 @@ def tidy(place, book, today=None):
         gone.append(e["name"])
     if gone:
         write_json(place.file("handed.json"), book)
-        shorts.log(f"server: removed {len(gone)} short{'' if len(gone) == 1 else 's'} the PC has had for {KEEP_DAYS} days")
+        shorts.log(f"server: removed {len(gone)} old short{'' if len(gone) == 1 else 's'}: kept {KEEP_DAYS} days "
+                   f"once the PC has one, {UNCONFIRMED_DAYS} days if it never fetched it")
     return gone
 
 
@@ -305,6 +306,17 @@ def status(place):
     }
 
 
+def waiting_for_pc(place):
+    """Why the server makes nothing now, or None. It makes only once a PC has told it which clips it has
+    (else it would make the past week again), and not while that PC chose to make new shorts itself."""
+    told = read_json(place.file("pc.json"), {})
+    if not told:
+        return "waiting: no PC has connected yet, so it doesn't know which clips already have shorts"
+    if told.get("chosen") == "pc":
+        return "waiting: the PC makes new shorts itself (chosen in its window)"
+    return None
+
+
 def sync(place, body):
     """One contact from the PC: what it sent is taken in, and what it needs is sent back."""
     if not isinstance(body, dict):
@@ -314,9 +326,13 @@ def sync(place, body):
         raise ValueError("have: a list of clip keys")
     if "names" in body and not take_names(place, body["names"]):
         raise ValueError(f"names: text of at most {MAX_NAMES} bytes")
+    chosen = body.get("chosen", "server")
+    if chosen not in ("server", "pc"):
+        raise ValueError("chosen: server or pc")
     left_out = take_style(place, body["style"]) if body.get("style") is not None else []
     with _ledger_lock:
         take_have(place, have)
+        write_json(place.file("pc.json"), {"chosen": chosen, "at": now()})
         book = refresh(place)
         tidy(place, book)
     out = status(place)
@@ -328,6 +344,14 @@ def check_now(place):
     """Start one check of Twitch, as the timer does, unless one is running."""
     if shorts.checking(place.file("running.lock")):
         return {"started": False, "why": "a check is already running"}
+    unit = os.environ.get("CLIPS_WATCH_UNIT")
+    if unit:
+        try:
+            subprocess.run(["systemctl", "--user", "start", "--no-block", unit], check=True, timeout=30,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return {"started": False, "why": "the server couldn't start a check; its timer checks within 15 minutes"}
+        return {"started": True}
     subprocess.Popen([sys.executable, os.path.join(shorts.HERE, "shorts.py"), "watch", "--once"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)

@@ -411,6 +411,14 @@ class WhatsWorking(unittest.TestCase):
         self.page.click('#toasts .toast button:text("Undo")')
         self.page.wait_for_function("calls.length === 2")
         self.assertEqual(self.page.evaluate("calls[1]"), ["undo", 5])  # the style's own Undo, for that revision
+
+    def test_a_refused_save_says_why_and_the_button_works_again(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
+        self.open(self.plenty(), choices=votes, mine=__import__("style").merged())
+        self.page.evaluate("pywebview.api.style_set = async () => ({ok: false, error: 'Your style file is busy. Try again in a moment.'})")
+        self.page.click('#ww [data-ww-style="opening"]')
+        self.page.wait_for_function("document.body.innerText.includes('Your style file is busy')")
+        self.assertTrue(self.page.is_enabled('#ww [data-ww-style="opening"]'))
         self.assertIn("only under All games", self.page.inner_text("#ww-wins-s"))
 
     def test_buttons_take_you_to_the_shorts(self):

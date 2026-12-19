@@ -285,7 +285,8 @@ function wwWins() {
         ${older.length ? `<p class="sub">${esc(older.join(" "))}</p>` : ""}</div>
     </div>
     <p class="caveat">Something is a clear winner once it has been tried ${W.minShorts} times and won at least 2 of every 3, the same rule Compare cuts uses for its suggestions. In Compare cuts the style, opening and pace are chosen together, so a win can't say which of them made the difference.
-    Make this my default changes My style, which every new short starts from, so it shows only under All games, and only for a winner My style has a setting for.</p></section>`;
+    Make this my default changes My style, which every new short starts from, so it shows only under All games, and only for a winner My style has a setting for.</p>
+    ${W.styleProblem ? `<p class="caveat">${esc(W.styleProblem)} So nothing here can be made your default until it is fixed in My style.</p>` : ""}</section>`;
 }
 
 // ---------------------------------------------------------------- 5. what you keep asking for
@@ -315,7 +316,6 @@ function wwAsks() {
 
 // What an ask's button does: a My style setting, or the names list for misheard names.
 const WW_ASK_ACT = {
-  framing: ["Start with More zooms", "My style already starts with More zooms."],
   slow: ["Shorten still stretches by default", "My style already shortens still, quiet stretches."],
 };
 function wwAskAct(a) {
@@ -330,7 +330,7 @@ function wwStyleButton(s, words) {
 // Saves one setting of My style as a change made in the window, with the style's own Undo.
 async function wwSetStyle(setting, value) {
   const r = await api().style_set(setting, value, "you");
-  if (!r.ok) { showError(r.error); return; }
+  if (!r.ok) { showError(r.error); renderWW(true); return; }
   toast(`Saved to My style: ${r.changes.join("; ")}.`, "Undo", async () => {
     const u = await api().style_undo(r.revision);
     if (!u.ok) showError(u.error); else toast("My style is back as it was.");
@@ -433,7 +433,7 @@ $("ww").addEventListener("click", async e => {
     else copy(d.wwId, null, null, `Copied ${d.wwId}. That short isn't in the window any more.`, null);
   } else if (d.wwStyle) {
     b.disabled = true;
-    await wwSetStyle(d.wwStyle, JSON.parse(d.wwValue));
+    try { await wwSetStyle(d.wwStyle, JSON.parse(d.wwValue)); } finally { if (b.isConnected) b.disabled = false; }
   } else if (d.wwNames) {
     const r = await api().open_names();
     if (!r.ok) showError(r.error);

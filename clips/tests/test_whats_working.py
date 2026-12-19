@@ -391,7 +391,7 @@ class MakeThisMyDefault(unittest.TestCase):
     """Only a winner My style can hold gets the button, and only under All games."""
 
     def data(self):
-        scores = {f"k{n}": short("2026-12-14", first=six(5), rounds=1, notes=["zoom in on my face"]) for n in range(3)}
+        scores = {f"k{n}": short("2026-12-14", first=six(5), rounds=1, notes=["cut the driving"]) for n in range(3)}
         votes = {f"v{n}": {"pick": "B", "key": f"k{n}", "game": "GTA VI", "pace": "Shorten still stretches",
                            "choices": {"Style": "Chaos", "Opening": "Cold open"}} for n in range(3)}
         return build(scores, choices=votes)
@@ -403,8 +403,24 @@ class MakeThisMyDefault(unittest.TestCase):
         self.assertEqual(cuts["Pace"][0]["style"], {"setting": "shorten_pauses", "to": True, "mine": False})
         self.assertNotIn("style", cuts["Style"][0])  # Chaos is a bundle of look, colours, font and zooms
         self.assertNotIn("style", r["wins"]["GTA VI"]["cuts"]["Opening"][0])  # My style is one for every game
-        framing = next(a for a in r["asks"] if a["key"] == "framing")
-        self.assertEqual(framing["style"], {"setting": "zoom_amount", "to": "More", "mine": False})
+        slow = next(a for a in r["asks"] if a["key"] == "slow")
+        self.assertEqual(slow["style"], {"setting": "shorten_pauses", "to": True, "mine": False})
+
+    def test_two_clear_winners_that_want_opposite_values_offer_neither(self):
+        scores = {f"k{n}": short("2026-12-14", first=six(5)) for n in range(6)}
+        votes = {f"v{n}": {"pick": "B", "key": f"k{n}", "pace": "Normal pace" if n < 3 else "Shorten still stretches",
+                           "choices": {"Opening": "Cold open" if n < 3 else "Reaction"}} for n in range(6)}
+        r = insights.with_style(build(scores, choices=votes), style.merged())
+        cuts = r["wins"][""]["cuts"]
+        self.assertTrue(all(row["clear"] for row in cuts["Opening"] + cuts["Pace"]))
+        self.assertFalse(any("style" in row for row in cuts["Opening"] + cuts["Pace"]))
+
+    def test_an_ask_needs_three_notes_and_framing_gets_no_button(self):
+        scores = {"k1": short("2026-12-14", first=six(5), rounds=1, notes=["cut the driving"]),
+                  "k2": short("2026-12-14", first=six(5), rounds=1, notes=["too long in the middle"])}
+        scores.update({f"z{n}": short("2026-12-14", first=six(5), rounds=1, notes=["zoom in closer"]) for n in range(3)})
+        r = insights.with_style(build(scores), style.merged())
+        self.assertFalse(any("style" in a for a in r["asks"]))
 
     def test_already_my_style_says_so(self):
         r = insights.with_style(self.data(), style.merged({"opening": "Never", "shorten_pauses": True}))
@@ -462,19 +478,19 @@ class TheAppsWindow(unittest.TestCase):
         json.dumps(r)  # the window gets it as JSON
 
     def test_make_this_my_default_saves_to_my_style_and_its_undo_puts_it_back(self):
-        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["zoom in closer"]) for n in range(3)})
+        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["cut the driving"]) for n in range(3)})
         api = app.Api()
-        ask = next(a for a in api.whats_working()["asks"] if a["key"] == "framing")
-        self.assertEqual(ask["style"], {"setting": "zoom_amount", "to": "More", "mine": False})
+        ask = next(a for a in api.whats_working()["asks"] if a["key"] == "slow")
+        self.assertEqual(ask["style"], {"setting": "shorten_pauses", "to": True, "mine": False})
         done = api.style_set(ask["style"]["setting"], ask["style"]["to"], "you")
         self.assertTrue(done["ok"])
         self.assertEqual(style.read(app.style_path())["history"][-1]["by"], "you")
-        self.assertTrue(next(a for a in api.whats_working()["asks"] if a["key"] == "framing")["style"]["mine"])
+        self.assertTrue(next(a for a in api.whats_working()["asks"] if a["key"] == "slow")["style"]["mine"])
         self.assertTrue(api.style_undo(done["revision"])["ok"])
-        self.assertEqual(style.read(app.style_path())["values"]["zoom_amount"], "Standard")
+        self.assertFalse(style.read(app.style_path())["values"]["shorten_pauses"])
 
     def test_a_style_file_that_cant_be_read_offers_no_default(self):
-        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["zoom in closer"]) for n in range(3)})
+        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["cut the driving"]) for n in range(3)})
         Path(app.style_path()).write_text("{broken", encoding="utf-8")
         r = app.Api().whats_working()
         self.assertTrue(r["styleProblem"])

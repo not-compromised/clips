@@ -383,7 +383,7 @@ class TheCommand(Stubbed):
         shown = self.cli("show")[1]
         self.assertIn("zoom_amount = More   (built-in: Standard)", shown)
         self.assertIn("title_looks = Slam, Neon", shown)
-        self.assertRegex(shown, r"3\. .* by you: Big text looks")
+        self.assertRegex(shown, r"3\. .* by an agent: Big text looks")
         self.assertRegex(shown, r"1\. .* by an agent: Zooms on your reactions")
         self.assertEqual(self.cli("undo")[0], 0)
         self.assertEqual(style.read(style.path_in(shorts.STATE))["values"]["title_looks"], list(style.TITLE_LOOKS))

@@ -2,17 +2,16 @@
 
 Design proposal · 18 December 2026 · waiting on the streamer's answers
 
-Long recordings of streams pile up on the stream PC faster than anyone clips them, and there is no room for a second copy of each. The sweep would clip each recording soon after the stream ends, so the recording can go once its best moments are shorts. Nothing here is built. The streamer decides how it works, so the questions in section 5 matter more than the plan.
+Long recordings pile up on the stream PC faster than anyone clips them, with no room for a second copy. The sweep would clip each one soon after the stream ends, so it can go once its best moments are shorts. Nothing here is built, and the streamer decides how it works: section 5 matters more than the plan.
 
 ## Where things stand today
 
-- Twitch keeps no past broadcasts for this channel, and recording the stream on the gaming PC was turned down (`notes/clips.md`, "Twitch facts" and "Still to build").
-- The stream PC saves long recordings of each stream. Its graphics card encodes the stream while live and sits idle otherwise. Clips and its window run on the gaming PC.
-- A long recording becomes shorts only when it is dropped on the window. Anything over 3 minutes goes to a T3 task that writes a transcript, picks up to 8 moments of 15-60 s and makes each. A 20-minute recording gave 4 shorts in about 13 minutes on the gaming PC's processor, picking included (`notes/clips.md`, "Long videos from the drop area").
-- Clips never moves or deletes a recording. Every later version of a short (Send for changes, Try another cut) is cut again from the recording named in the short's `.txt`, so it must still exist on the PC doing the work (`source_of` in `clips/shorts.py`).
-- "Try another cut" keeps a small preview copy of the source and every trial render under `cut previews` for good, and the daily backup skips that folder (`notes/clips.md`, "Trying another cut"; `clips/backup.py` copies only the files directly in `shorts to post`).
-- Speech-to-text runs on the processor. The graphics card was "left for later" because Clips does not include the libraries it needs (`decisions/2026-12-15-captions-looks-and-zooms.md`).
-- First cuts of Twitch clips are moving to a small always-on server with no graphics card, and a saved editing style is being added. The sweep sits beside those: the server handles Twitch clips, and the stream PC handles long recordings while the streamer is offline. Swept shorts would use the saved style like any other.
+- Twitch keeps no past broadcasts here, and recording on the gaming PC was turned down (`notes/clips.md`, "Twitch facts", "Still to build"). The stream PC saves the recordings; its graphics card is idle when he is offline.
+- A dropped video over 3 minutes goes to a T3 task that picks up to 8 moments of 15-60 s. A 20-minute recording gave 4 shorts in about 13 minutes on the gaming PC's processor, picking included (`notes/clips.md`, "Long videos from the drop area").
+- Clips never deletes a recording. Every later version of a short is cut again from the recording its `.txt` names, so that file must still exist (`source_of` in `clips/shorts.py`).
+- `cut previews` keeps every trial cut for good, outside the daily backup (`notes/clips.md`, "Trying another cut"; `clips/backup.py`).
+- Speech-to-text runs on the processor; the graphics card was "left for later" (`decisions/2026-12-15-captions-looks-and-zooms.md`).
+- First cuts of Twitch clips are moving to an always-on server without a graphics card, with a saved editing style. The sweep sits beside it: the server for Twitch clips, the stream PC for long recordings. Swept shorts use the saved style too.
 
 ## 1. What the streamer would see
 

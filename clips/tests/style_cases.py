@@ -26,6 +26,7 @@ def words(shift=0.0):
 
 def scrub(text, work, root):
     text = text.replace(work, "<WORK>").replace(work.replace("\\", "/"), "<WORK>").replace(root, "<ROOT>")
+    text = re.sub(r"<(?:WORK|ROOT)>\\[^\s\"',;]*", lambda m: m[0].replace("\\", "/"), text)  # Windows separators
     text = re.sub(r"fontsdir=[^,]+,", "fontsdir=<ASSETS>,", text)
     return re.sub(r"\.(\d+)\.([0-9a-f]{8})\.", ".<pid>.<id>.", re.sub(r"captions\.\d+\.[0-9a-f]{8}\.ass", "captions.ass", text))
 
@@ -129,7 +130,8 @@ def makes(shorts):
                           ("light pass", True, {"quick": True})):
         got = make(shorts, "NO WAY" if "titled" in name else None, cam, **kw)
         txt = "".join(line for line in got["txt"].splitlines(True) if not line.startswith("My style: "))
-        cases[name] = {"calls": [scrub(json.dumps(c) if isinstance(c, list) else c, got["work"], got["root"])
+        cases[name] = {"calls": [(json.dumps([scrub(a, got["work"], got["root"]) for a in c]) if isinstance(c, list)
+                                  else scrub(c, got["work"], got["root"]))
                                  for c in got["calls"]], "txt": txt}
     return cases
 

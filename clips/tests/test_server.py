@@ -540,6 +540,28 @@ class TheLine(unittest.TestCase):
             self.assertTrue(str(e.exception).startswith("That") or str(e.exception).startswith("The address"), bad)
 
 
+class CheckNowOnThePC(Pair):
+    def test_asking_the_server_does_not_wait_behind_a_make(self):
+        # Found in self-review: Check now waits up to 15 minutes for the server, and held the window's one-make queue.
+        self.choose("server")
+        started = threading.Event()
+
+        class Ran:
+            stdout = []
+
+            def __init__(self, args, **kw):
+                started.set()
+
+            def wait(self):
+                return 0
+
+        self.stub(app.subprocess, Popen=Ran)
+        with app._one_at_a_time:
+            job = app.Api().check_now()
+            self.assertTrue(started.wait(5), "Check now waited for the make")
+        self.assertTrue(job["ok"])
+
+
 class TheWindow(Pair):
     """In a trial window, pasting the line connects, and Check now brings the server's short into To judge
     with an ID, the same way the window lists the PC's own."""

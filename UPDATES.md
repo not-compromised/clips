@@ -4,6 +4,12 @@ Most changes reach a PC through the release alone. A few also need a step by han
 
 On each PC that runs Clips, `py -3 tools/release_steps.py` lists the released steps that PC has not done yet, and `--done <number>` records one as done. Each release's notes carry the steps it brings. Never do them while the person is live, and tell the person what changed.
 
+## #19 Make new shorts on a server
+
+- Nothing to do unless the person wants new shorts made on a Linux server of theirs. If they do, ask them which server, and do the rest only once they say.
+- On that server, have its agent follow `tools/t3-server-setup-prompt.md`. Its install is safe to run again: it keeps the token and the shorts, and prints the same line.
+- In the Clips window, make "Make new shorts on" be My server: Activity, Make new shorts on…, My server, paste the line the install printed, Connect. It should say "Connected: my server last checked …". Pasting the same line again changes nothing.
+
 ## #17 My style
 
 - In T3, in the project the tasks run in, replace the prompt of the task "Clips: work on a clip in T3" with the whole of `tools/t3-talk-prompt.md`.

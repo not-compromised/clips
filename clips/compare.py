@@ -300,12 +300,19 @@ def mode(state):
 
 
 def memory_available(root="/"):
-    """Bytes of memory still available off Windows, inside a container's limit too."""
+    """Bytes of memory still available off Windows, inside a container's limit too. The container's
+    count includes its file cache, which is given back when needed, so the inactive part is not used."""
     with open(os.path.join(root, "proc", "meminfo")) as f:
         free = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
     try:
-        limit = Path(root, "sys", "fs", "cgroup", "memory.max").read_text().strip()
-        used = int(Path(root, "sys", "fs", "cgroup", "memory.current").read_text())
+        cgroup = Path(root, "sys", "fs", "cgroup")
+        limit = (cgroup / "memory.max").read_text().strip()
+        used = int((cgroup / "memory.current").read_text())
+        try:
+            stat = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines() if line.count(" ") == 1)
+            used -= int(stat.get("inactive_file", 0))
+        except (OSError, ValueError):
+            pass
         if limit != "max":
             free = min(free, int(limit) - used)
     except (OSError, ValueError):

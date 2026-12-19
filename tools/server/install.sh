@@ -209,7 +209,7 @@ WantedBy=timers.target"
     loginctl enable-linger "$USER" 2>/dev/null || say "NOTE: the server stops when you log out. To keep it running, run: sudo loginctl enable-linger $USER"
   fi
   for _ in $(seq 1 30); do
-    curl -fs -o /dev/null -H "Authorization: Bearer $(cat "$CONFIG/token")" "http://127.0.0.1:$PORT/v1/status" && break
+    printf 'Authorization: Bearer %s\n' "$(cat "$CONFIG/token")" | curl -fs -o /dev/null -H @- "http://127.0.0.1:$PORT/v1/status" && break
     sleep 1
   done
 else

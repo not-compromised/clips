@@ -1,0 +1,19 @@
+#maker { width: min(620px, 96vw); padding: 0; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; }
+#maker::backdrop { background: #090a0edb; }
+#maker h2, #maker p, #maker ul { margin: 0; }
+#maker h2 { font-size: 19px; flex: 1; }
+.sv { display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 20px; }
+.sv-top, .sv-row { display: flex; align-items: center; gap: 10px; }
+.sv-sub, .sv-paste small { color: var(--muted); line-height: 1.45; font-size: 13px; }
+.sv-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sv-choices button { display: flex; flex-direction: column; gap: 5px; text-align: left; padding: 12px 14px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 9px; color: var(--text); cursor: pointer; }
+.sv-choices button small { color: var(--muted); line-height: 1.4; }
+.sv-choices button[aria-checked=true] { border-color: var(--yellow); box-shadow: inset 0 0 0 1px var(--yellow); }
+.sv-choices button[aria-checked=true] b { color: var(--yellow); }
+.sv-paste { display: flex; flex-direction: column; gap: 6px; }
+.sv-paste input { flex: 1; min-width: 0; }
+.sv-state { line-height: 1.45; }
+.sv-warn { padding-left: 18px; color: var(--warn); font-size: 13px; line-height: 1.45; }
+.sv-alert { color: var(--warn); }
+.sv-ok { color: var(--ok); }
+@media (max-width: 640px) { .sv-choices { grid-template-columns: 1fr; } }

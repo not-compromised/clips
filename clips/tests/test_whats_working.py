@@ -415,6 +415,14 @@ class MakeThisMyDefault(unittest.TestCase):
         self.assertTrue(all(row["clear"] for row in cuts["Opening"] + cuts["Pace"]))
         self.assertFalse(any("style" in row for row in cuts["Opening"] + cuts["Pace"]))
 
+    def test_a_pace_winner_and_the_slow_parts_ask_that_disagree_offer_neither(self):
+        scores = {f"k{n}": short("2026-12-14", first=six(5), rounds=1, notes=["cut the driving"]) for n in range(3)}
+        votes = {f"v{n}": {"pick": "B", "key": f"k{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
+        r = insights.with_style(build(scores, choices=votes), style.merged())
+        self.assertNotIn("style", r["wins"][""]["cuts"]["Pace"][0])
+        self.assertFalse(any("style" in a for a in r["asks"]))
+        self.assertEqual(r["wins"][""]["cuts"]["Opening"][0]["style"]["to"], "Never")  # another setting is unaffected
+
     def test_an_ask_needs_three_notes_and_framing_gets_no_button(self):
         scores = {"k1": short("2026-12-14", first=six(5), rounds=1, notes=["cut the driving"]),
                   "k2": short("2026-12-14", first=six(5), rounds=1, notes=["too long in the middle"])}

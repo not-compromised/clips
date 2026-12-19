@@ -286,7 +286,7 @@ function wwWins() {
     </div>
     <p class="caveat">Something is a clear winner once it has been tried ${W.minShorts} times and won at least 2 of every 3, the same rule Compare cuts uses for its suggestions. In Compare cuts the style, opening and pace are chosen together, so a win can't say which of them made the difference.
     Make this my default changes My style, which every new short starts from, so it shows only under All games, and only for a winner My style has a setting for.</p>
-    ${W.styleProblem ? `<p class="caveat">${esc(W.styleProblem)} So nothing here can be made your default until it is fixed in My style.</p>` : ""}</section>`;
+    ${W.styleProblem ? `<p class="caveat">${esc(W.styleProblem)} So nothing here can be made your default until My style can be read again.</p>` : ""}</section>`;
 }
 
 // ---------------------------------------------------------------- 5. what you keep asking for

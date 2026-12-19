@@ -328,7 +328,7 @@ def judged(day, overall, game="GTA VI", note=""):
 class WhatsWorking(unittest.TestCase):
     """The fourth tab in the real window's page, on numbers clips/insights.py worked out from invented judging."""
 
-    def open(self, scores, items=(), size=(1364, 861), choices=None, mine=None):
+    def open(self, scores, items=(), size=(1364, 861), choices=None, mine=None, style_problem=None):
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
         browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
@@ -336,8 +336,9 @@ class WhatsWorking(unittest.TestCase):
         self.page = browser.new_page(viewport={"width": size[0], "height": size[1]})
         self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
         data = insights.build(scores, items, choices=choices, today=__import__("datetime").date(2026, 12, 17))
-        if mine is not None:
-            data = insights.with_style(data, mine)
+        if mine is not None or style_problem:
+            data = insights.with_style(data, mine or __import__("style").merged(), style_problem)
+            data["styleProblem"] = style_problem
         data.update(styles=["Teaser first", "Straight in", "Tight", "Full story"], cutStyles=["Chaos"])
         self.page.evaluate("""([data, items]) => {
           window.asked = 0;
@@ -411,6 +412,7 @@ class WhatsWorking(unittest.TestCase):
         self.page.click('#toasts .toast button:text("Undo")')
         self.page.wait_for_function("calls.length === 2")
         self.assertEqual(self.page.evaluate("calls[1]"), ["undo", 5])  # the style's own Undo, for that revision
+        self.assertIn("only under All games", self.page.inner_text("#ww-wins-s"))
 
     def test_a_refused_save_says_why_and_the_button_works_again(self):
         votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
@@ -419,7 +421,12 @@ class WhatsWorking(unittest.TestCase):
         self.page.click('#ww [data-ww-style="opening"]')
         self.page.wait_for_function("document.body.innerText.includes('Your style file is busy')")
         self.assertTrue(self.page.is_enabled('#ww [data-ww-style="opening"]'))
-        self.assertIn("only under All games", self.page.inner_text("#ww-wins-s"))
+
+    def test_a_style_file_that_cant_be_read_is_said_under_what_wins(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
+        self.open(self.plenty(), choices=votes, style_problem="Your saved style can't be read, so the built-in style is used.")
+        self.assertIn("until My style can be read again", self.page.inner_text("#ww-wins-s"))
+        self.assertEqual(self.page.locator("#ww [data-ww-style]").count(), 0)
 
     def test_buttons_take_you_to_the_shorts(self):
         items = [{"key": "k00", "id": "C-1", "sent": False, "posted": {}, "info": {}, "scores": {}, "finalScores": {},

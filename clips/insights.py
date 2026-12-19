@@ -346,27 +346,25 @@ STYLE_FOR = {
     ("Pace", "Shorten still stretches"): ("shorten_pauses", True),
     ("Pace", "Normal pace"): ("shorten_pauses", False),
 }
-# Cut the slow parts asks for less dead air, which the still-stretches setting is. Zooms and framing mixes crops
-# and camera complaints with zoom requests, so it gets no button.
 ASK_STYLE = {"slow": ("shorten_pauses", True)}
 
 
 def with_style(data, values, problem=None):
     """Marks what "Make this my default" may offer against My style's values: a clear Compare cuts winner under
-    All games, when no other clear winner of its kind asks for a different value, and an ask with a matching
-    setting and at least MIN_SHORTS notes, get {"setting", "to", "mine"}. Nothing while the style can't be read."""
+    All games, and an ask with a matching setting and at least MIN_SHORTS notes, get {"setting", "to", "mine"},
+    unless something else on the page wants a different value for the same setting. Nothing while the style
+    can't be read."""
     if problem:
         return data
-    for kind, rows in data["wins"][""]["cuts"].items():
-        offer = [(row, STYLE_FOR[(kind, row["value"])]) for row in rows if row["clear"] and (kind, row["value"]) in STYLE_FOR]
-        if len({to for _, to in offer}) != 1:
-            continue  # none, or two clear winners that want opposite values
-        for row, to in offer:
-            row["style"] = {"setting": to[0], "to": to[1], "mine": values.get(to[0]) == to[1]}
-    for ask in data["asks"]:
-        to = ASK_STYLE.get(ask["key"])
-        if to and ask["notes"] >= MIN_SHORTS:
-            ask["style"] = {"setting": to[0], "to": to[1], "mine": values.get(to[0]) == to[1]}
+    offers = [(row, STYLE_FOR[(kind, row["value"])]) for kind, rows in data["wins"][""]["cuts"].items()
+              for row in rows if row["clear"] and (kind, row["value"]) in STYLE_FOR]
+    offers += [(ask, ASK_STYLE[ask["key"]]) for ask in data["asks"] if ask["key"] in ASK_STYLE and ask["notes"] >= MIN_SHORTS]
+    wanted = {}
+    for _, (setting, to) in offers:
+        wanted.setdefault(setting, set()).add(to)
+    for target, (setting, to) in offers:
+        if len(wanted[setting]) == 1:
+            target["style"] = {"setting": setting, "to": to, "mine": values.get(setting) == to}
     return data
 
 

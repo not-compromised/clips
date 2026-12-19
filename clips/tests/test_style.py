@@ -252,7 +252,7 @@ class Precedence(unittest.TestCase):
 class AppTest(Stubbed):
     def setUp(self):
         super().setUp()
-        self.stub(app, _jobs={}, task_state=lambda: {"exists": False, "on": False})
+        self.stub(app, STYLE=None, _jobs={}, task_state=lambda: {"exists": False, "on": False})
 
 
 class SavedStyle(AppTest):

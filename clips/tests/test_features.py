@@ -95,7 +95,7 @@ class Making(Stubbed):
                   decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None, **kw: [{"start": 12.0, "end": 12.4, "raw": "go"}],
                   motion_profile=lambda p: [], plan_trim=lambda a, w, m, d, most=5.0: (10.0, 30.0),
-                  build_ass=fake_ass, render=fake_render, without_game_voices=lambda v, words: (words, []))
+                  build_ass=fake_ass, render=fake_render, without_game_voices=lambda v, words, notes=None: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         out = shorts.make_short(os.path.join(self.tmp.name, "x.mp4"), out_dir=self.out)
         self.assertEqual(got["cut"], (10.0, 30.0))
@@ -181,7 +181,7 @@ class OutputFolder(Stubbed):
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None, **kw: [], motion_profile=lambda p: [], render=fake_render,
-                  without_game_voices=lambda v, words: (words, []))
+                  without_game_voices=lambda v, words, notes=None: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         out = shorts.make_short(os.path.join(self.tmp.name, "x.mp4"))
         self.assertEqual(os.path.dirname(out), self.out)
@@ -311,7 +311,7 @@ class ReviewFindings(Stubbed):
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
                   transcribe=lambda p, a=None, **kw: [], motion_profile=lambda p: [], render=fake_render,
-                  without_game_voices=lambda v, words: (words, []))
+                  without_game_voices=lambda v, words, notes=None: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         shorts.make_short(os.path.join(self.tmp.name, "[ROB] he didn't, see; it.mp4"), out_dir=self.out)
         self.assertRegex(got["ass"], r"^captions\.[0-9]+\.[0-9a-f]+\.ass$")

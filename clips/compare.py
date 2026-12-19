@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 import uuid
 
@@ -298,8 +299,39 @@ def mode(state):
     return MODES[0]
 
 
+def linux_headroom(root="/"):
+    """Two CPU samples from /proc/stat and the memory still available, inside a container's limit
+    too. Any uncertainty favours a light cut."""
+    def sample():
+        with open(os.path.join(root, "proc", "stat")) as f:
+            values = [int(v) for v in f.readline().split()[1:9]]
+        return values[3] + values[4], sum(values)
+
+    def available():
+        with open(os.path.join(root, "proc", "meminfo")) as f:
+            free = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+        try:
+            limit = Path(root, "sys", "fs", "cgroup", "memory.max").read_text().strip()
+            used = int(Path(root, "sys", "fs", "cgroup", "memory.current").read_text())
+            if limit != "max":
+                free = min(free, int(limit) - used)
+        except (OSError, ValueError):
+            pass
+        return free
+
+    try:
+        idle, total = sample()
+        time.sleep(0.5)
+        idle2, total2 = sample()
+        return idle2 - idle > 0.5 * (total2 - total) and available() >= 4 * 1024**3
+    except (OSError, ValueError, StopIteration):
+        return False
+
+
 def headroom():
     """Two Windows CPU samples and free physical RAM. Any uncertainty favours a light cut."""
+    if sys.platform != "win32":
+        return linux_headroom()
     import ctypes
     from ctypes import wintypes
 

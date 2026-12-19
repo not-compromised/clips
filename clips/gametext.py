@@ -3,16 +3,20 @@
 The person's rule (decision 0010): captions carry only them and the people in their Discord or game
 chat, never the game. A Twitch clip has one mixed sound track, so the clue used is that games like
 GTA print their characters' lines on screen. Speech that matches the text on screen at that moment is
-the game; people's voices are never printed there. Windows' built-in text reader does the reading.
+the game; people's voices are never printed there. Windows' built-in text reader does the reading
+on Windows; elsewhere a small English text-recognition model in `ocr/` does it, on the processor.
 Game voices that are not printed on screen are not recognised.
 """
 import asyncio
 import difflib
+import os
 import re
+import sys
 
 import cv2
 import numpy as np
 
+WINDOWS = sys.platform == "win32"
 STEP = 0.5          # seconds between reads
 BAND = (0.82, 0.935, 0.08, 0.92)  # rows and columns where game subtitles sit (GTA: 905-980 of 1080)
 SLACK = 1.0         # a line may show a little before or after it is heard
@@ -26,8 +30,126 @@ def outlined_text(grey):
     return np.where(letters, 0, 255).astype("uint8")
 
 
+OCR_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocr", "en_PP-OCRv3_rec_infer.onnx")
+LINE_HEIGHT = (24, 160)  # a subtitle line's height in the doubled strip, in pixels
+LINE_GAP = 6             # rows without letters that still belong to the same line
+
+
+class NoReader(RuntimeError):
+    """No text reader on this computer: game voices can't be told apart."""
+
+
+def pictures(video):
+    """(seconds, the subtitle strip doubled in size) every STEP seconds of the video."""
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 60
+    every = max(1, round(fps * STEP))
+    i = 0
+    try:
+        while cap.grab():
+            if i % every == 0:
+                ok, frame = cap.retrieve()
+                if not ok:
+                    break
+                h, w = frame.shape[:2]
+                band = frame[int(h * BAND[0]):int(h * BAND[1]), int(w * BAND[2]):int(w * BAND[3])]
+                grey = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+                if grey.shape[1] != 1612:  # the size of the strip in a 1080p clip
+                    grey = cv2.resize(grey, None, fx=1612 / grey.shape[1], fy=1612 / grey.shape[1])
+                yield i / fps, cv2.resize(grey, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            i += 1
+    finally:
+        cap.release()
+
+
+def text_lines(letters):
+    """(top, bottom, left, right) of each line of letters in a True-where-letters picture."""
+    rows = letters.sum(axis=1) > 12
+    runs, start, gap = [], None, 0
+    for y, on in enumerate(list(rows) + [False] * (LINE_GAP + 1)):
+        if on:
+            start, gap = (y if start is None else start), 0
+        elif start is not None:
+            gap += 1
+            if gap > LINE_GAP:
+                runs.append((start, y - gap + 1))
+                start, gap = None, 0
+    boxes = []
+    for top, bottom in runs:
+        height = bottom - top
+        if not LINE_HEIGHT[0] <= height <= LINE_HEIGHT[1]:
+            continue
+        strokes = letters[top:bottom].sum(axis=0) > max(3, height // 12)  # letters, not a thin edge
+        if not strokes.any():
+            continue
+        middle = centre_words(np.flatnonzero(strokes), height, letters.shape[1])
+        if middle is None:
+            continue
+        left, right = middle
+        pad = height // 2
+        boxes.append((max(0, top - 4), min(letters.shape[0], bottom + 4),
+                      max(0, left - pad), min(letters.shape[1], right + pad)))
+    return boxes
+
+
+def centre_words(cols, height, width):
+    """(left, right) of the run of words across the middle, or None. Subtitles are centred; the map,
+    chat and other writing at the sides are further off than the space between words."""
+    pieces, start = [], cols[0]
+    for a, b in zip(cols, cols[1:]):
+        if b - a > 1.5 * height:
+            pieces.append((start, a))
+            start = b
+    pieces.append((start, cols[-1]))
+    middle = width / 2
+    return next((p for p in pieces if p[0] - height <= middle <= p[1] + height), None)
+
+
+class OnnxReader:
+    """PaddleOCR's English line reader (PP-OCRv3, Apache-2.0) through onnxruntime, on the processor."""
+
+    HEIGHT = 48
+
+    def __init__(self, model=None):
+        try:
+            import onnxruntime
+            options = onnxruntime.SessionOptions()
+            options.log_severity_level = 3
+            self.session = onnxruntime.InferenceSession(model or OCR_MODEL, options, providers=["CPUExecutionProvider"])
+        except Exception as e:
+            raise NoReader(f"no text reader ({e.__class__.__name__}: {e})") from e
+        chars = self.session.get_modelmeta().custom_metadata_map["character"].splitlines()
+        self.chars = [""] + chars + [" "]
+        self.input = self.session.get_inputs()[0].name
+
+    def line(self, grey):
+        h, w = grey.shape
+        width = max(self.HEIGHT, int(round(w * self.HEIGHT / h)))
+        img = cv2.resize(cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR), (width, self.HEIGHT)).astype(np.float32)
+        x = ((img / 255.0 - 0.5) / 0.5).transpose(2, 0, 1)[np.newaxis]
+        best = self.session.run(None, {self.input: x})[0][0].argmax(axis=1)
+        keep = (best != 0) & np.concatenate(([True], best[1:] != best[:-1]))
+        return "".join(self.chars[k] for k in best[keep] if k < len(self.chars)).strip()
+
+    def __call__(self, large):
+        """The text in the subtitle strip, read two ways: as it is and with only the outlined letters."""
+        shown = outlined_text(large)
+        boxes = text_lines(shown == 0) or text_lines(large > 200)
+        out = []
+        for picture in (large, shown):
+            text = " ".join(t for t in (self.line(picture[a:b, c:d]) for a, b, c, d in boxes) if t)
+            if text:
+                out.append(text)
+        return out
+
+
 def read_screen_text(video, require_engine=False):
-    """[(seconds, text)] of what is written where game subtitles sit. Empty if Windows can't read."""
+    """[(seconds, text)] of what is written where game subtitles sit. Empty if Windows can't read.
+    Off Windows, raises NoReader when there is no reader, so that is never silent."""
+    if not WINDOWS:
+        reader = OnnxReader()
+        return [(t, text) for t, large in pictures(video) for text in reader(large)]
+
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
     from winrt.windows.media.ocr import OcrEngine
@@ -48,29 +170,14 @@ def read_screen_text(video, require_engine=False):
         return " ".join(line.text for line in result.lines)
 
     async def run():
-        cap = cv2.VideoCapture(video)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 60
-        every = max(1, round(fps * STEP))
-        out, i = [], 0
-        while cap.grab():
-            if i % every == 0:
-                ok, frame = cap.retrieve()
-                if not ok:
-                    break
-                h, w = frame.shape[:2]
-                band = frame[int(h * BAND[0]):int(h * BAND[1]), int(w * BAND[2]):int(w * BAND[3])]
-                grey = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
-                if grey.shape[1] != 1612:  # the size of the strip in a 1080p clip
-                    grey = cv2.resize(grey, None, fx=1612 / grey.shape[1], fy=1612 / grey.shape[1])
-                large = cv2.resize(grey, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-                # Read two ways, each kept on its own: as it is (good for faint text) and with only
-                # the outlined letters (good over busy scenery).
-                for picture in (large, outlined_text(large)):
-                    text = await read(picture)
-                    if text.strip():
-                        out.append((i / fps, text.strip()))
-            i += 1
-        cap.release()
+        out = []
+        for t, large in pictures(video):
+            # Read two ways, each kept on its own: as it is (good for faint text) and with only
+            # the outlined letters (good over busy scenery).
+            for picture in (large, outlined_text(large)):
+                text = await read(picture)
+                if text.strip():
+                    out.append((t, text.strip()))
         return out
 
     return asyncio.run(run())

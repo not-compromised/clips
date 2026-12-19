@@ -1,9 +1,9 @@
 anyio==4.16.0
 av==19.0.2
-bottle==0.13.5
-cffi==2.1.1
+bottle==0.13.5; sys_platform == "win32"
+cffi==2.1.1; sys_platform == "win32"
 click==8.5.1
-clr_loader==0.3.1
+clr_loader==0.3.1; sys_platform == "win32"
 colorama==0.4.6
 ctranslate2==4.9.1
 faster-whisper==1.2.1
@@ -16,31 +16,32 @@ httpcore2==2.16.2
 httpx2==2.16.2
 huggingface_hub==2.5.0
 idna==3.20
-jaraco.classes==3.4.0
-jaraco.context==6.1.2
-jaraco.functools==4.6.0
-keyring==25.7.0
-more-itertools==11.2.1
+jaraco.classes==3.4.0; sys_platform == "win32"
+jaraco.context==6.1.2; sys_platform == "win32"
+jaraco.functools==4.6.0; sys_platform == "win32"
+keyring==25.7.0; sys_platform == "win32"
+more-itertools==11.2.1; sys_platform == "win32"
 numpy==2.5.5
 onnxruntime==1.32.0
 opencv-python-headless==5.1.0.95
 packaging==26.4
 protobuf==7.36.2
-proxy_tools==0.1.0
-pycparser==3.12
-pythonnet==3.2.1
-pywebview==6.2.1
-pywin32-ctypes==0.2.3
+proxy_tools==0.1.0; sys_platform == "win32"
+pycparser==3.12; sys_platform == "win32"
+pythonnet==3.2.1; sys_platform == "win32"
+pywebview==6.2.1; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
 PyYAML==6.0.4
 tokenizers==0.23.3
 tqdm==4.70.1
 truststore==0.10.5
 typing_extensions==4.16.0
-velopack==1.2.161
-winrt-runtime==4.2.1
-winrt-Windows.Foundation.Collections==4!10.0.28000.2957
-winrt-Windows.Foundation==4!10.0.28000.2957
-winrt-Windows.Globalization==4!10.0.28000.2957
-winrt-Windows.Graphics.Imaging==4!10.0.28000.2957
-winrt-Windows.Media.Ocr==4!10.0.28000.2957
-winrt-Windows.Storage.Streams==4!10.0.28000.2957
+velopack==1.2.161; sys_platform == "win32"
+yt-dlp==2026.12.12; sys_platform != "win32"
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Globalization==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Media.Ocr==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == "win32"

@@ -26,6 +26,7 @@ import shorts  # noqa: E402
 import compare  # noqa: E402
 import editor  # noqa: E402
 import style  # noqa: E402
+import insights  # noqa: E402
 import updates  # noqa: E402
 
 TASK = "Inviser clip watcher"
@@ -718,6 +719,29 @@ class Api:
                 "file": f"http://127.0.0.1:{VIDEO_PORT}/" + urllib.parse.quote(name) + f"?v={st.st_mtime_ns}",
                 "thumb": thumb, "seconds": seconds, "scores": judging.get("scores", {}), "note": judging.get("note", "")}
 
+    def whats_working(self):
+        """The What's working tab: whether the shorts are getting better and what to change next, from the
+        judging already kept. Reads only."""
+        now = self.state()
+        state = Path(SCORES).parent
+        ids = {i["key"]: i["id"] for i in now["items"] + now["aside"] if i.get("id")}
+        try:
+            seen = json.loads((state / "seen.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        with _lock:
+            scores = load_scores()
+            try:
+                choices = compare.read(state / "cut-choices.json", {})
+            except (OSError, ValueError):
+                choices = {}
+        out = insights.build(scores, now["items"], now["aside"], choices=choices if isinstance(choices, dict) else {},
+                             seen=seen if isinstance(seen, dict) else {}, ids=ids,
+                             labels_path=state / "note-groups.json")
+        mine = style.read(style_path())
+        out = insights.with_style(out, mine["values"], mine["problem"])
+        return dict(out, styles=list(shorts.STYLES), cutStyles=list(editor.PROFILES), styleProblem=mine["problem"])
+
     def stream_editing(self, mode=None):
         state = Path(SCORES).parent
         if mode is not None:
@@ -806,7 +830,15 @@ class Api:
                     ):
                         raise ValueError("Score all six rows for both cuts first.")
                     opts = preview["options"]
+                    # The clip, its game and the pace go with each vote, for What's working (votes from
+                    # before 2026-12-18 have none of the three).
                     choices[directory.name] = dict(
+                        key=key,
+                        game=info.get("game", ""),
+                        # Chaos ticks "Shorten still stretches" by itself; only a clip with still stretches was shortened.
+                        **({"pace": "Shorten still stretches" if opts["tighten"] and (data or {}).get("pauses")
+                            else "Normal pace"} if "tighten" in opts else {}),
+                        at=dt.datetime.now().isoformat(timespec="seconds"),
                         pick=payload["pick"],
                         ratings=ratings,
                         preview=preview["name"],

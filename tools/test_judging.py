@@ -309,5 +309,141 @@ class MyStyle(unittest.TestCase):
         self.assertEqual(self.page.get_attribute('[data-ms="save"]', "aria-disabled"), "true")
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clips"))
+import insights  # noqa: E402
+
+
+def six(overall, **rows):
+    sc = {r: overall for r in insights.ROWS}
+    sc.update(rows)
+    return sc
+
+
+def judged(day, overall, game="GTA VI", note=""):
+    """One invented scores.json entry: a first cut sent once for changes, then finished."""
+    return {"info": {"date": day, "game": game}, "rounds": [{"version": 1, "scores": six(overall, Captions=3),
+            "note": note, "at": day + "T10:00:00"}], "final_scores": six(8), "sent": day + "T20:00:00"}
+
+
+class WhatsWorking(unittest.TestCase):
+    """The fourth tab in the real window's page, on numbers clips/insights.py worked out from invented judging."""
+
+    def open(self, scores, items=(), size=(1364, 861), choices=None, mine=None, style_problem=None):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+        self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        data = insights.build(scores, items, choices=choices, today=__import__("datetime").date(2026, 12, 17))
+        if mine is not None or style_problem:
+            data = insights.with_style(data, mine or __import__("style").merged(), style_problem)
+            data["styleProblem"] = style_problem
+        data.update(styles=["Teaser first", "Straight in", "Tight", "Full story"], cutStyles=["Chaos"])
+        self.page.evaluate("""([data, items]) => {
+          window.asked = 0;
+          window.calls = [];
+          window.pywebview = {api: {whats_working: async () => { asked++; return data; },
+            style_set: async (...a) => { calls.push(["set", ...a]); return {ok: true, revision: 5, changes: ["Open on a teaser · Show a later moment first: Automatic → Never"]}; },
+            style_undo: async (...a) => { calls.push(["undo", ...a]); return {ok: true}; }}};
+          S = {categories: ["Moment","Hook","Framing","Captions","Title","Overall"], jobs: [], items, aside: [], drops: [],
+               watcher: {on: false}, every: 15, log: [], last: "", stats: {styles: {}}, asks: []};
+          refresh = async () => {};
+        }""", [json.loads(json.dumps(data)), list(items)])
+        self.page.click('.tab[data-tab="ww"]')
+        self.page.wait_for_selector("#ww .answer")
+
+    def plenty(self):
+        scores = {}
+        for w, (day, overall) in enumerate([("2026-11-23", 4), ("2026-11-30", 5), ("2026-12-07", 6), ("2026-12-14", 7)]):
+            for n in range(3):
+                scores[f"k{w}{n}"] = judged(day, overall, note="the captions are late")
+        return scores
+
+    def test_too_little_judging_says_so_and_draws_no_chart(self):
+        self.open({"a": judged("2026-12-14", 5)})
+        self.assertIn("Too early to say", self.page.inner_text("#ww .answer h2"))
+        self.assertEqual(self.page.locator("#wwLine").count(), 0)
+        self.assertIn("No chart yet", self.page.inner_text("#ww"))
+        self.assertTrue(self.page.evaluate("document.body.classList.contains('ww-on')"))
+        self.assertFalse(self.page.is_visible("#list"))
+
+    def test_nothing_judged(self):
+        self.open({})
+        self.assertEqual(self.page.inner_text("#ww .answer h2"), "Nothing to go on yet.")
+        self.assertIn("No notes yet", self.page.inner_text("#ww"))
+        self.assertIn("No short is finished yet", self.page.inner_text("#ww"))
+
+    def test_the_answer_and_readouts_by_keyboard_and_tap(self):
+        self.open(self.plenty())
+        self.assertEqual(self.page.inner_text("#ww .answer h2"),
+                         "Your first cuts are getting better: Overall went from 4.5 to 6.5 in four weeks. "
+                         "Captions is the weakest row now, at 3.0.")
+        self.page.focus("#wwLine svg")
+        self.assertIn("week of Dec 14", self.page.inner_text("#wwLine .ctip"))  # focus reads the latest week
+        self.page.keyboard.press("ArrowLeft")
+        tip = self.page.inner_text("#wwLine .ctip")
+        self.assertIn("week of Dec 7", tip)
+        self.assertIn("First cut 6.0 (3 shorts)", tip)
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.page.is_visible("#wwLine .ctip"))
+        self.page.dispatch_event("#wwWork rect[data-i='0']", "pointerdown", {"pointerType": "touch"})
+        self.assertIn("After one re-edit: 3", self.page.inner_text("#wwWork .ctip"))
+        self.page.dispatch_event("#ww .answer h2", "pointerdown", {"pointerType": "touch"})
+        self.assertFalse(self.page.is_visible("#wwWork .ctip"))  # a tap elsewhere puts it away
+
+    def test_row_picker_redraws_the_chart_for_that_row(self):
+        self.open(self.plenty())
+        self.page.click('.pick[data-ww-row="Captions"]')
+        self.assertIn("Captions", self.page.get_attribute("#wwLine svg", "aria-label"))
+        self.assertEqual(self.page.get_attribute('#ww tr[data-ww-row="Captions"]', "class"), "choose on")
+
+    def test_make_this_my_default_saves_to_my_style_with_its_undo(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Style": "Chaos", "Opening": "Cold open"}}
+                 for n in range(3)}
+        self.open(self.plenty(), choices=votes, mine=__import__("style").merged())
+        buttons = self.page.locator('#ww [data-ww-style]')
+        self.assertEqual(buttons.count(), 1)  # Cold open; Chaos has no setting, Normal pace is already My style
+        self.assertIn("Clear winner · in My style", self.page.inner_text("#ww-wins-s"))
+        buttons.first.click()
+        self.page.wait_for_selector("#toasts .toast")
+        self.assertIn("Saved to My style: Open on a teaser", self.page.inner_text("#toasts"))
+        self.assertEqual(self.page.evaluate("calls"), [["set", "opening", "Never", "you"]])
+        self.page.click('#toasts .toast button:text("Undo")')
+        self.page.wait_for_function("calls.length === 2")
+        self.assertEqual(self.page.evaluate("calls[1]"), ["undo", 5])  # the style's own Undo, for that revision
+        self.assertIn("only under All games", self.page.inner_text("#ww-wins-s"))
+
+    def test_a_refused_save_says_why_and_the_button_works_again(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
+        self.open(self.plenty(), choices=votes, mine=__import__("style").merged())
+        self.page.evaluate("pywebview.api.style_set = async () => ({ok: false, error: 'Your style file is busy. Try again in a moment.'})")
+        self.page.click('#ww [data-ww-style="opening"]')
+        self.page.wait_for_function("document.body.innerText.includes('Your style file is busy')")
+        self.assertTrue(self.page.is_enabled('#ww [data-ww-style="opening"]'))
+
+    def test_a_style_file_that_cant_be_read_is_said_under_what_wins(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Opening": "Cold open"}} for n in range(3)}
+        self.open(self.plenty(), choices=votes, style_problem="Your saved style can't be read, so the built-in style is used.")
+        self.assertIn("until My style can be read again", self.page.inner_text("#ww-wins-s"))
+        self.assertEqual(self.page.locator("#ww [data-ww-style]").count(), 0)
+
+    def test_buttons_take_you_to_the_shorts(self):
+        items = [{"key": "k00", "id": "C-1", "sent": False, "posted": {}, "info": {}, "scores": {}, "finalScores": {},
+                  "rounds": [], "name": "x.mp4", "file": "", "pair": None, "changes": False}]
+        self.open(self.plenty(), items)
+        self.page.click('[data-ww-to="todo"]')
+        self.assertEqual(self.page.evaluate("[tab, sel, document.body.classList.contains('ww-on')]"), ["todo", "k00", False])
+
+    def test_judge_them_opens_a_short_whose_reedit_ended(self):
+        # A re-edit that came back without A and B waits in To judge for "Back to judging".
+        items = [{"key": "k00", "id": "C-1", "sent": False, "posted": {}, "info": {}, "scores": {}, "finalScores": {},
+                  "rounds": [], "name": "x.mp4", "file": "", "pair": None, "changes": True,
+                  "reedit": {"status": "failed"}}]
+        self.open(self.plenty(), items)
+        self.page.click('[data-ww-to="todo"]')
+        self.assertEqual(self.page.evaluate("[tab, sel]"), ["todo", "k00"])
+
+
 if __name__ == "__main__":
     unittest.main()

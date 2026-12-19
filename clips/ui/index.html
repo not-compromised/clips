@@ -6,6 +6,7 @@
 <title>Clips</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="cuts.css">
+<link rel="stylesheet" href="mystyle.css">
 </head>
 <body>
 <header>
@@ -21,6 +22,7 @@
     <button class="switch" id="sw" role="switch" aria-checked="false" aria-label="Watcher"></button>
     <div class="watchtext"><b id="swWhat">Watcher</b><span id="swSub"></span></div>
   </div>
+  <button class="btn" id="styleBtn" title="What every new short starts from: zooms, captions, big text, your name">My style</button>
   <button class="btn" id="activityBtn" aria-expanded="false">Activity<span id="activityCount"></span></button>
 </header>
 
@@ -75,5 +77,7 @@
 <script src="app.js"></script>
 <dialog id="cuts" aria-labelledby="cutTitle"></dialog>
 <script src="cuts.js"></script>
+<dialog id="mystyle" aria-labelledby="msTitle"></dialog>
+<script src="mystyle.js"></script>
 </body>
 </html>

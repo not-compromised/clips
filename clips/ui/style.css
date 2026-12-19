@@ -387,3 +387,4 @@ kbd { font: 12px "Segoe UI", sans-serif; border: 1px solid var(--line2); border-
 .btn.armed { outline: 3px solid var(--text); outline-offset: 2px; }
 /* While he is making a short in the header, Make short is the one red button. */
 body.making .panel .btn.primary:not(:disabled):not([aria-disabled=true]) { background: var(--panel2); border-color: var(--line2); color: var(--text); }
+#styleBtn.attention { border-color: var(--warn); }

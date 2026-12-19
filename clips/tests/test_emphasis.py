@@ -302,7 +302,7 @@ class OpeningAndSound(Stubbed):
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None})
         self.stub(shorts, probe=lambda p: (1280, 720, 5), decode_audio=lambda p: np.zeros(5),
-                  transcribe=lambda *args: [], sound_track=lambda *args: np.ones((2048, 2), np.float32),
+                  transcribe=lambda *args, **kw: [], sound_track=lambda *args: np.ones((2048, 2), np.float32),
                   loudness_of=lambda path: -14, render=fail)
         with self.assertRaisesRegex(RuntimeError, "encoder failed"):
             shorts.make_short("trial.mp4", trim=False)
@@ -312,7 +312,7 @@ class OpeningAndSound(Stubbed):
     def test_a_short_made_while_live_keeps_its_teaser_zooms_and_levelling(self):
         asked = []
 
-        def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None):
+        def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None, tune=None, still=None):
             asked.append((hook, zoom, level))
             raise RuntimeError("planned")  # the short goes on plain; only what was asked for matters here
 
@@ -322,7 +322,7 @@ class OpeningAndSound(Stubbed):
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None})
         self.stub(shorts, is_live=lambda: True, set_priority=lambda level: None, plan_emphasis=plan_emphasis,
                   probe=lambda p: (1280, 720, 5), decode_audio=lambda p: np.zeros(5),
-                  transcribe=lambda *args: [], render=fail)
+                  transcribe=lambda *args, **kw: [], render=fail)
         shorts.match_priority_to_stream()  # the watcher, while the person is live
         with self.assertRaisesRegex(RuntimeError, "encoder failed"):
             shorts.make_short("trial.mp4", trim=False)

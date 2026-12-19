@@ -85,7 +85,7 @@ class Making(Stubbed):
             got["cut"] = (start, end)
             open(out, "w").close()
 
-        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None):
+        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None, tune=None):
             got.update(words=words, duration=duration)
             return ""
 
@@ -93,8 +93,8 @@ class Making(Stubbed):
                   find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
-                  transcribe=lambda p, a=None: [{"start": 12.0, "end": 12.4, "raw": "go"}],
-                  motion_profile=lambda p: [], plan_trim=lambda a, w, m, d: (10.0, 30.0),
+                  transcribe=lambda p, a=None, **kw: [{"start": 12.0, "end": 12.4, "raw": "go"}],
+                  motion_profile=lambda p: [], plan_trim=lambda a, w, m, d, most=5.0: (10.0, 30.0),
                   build_ass=fake_ass, render=fake_render, without_game_voices=lambda v, words: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         out = shorts.make_short(os.path.join(self.tmp.name, "x.mp4"), out_dir=self.out)
@@ -180,7 +180,7 @@ class OutputFolder(Stubbed):
                   find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
-                  transcribe=lambda p, a=None: [], motion_profile=lambda p: [], render=fake_render,
+                  transcribe=lambda p, a=None, **kw: [], motion_profile=lambda p: [], render=fake_render,
                   without_game_voices=lambda v, words: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         out = shorts.make_short(os.path.join(self.tmp.name, "x.mp4"))
@@ -310,7 +310,7 @@ class ReviewFindings(Stubbed):
                   find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
-                  transcribe=lambda p, a=None: [], motion_profile=lambda p: [], render=fake_render,
+                  transcribe=lambda p, a=None, **kw: [], motion_profile=lambda p: [], render=fake_render,
                   without_game_voices=lambda v, words: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         shorts.make_short(os.path.join(self.tmp.name, "[ROB] he didn't, see; it.mp4"), out_dir=self.out)

@@ -331,26 +331,52 @@ def inspect_picture(proxy, words, audio, moments, camera, start, duration):
                 )
             )
     moments.sort(key=lambda m: m["start"])
+    return stretches(still, moments, 0.25)
+
+
+def stretches(still, moments, step):
+    """Runs of still, silent times (one every `step` seconds) of 2 s or more, away from big moments,
+    as [start, end] with a quarter second kept at each side. At most six."""
     gaps = []
     first = None
     for i, t in enumerate(still):
         if first is None:
             first = t
-        if i + 1 == len(still) or still[i + 1] - t > 0.26:
+        if i + 1 == len(still) or still[i + 1] - t > step + 0.01:
             if t - first >= 2 and not any(m["start"] < t and m["end"] > first for m in moments):
                 gaps.append([first + 0.25, t - 0.25])
             first = None
     return gaps[:6]
 
 
-def keep_story(data, options, hook, words, moments):
-    start, end = data["start"], data["duration"]
-    pieces = []
-    for a, b in data.get("pauses", []) if options.get("tighten") else []:
+def still_stretches(audio, words, motion, start, duration, step, moments=()):
+    """The same stretches as inspect_picture finds, from a first cut's own measurements: `motion`, how
+    much the whole picture changes every `step` seconds (shorts.motion_profile), and the 16 kHz sound."""
+    still = []
+    for k, change in enumerate(motion):
+        t = k * step
+        sound = audio[int(t * 16000):int((t + step) * 16000)]
+        silent = sound.size and np.max(np.abs(sound)) < 0.04
+        clear = not any(w["start"] <= t + 0.5 and w["end"] >= t - 0.3 for w in words)
+        if k and change < 2.5 and silent and clear and start + 1 <= t < duration - 1:
+            still.append(t)
+    return stretches(still, list(moments), step)
+
+
+def without_pauses(start, end, pauses, hook, busy):
+    """The parts kept when these pauses are cut, never through the teaser or anything in `busy` (words,
+    zooms), and always leaving 5 s."""
+    cut = []
+    for a, b in pauses:
         if hook and a < hook[1] and b > hook[0]:
             continue
-        if any(m["start"] < b and m["end"] > a for m in words + moments):
+        if any(m["start"] < b and m["end"] > a for m in busy):
             continue
-        if end - data["start"] - sum(y - x for x, y in pieces) - (b - a) >= 5:
-            pieces.append((a, b))
-    return [[a, b] for a, b in zip([start] + [y for x, y in pieces], [x for x, y in pieces] + [end])]
+        if end - start - sum(y - x for x, y in cut) - (b - a) >= 5:
+            cut.append((a, b))
+    return [[a, b] for a, b in zip([start] + [y for x, y in cut], [x for x, y in cut] + [end])]
+
+
+def keep_story(data, options, hook, words, moments):
+    pauses = data.get("pauses", []) if options.get("tighten") else []
+    return without_pauses(data["start"], data["duration"], pauses, hook, words + moments)

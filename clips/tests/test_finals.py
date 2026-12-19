@@ -192,14 +192,14 @@ class MakingAVersion(Stubbed):
             got["level"] = level
             open(out, "w").close()
 
-        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None):
+        def fake_ass(words, duration, title, big=(), bodies=(), font="Classic", look=None, tune=None):
             got.update(words=words, duration=duration, title=title, font=font)
             return ""
         self.stub(shorts.camfind, has_live_captions=lambda src: False, find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, probe=lambda p: (1920, 1080, 30.0), render=fake_render, build_ass=fake_ass,
                   join_pieces=lambda src, pieces: os.path.join(shorts.WORK, "joined.mp4"),
                   sound_track=lambda *args: None,
-                  caption_words=lambda src: [{"start": 22.0, "end": 22.4, "raw": "boom"}])
+                  caption_words=lambda src, language="en": [{"start": 22.0, "end": 22.4, "raw": "boom"}])
         os.makedirs(shorts.WORK, exist_ok=True)
         plan = {"hook": [21, 23.4], "keep": [[8, 30]], "title": "MISSED THE TURN", "style": "Teaser first",
                 "changes": ["Opens on the crash as a teaser", "Cut 8 s of driving."]}

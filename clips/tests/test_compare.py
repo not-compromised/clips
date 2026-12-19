@@ -194,9 +194,14 @@ class Experiments(Stubbed):
         preview = json.loads((self.directory / "preview.json").read_text(encoding="utf-8"))
         preview["options"]["tighten"] = True
         (self.directory / "preview.json").write_text(json.dumps(preview), encoding="utf-8")
+        votes = Path(app.SCORES).with_name("cut-choices.json")
+        # Chaos ticks the box by itself; with no still stretches in the clip, nothing was shortened.
+        (self.directory / "analysis.json").write_text(json.dumps({"pauses": []}), encoding="utf-8")
         self.assertTrue(self.action("vote", request)["ok"])
-        vote = json.loads(Path(app.SCORES).with_name("cut-choices.json").read_text(encoding="utf-8"))[self.directory.name]
-        self.assertEqual(vote["pace"], "Shorten still stretches")
+        self.assertEqual(json.loads(votes.read_text(encoding="utf-8"))[self.directory.name]["pace"], "Normal pace")
+        (self.directory / "analysis.json").write_text(json.dumps({"pauses": [[2.0, 4.0]]}), encoding="utf-8")
+        self.assertTrue(self.action("vote", request)["ok"])
+        self.assertEqual(json.loads(votes.read_text(encoding="utf-8"))[self.directory.name]["pace"], "Shorten still stretches")
 
     def test_preferring_original_never_opens_version_two(self):
         request = self.preview()

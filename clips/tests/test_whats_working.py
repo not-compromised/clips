@@ -162,6 +162,13 @@ class TooLittle(unittest.TestCase):
         self.assertEqual(r["weakest"], ("Hook", 2.0))
         self.assertEqual(r["chartWeeks"], 1)
 
+    def test_moment_is_never_the_weakest_row(self):
+        # Moment is the clip itself: no edit can raise it, so it is never what to fix next.
+        data = {f"a{n}": short("2026-12-14", first=six(7, Moment=3, Hook=6)) for n in range(3)}
+        r = build(data)
+        self.assertEqual(r["weakest"], ("Hook", 6.0))
+        self.assertEqual(r["games"][0]["weak"], ("Hook", 6.0))
+
     def test_two_weeks_with_one_thin_side_give_no_trend(self):
         data = {f"a{n}": short("2026-11-30", first=six(3)) for n in range(2)}
         data.update({f"b{n}": short("2026-12-14", first=six(9)) for n in range(3)})
@@ -319,6 +326,20 @@ class Notes(unittest.TestCase):
             self.assertEqual([(a["key"], a["name"], a["notes"]) for a in asks], [("colour", "Colours", 3)])
             path.write_text("{not json", encoding="utf-8")
             self.assertEqual([a["key"] for a in build(data, labels_path=path)["asks"]], ["other"])
+
+    def test_a_malformed_groups_file_still_shows_the_page(self):
+        data = {"a": short("2026-12-14", first=six(4), rounds=1, notes=["make it purple"])}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "note-groups.json"
+            for bad in ('{"labels": ["oops"]}', '{"groups": "x", "labels": {"make it purple": 3}}', '[1, 2]'):
+                path.write_text(bad, encoding="utf-8")
+                self.assertEqual([a["key"] for a in build(data, labels_path=path)["asks"]], ["other"], bad)
+
+    def test_notes_count_in_the_week_of_their_clip(self):
+        e = short("2026-12-07", first=six(4), rounds=1, notes=["captions late"])
+        e["rounds"][0]["at"] = "2026-12-16T10:00:00"  # sent the next week
+        r = build({"a": e})
+        self.assertEqual(r["asks"][0]["perWeek"], [1, 0])
 
     def test_trend_needs_three_notes_and_compares_halves(self):
         data = {f"a{n}": short("2026-11-30", first=six(4), rounds=1, notes=["captions late"]) for n in range(4)}

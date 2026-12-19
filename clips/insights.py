@@ -118,14 +118,15 @@ def load_labels(path):
     if not isinstance(data, dict):
         return [], {}
     groups = []
-    for g in data.get("groups") or []:
+    for g in data.get("groups") if isinstance(data.get("groups"), list) else []:
         if isinstance(g, dict) and isinstance(g.get("key"), str) and isinstance(g.get("name"), str):
             try:
                 words = re.compile(g["words"], re.I) if g.get("words") else None
             except (re.error, TypeError):
                 words = None
             groups.append((g["key"], g["name"], str(g.get("say") or ""), words))
-    labels = {k.strip(): v for k, v in (data.get("labels") or {}).items() if isinstance(k, str) and isinstance(v, str)}
+    raw = data.get("labels")
+    labels = {k.strip(): v for k, v in raw.items() if isinstance(v, str)} if isinstance(raw, dict) else {}
     return groups, labels
 
 
@@ -216,9 +217,10 @@ def build(scores, items=(), aside=(), choices=None, seen=None, ids=None, labels_
         delta = round(now["first"]["Overall"] - then["first"]["Overall"], 1)
         trend = "better" if delta >= STEADY else "slipping" if delta <= -STEADY else "steady"
     all_first = [s["first"] for s in shorts if s["first"]]
-    # The weakest row: on the latest first cuts when there are enough, else on all of them so far.
+    # The weakest row an edit can move (not Moment, the clip itself): on the latest first cuts when there are enough,
+    # else on all of them so far.
     pool = now["first"] or ({r: mean(x[r] for x in all_first) for r in ROWS} if len(all_first) >= MIN_SHORTS else None)
-    weakest = min(((r, pool[r]) for r in ROWS if r != "Overall"), key=lambda rv: rv[1]) if pool else None
+    weakest = min(((r, pool[r]) for r in EDIT_ROWS), key=lambda rv: rv[1]) if pool else None
 
     weekly = []
     for w in weeks:
@@ -256,7 +258,7 @@ def build(scores, items=(), aside=(), choices=None, seen=None, ids=None, labels_
         for text, at in notes_of(s["entry"]):
             for key in groups_of(text, table, labels):
                 hits.setdefault(key if key in names else OTHER, []).append(dict(id=s["id"], key=s["key"], text=text.strip(),
-                                                                                at=at, week=week_of(at) if at[:10] else s["week"]))
+                                                                                at=at, week=s["week"]))
     asks = []
     for key, found in hits.items():
         found.sort(key=lambda h: h["at"])
@@ -302,7 +304,7 @@ def build(scores, items=(), aside=(), choices=None, seen=None, ids=None, labels_
                             finished=sum(1 for s in group if s["done"]),
                             first=rows["Overall"] if rows else None,
                             fin=mean(x["Overall"] for x in fin) if len(fin) >= MIN_SHORTS else None,
-                            weak=min(((r, rows[r]) for r in ROWS if r != "Overall"), key=lambda rv: rv[1]) if rows else None))
+                            weak=min(((r, rows[r]) for r in EDIT_ROWS), key=lambda rv: rv[1]) if rows else None))
     by_game.sort(key=lambda g: (-g["made"], g["game"]))
 
     game_names = [g["game"] for g in by_game if g["game"] != "No game"]

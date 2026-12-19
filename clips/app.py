@@ -833,8 +833,9 @@ class Api:
                     choices[directory.name] = dict(
                         key=key,
                         game=info.get("game", ""),
-                        **({"pace": "Shorten still stretches" if opts["tighten"] else "Normal pace"}
-                           if "tighten" in opts else {}),
+                        # Chaos ticks "Shorten still stretches" by itself; only a clip with still stretches was shortened.
+                        **({"pace": "Shorten still stretches" if opts["tighten"] and (data or {}).get("pauses")
+                            else "Normal pace"} if "tighten" in opts else {}),
                         at=dt.datetime.now().isoformat(timespec="seconds"),
                         pick=payload["pick"],
                         ratings=ratings,

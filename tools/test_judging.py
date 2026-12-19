@@ -399,6 +399,15 @@ class WhatsWorking(unittest.TestCase):
         self.page.click('[data-ww-to="todo"]')
         self.assertEqual(self.page.evaluate("[tab, sel, document.body.classList.contains('ww-on')]"), ["todo", "k00", False])
 
+    def test_judge_them_opens_a_short_whose_reedit_ended(self):
+        # A re-edit that came back without A and B waits in To judge for "Back to judging".
+        items = [{"key": "k00", "id": "C-1", "sent": False, "posted": {}, "info": {}, "scores": {}, "finalScores": {},
+                  "rounds": [], "name": "x.mp4", "file": "", "pair": None, "changes": True,
+                  "reedit": {"status": "failed"}}]
+        self.open(self.plenty(), items)
+        self.page.click('[data-ww-to="todo"]')
+        self.assertEqual(self.page.evaluate("[tab, sel]"), ["todo", "k00"])
+
 
 if __name__ == "__main__":
     unittest.main()

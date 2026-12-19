@@ -10,7 +10,6 @@ let wwAsked = 0;           // when the numbers were last asked for
 let wwSig = "";            // what is drawn, so a refresh with nothing new leaves the page (and a readout) alone
 const WW_EVERY = 15000;    // while the tab is open, ask again this often
 const WW_ROWS = ["Overall", "Moment", "Hook", "Framing", "Captions", "Title"];
-const ROW_ASK = {Captions: "captions", Hook: "hook", Title: "title", Framing: "framing"};
 
 const f1 = v => v == null ? "–" : (+v).toFixed(1);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + "s")}`;
@@ -71,7 +70,7 @@ function wwAnswer() {
   if (W.work.now) bits.push(`<b>${W.work.now.zero} of the last ${W.work.now.done}</b> finished shorts needed no re-edit at all.`);
   else if (W.work.done) bits.push(`<b>${W.work.zero} of ${W.work.done}</b> finished ${W.work.done === 1 ? "short" : "shorts"} so far needed no re-edit at all.`);
   if (bits.length) more = (more ? more + " " : "") + bits.join(" ");
-  const ask = weak && W.weakAsk && W.weakAsk.listed ? `<div class="row"><button class="btn" data-ww-go="ask-${W.weakAsk.key}">See what you asked for on ${lower(weak[0])}</button></div>` : "";
+  const ask = weak && W.weakAsk && W.weakAsk.listed ? `<div class="row"><button class="btn" data-ww-go="ask-${esc(W.weakAsk.key)}">See what you asked for on ${lower(weak[0])}</button></div>` : "";
   return `<section class="answer" aria-labelledby="ww-ans"><div class="meta">${esc(meta)}</div><h2 id="ww-ans">${esc(h)}</h2>${more ? `<p class="more">${more}</p>` : ""}${ask}</section>`;
 }
 
@@ -108,7 +107,7 @@ function wwBetter() {
     const moved = Math.abs(d) < .5 ? "barely moved" : d > 0 ? "climbed" : "dropped";
     const climbers = WW_ROWS.filter(r => !["Overall", "Moment", weak[0]].includes(r) && now.first[r] - then.first[r] >= 1).map(shownAs);
     const asked = W.weakAsk && W.weakAsk.of ? ` ${W.weakAsk.notes} of the ${plural(W.weakAsk.of, "re-edit")} you sent asked about ${lower(weak[0])}.` : "";
-    todo = `<div class="todo"><p>${esc(shownAs(weak[0]))} ${moved}: ${f1(a)} to ${f1(b)}${climbers.length ? `, while ${esc(listing(climbers))} ${climbers.length === 1 ? "climbed" : "each climbed"} more than a point` : ""}.${asked}</p>${W.weakAsk && W.weakAsk.listed ? `<button class="btn" data-ww-go="ask-${W.weakAsk.key}">See those notes</button>` : ""}</div>`;
+    todo = `<div class="todo"><p>${esc(shownAs(weak[0]))} ${moved}: ${f1(a)} to ${f1(b)}${climbers.length ? `, while ${esc(listing(climbers))} ${climbers.length === 1 ? "climbed" : "each climbed"} more than a point` : ""}.${asked}</p>${W.weakAsk && W.weakAsk.listed ? `<button class="btn" data-ww-go="ask-${esc(W.weakAsk.key)}">See those notes</button>` : ""}</div>`;
   }
   return `<section class="sect" aria-labelledby="ww-better"><h3 id="ww-better">Is the program getting better?</h3>
     <p class="tip">First cut is the score you gave what the program made by itself. Finished is the score you gave when you pressed Finished, after any re-edits. The space between them is the work re-edits still do.</p>
@@ -213,10 +212,10 @@ function wwWork() {
   else if (wk.now && wk.then) lead = `<p class="big"><b>${wk.now.zero} of ${wk.now.done}</b> finished shorts from ${span(W.now.weeks)} were finished on the first cut. From ${span(W.then.weeks)} it was <b>${wk.then.zero} of ${wk.then.done}</b>.</p>`;
   else lead = `<p class="big"><b>${wk.zero} of ${wk.done}</b> finished ${wk.done === 1 ? "short was" : "shorts were"} finished on the first cut, ${wk.one} after one re-edit and ${wk.more} after two or more.</p>`;
   const open = W.weekly.slice(-2).reduce((a, w) => a + w.open, 0);
-  const chart = wk.done ? `<div class="legend" aria-hidden="true"><span><i class="sq" style="background:var(--o1)"></i>Finished on the first cut</span><span><i class="sq" style="background:var(--o2)"></i>After one re-edit</span><span><i class="sq" style="background:var(--o3)"></i>After two or more</span></div>
+  const chart = wk.done && W.weekly.length ? `<div class="legend" aria-hidden="true"><span><i class="sq" style="background:var(--o1)"></i>Finished on the first cut</span><span><i class="sq" style="background:var(--o2)"></i>After one re-edit</span><span><i class="sq" style="background:var(--o3)"></i>After two or more</span></div>
     <div class="chart" id="wwWork"></div><p class="sub">Finished shorts, by the week of the clip.${open ? ` The last two weeks still have ${plural(open, "short")} in progress, so they may fill in.` : ""}</p>` : "";
   const top = W.topAsk;
-  const todo = top ? `<div class="todo"><p>When a short still needs a re-edit, it is most often for this: ${esc(top.name.toLowerCase())}, in ${top.notes} of the ${plural(top.of, "re-edit")} you sent. Fixing that in the program is the biggest saving left.</p><button class="btn" data-ww-go="ask-${top.key}">See those notes</button></div>` : "";
+  const todo = top ? `<div class="todo"><p>When a short still needs a re-edit, it is most often for this: ${esc(top.name.toLowerCase())}, in ${top.notes} of the ${plural(top.of, "re-edit")} you sent. Fixing that in the program is the biggest saving left.</p><button class="btn" data-ww-go="ask-${esc(top.key)}">See those notes</button></div>` : "";
   return `<section class="sect" aria-labelledby="ww-work"><h3 id="ww-work">How much work does a short take?</h3>${lead}${chart}${todo}</section>`;
 }
 
@@ -357,13 +356,15 @@ function wwMethod() {
     <li>Weeks go by the clip's date on Twitch, Monday to Sunday, so a short judged late still counts in the week it was clipped.</li>
     <li>First cut: the six scores you gave version 1. Finished: the six scores you gave when you pressed Finished. A short set aside counts in First cut only.</li>
     <li>An average shows only with ${W.minShorts} shorts or more behind it. Then and now: the first two weeks with judging against the last two (the first week against the last while there are fewer than four).</li>
-    <li>Re-edits: each Send for changes. Re-edits add: Finished against First cut on the same finished shorts.</li>
+    <li>Notes count in the week of their clip, like everything else here. Re-edits: each Send for changes. Re-edits add: Finished against First cut on the same finished shorts.</li>
     <li>A or B wins: every time you pressed "A is better" or "B is better", for the style each version was made in.</li>
     <li>Compare cuts wins: every vote where the other cut (B) beat your first cut (A). Votes from before this page don't say their game or pace.</li>
     <li>Nothing here changes a short.</li></ul></details>`;
 }
 
 // ---------------------------------------------------------------- what the buttons do
+// With T3 now, as clips/insights.py counts "Being re-edited"; one that ended waits in To judge.
+const wwAway = it => !!it.changes && ["waiting", "sent", "working"].includes((it.reedit || {}).status);
 async function wwShow(where, key) {  // to a tab, and to a short on it
   await flush();
   tab = where; filter = "all"; sel = null; pinned = null;
@@ -404,8 +405,8 @@ $("ww").addEventListener("click", async e => {
   } else if (d.wwTo) {
     const to = d.wwTo;
     if (to === "pick") { const it = S.items.find(i => i.pair); wwShow("todo", it && it.key); }
-    else if (to === "reedit") { const it = S.items.find(i => !i.sent && !i.pair && i.changes); wwShow("todo", it && it.key); }
-    else if (to === "todo") { const it = S.items.find(i => !i.sent && !i.pair && !i.changes); wwShow("todo", it && it.key); }
+    else if (to === "reedit") { const it = S.items.find(i => !i.sent && !i.pair && wwAway(i)); wwShow("todo", it && it.key); }
+    else if (to === "todo") { const it = S.items.find(i => !i.sent && !i.pair && !wwAway(i)); wwShow("todo", it && it.key); }
     else if (to === "aside") wwAside();
     else wwShow(to);
   }

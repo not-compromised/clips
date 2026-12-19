@@ -100,7 +100,7 @@ def make(shorts, title=None, cam=True, seconds=26.0, heard=None, sound=None, mot
         heard = words() if heard is None else heard
         face = {"crop": (1500, 40, 380, 300), "face": (1600, 80, 120, 140)} if cam else {"crop": None}
         stubs = dict(WORK=work, OUT_DIR=out_dir, STATE=state or os.path.join(root, "state"), LOG=os.path.join(root, "log.txt"),
-                     tool=lambda n: n, run=run, probe=lambda p: (1920, 1080, seconds),
+                     tool=lambda n: n, run=run, probe=lambda p: (1920, 1080, seconds), has_nvidia=lambda: True,
                      decode_audio=lambda p: audio(seconds, 4) if sound is None else sound,
                      transcribe=lambda *a, **k: [dict(w) for w in heard],
                      without_game_voices=lambda v, w, notes=None: (w, []),

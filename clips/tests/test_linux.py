@@ -223,7 +223,7 @@ class GameVoicesOnLinux(Stubbed):
                   find_cam=lambda src: {"crop": None, "face": None})
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 30.0),
                   decode_audio=lambda p: np.zeros(16000, np.float32),
-                  transcribe=lambda p, a=None: heard("Get in the car, we are leaving this town tonight.", 1.0),
+                  transcribe=lambda p, a=None, **kw: heard("Get in the car, we are leaving this town tonight.", 1.0),
                   motion_profile=lambda p: [], render=fake_render)
         os.makedirs(shorts.WORK, exist_ok=True)
         out = shorts.make_short(PICTURE, out_dir=self.out, trim=False, hook=False, zoom=False, level=False)

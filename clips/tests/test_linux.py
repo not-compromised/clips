@@ -248,6 +248,51 @@ class GamingPcUnchanged(Stubbed):
             self.assertIn("could not read the game's subtitles (OSError): game voices not left out\n", f.read())
 
 
+@POSIX
+class MyStyleOnLinux(Stubbed):
+    """The saved style (state/style.json) and the Linux engine meet: the style is saved in the Linux data
+    folder, and a short made there uses its language and channel name and records it, beside the
+    warning that game voices could not be left out."""
+
+    def test_a_style_saved_on_the_server_makes_its_shorts(self):
+        data = os.path.join(self.tmp.name, "data")
+        env = dict(os.environ, CLIPS_DATA=data)
+        for setting, value in (("language", "es"), ("channel_name", "My Channel")):
+            subprocess.run([sys.executable, os.path.join(HERE, "shorts.py"), "style", "set", setting, value],
+                           env=env, check=True, capture_output=True)
+        self.assertTrue(os.path.isfile(os.path.join(data, "state", "style.json")))
+
+        heard_with, drawn_with = {}, {}
+
+        def fake_transcribe(p, a=None, **kw):
+            heard_with.update(kw)
+            return heard("Get in the car, we are leaving this town tonight.", 1.0)
+
+        def fake_ass(*args, tune=None, **kw):
+            drawn_with.update(tune or {})
+            return ""
+
+        def fake_render(src, ass, cam, out, start=0.0, end=None, plan=None):
+            open(out, "w").close()
+
+        self.stub(gametext, OCR_MODEL=os.path.join(self.tmp.name, "missing.onnx"))
+        self.stub(shorts.camfind, has_live_captions=lambda src: False,
+                  find_cam=lambda src: {"crop": None, "face": None})
+        self.stub(shorts, WINDOWS=False, STATE=os.path.join(data, "state"), LOG=os.path.join(data, "state", "log.txt"),
+                  sound_track=lambda *args: None,
+                  probe=lambda p: (1920, 1080, 30.0), decode_audio=lambda p: np.zeros(16000, np.float32),
+                  transcribe=fake_transcribe, motion_profile=lambda p: [], render=fake_render, build_ass=fake_ass)
+        os.makedirs(shorts.WORK, exist_ok=True)
+        out = shorts.make_short(PICTURE, out_dir=self.out, trim=False, hook=False, zoom=False, level=False)
+        self.assertEqual(heard_with.get("language"), "es")
+        self.assertEqual(drawn_with.get("tag"), "MY CHANNEL")
+        txt = os.path.splitext(out)[0] + ".txt"
+        with open(txt, encoding="utf-8") as f:
+            self.assertIn(shorts.GAME_VOICES_KEPT, f.read().splitlines())
+        revision, values = shorts.style.of_short(shorts.read_txt(txt))
+        self.assertEqual((revision, values["language"], values["channel_name"]), (2, "es", "My Channel"))
+
+
 class SpeechThreads(unittest.TestCase):
     def test_the_gaming_pc_keeps_four_and_a_server_uses_its_cores(self):
         with mock.patch.object(shorts, "WINDOWS", True):

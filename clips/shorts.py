@@ -1686,12 +1686,18 @@ def watch_once(days=7, quiet=False, ask=False):
                 compare.recover(sys.modules[__name__])
             except (OSError, ValueError) as exc:
                 log(f"  Offline comparison unavailable ({type(exc).__name__}). Continuing the Twitch check.")
+        if SERVER:
+            import server
+            why = server.waiting_for_pc(server.Place())
+            if why:
+                if not quiet:
+                    log(why)
+                last_check(why)
+                return
         clips = recent_clips(days)
 
-        elsewhere = load_elsewhere()
-
         def wanted(c, seen):
-            if c["slug"] in elsewhere:
+            if c["slug"] in load_elsewhere():
                 return False
             e = seen.get(c["slug"])
             if e is None:

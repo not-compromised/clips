@@ -900,8 +900,9 @@ class Api:
              ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"))
 
     def _job(self, label, args, after=None, key=None, compare=False, in_turn=True):
-        """in_turn: wait for the make before it (each takes about 2 GB). Fetching from the server makes
-        nothing here, so it doesn't hold up a make the person starts meanwhile."""
+        """in_turn: wait for the make before it (each takes about 2 GB). Asking the server doesn't wait: it
+        is the watcher's own check, which keeps out of the window's way the same as its scheduled runs,
+        including when the server has been away 30 minutes and this PC makes new shorts."""
         job_id = dt.datetime.now().strftime("%H%M%S%f")
         with _lock:
             _jobs[job_id] = {"label": label, "state": "running", "line": "Starting", "key": key, "step": 0,

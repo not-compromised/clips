@@ -61,33 +61,42 @@ case "$FOLDER" in *[!A-Za-z0-9._-]*|"") fail "not a version name: $LABEL" ;; esa
 mkdir -p "$HOME_DIR/versions" "$DATA/state" "$DATA/models"
 say "Installing Clips $LABEL into $HOME_DIR"
 DEST="$HOME_DIR/versions/$FOLDER"
-rm -rf "$DEST.new"
-mkdir -p "$DEST.new"
-if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 && [ "$UPDATE" = 0 ]; then
-  git -C "$SRC" archive --format=tar HEAD clips tools/server | tar -x -C "$DEST.new"
+if [ -f "$DEST/.complete" ] && [ "$(cat "$DEST/RELEASE" 2>/dev/null || true)" = "$LABEL" ]; then
+  say "Clips $LABEL is already unpacked; keeping it as it is (it may be running)"
 else
-  cp -a "$SRC/clips" "$DEST.new/clips"
-  mkdir -p "$DEST.new/tools"
-  cp -a "$SRC/tools/server" "$DEST.new/tools/server"
-  rm -rf "$DEST.new/clips/.venv" "$DEST.new/clips/state" "$DEST.new/clips/bin"
+  rm -rf "$DEST.new"
+  mkdir -p "$DEST.new"
+  if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 && [ "$UPDATE" = 0 ]; then
+    git -C "$SRC" archive --format=tar HEAD clips tools/server | tar -x -C "$DEST.new"
+  else
+    cp -a "$SRC/clips" "$DEST.new/clips"
+    mkdir -p "$DEST.new/tools"
+    cp -a "$SRC/tools/server" "$DEST.new/tools/server"
+    rm -rf "$DEST.new/clips/.venv" "$DEST.new/clips/state" "$DEST.new/clips/bin"
+  fi
+  printf '%s\n' "$LABEL" > "$DEST.new/RELEASE"
+  rm -rf "$DEST"
+  mv "$DEST.new" "$DEST"
 fi
-printf '%s\n' "$LABEL" > "$DEST.new/RELEASE"
-rm -rf "$DEST"
-mv "$DEST.new" "$DEST"
 
 # ---------------------------------------------------------------- Python and the engine's pinned packages
-VENV="$HOME_DIR/venv"
-[ -x "$VENV/bin/python" ] || python3.12 -m venv "$VENV"
+# One venv per set of pinned packages, linked from each version, so putting an older version back puts its
+# packages back too.
 WANT=$(sha256sum "$DEST/clips/requirements.txt" | cut -d' ' -f1)
-if [ "$(cat "$VENV/.requirements.sha256" 2>/dev/null || true)" != "$WANT" ]; then
+VENV="$HOME_DIR/venvs/$WANT"
+if [ ! -f "$VENV/.complete" ]; then
   say "Installing the engine's packages (pinned in clips/requirements.txt)"
+  rm -rf "$VENV"
+  mkdir -p "$HOME_DIR/venvs"
+  python3.12 -m venv "$VENV"
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -r "$DEST/clips/requirements.txt"
-  printf '%s\n' "$WANT" > "$VENV/.requirements.sha256"
+  touch "$VENV/.complete"
 fi
+ln -sfn "../../venvs/$WANT" "$DEST/venv"
 
 # ---------------------------------------------------------------- FFmpeg with libass, pinned by SHA-256
-BIN="$HOME_DIR/bin"
-if [ "$(cat "$BIN/.ffmpeg" 2>/dev/null || true)" != "$FFMPEG_SHA256" ]; then
+BIN="$HOME_DIR/ffmpeg/$FFMPEG_SHA256"
+if [ ! -f "$BIN/.complete" ]; then
   say "Downloading FFmpeg $FFMPEG_VERSION (static build, checked by SHA-256)"
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
@@ -98,11 +107,14 @@ if [ "$(cat "$BIN/.ffmpeg" 2>/dev/null || true)" != "$FFMPEG_SHA256" ]; then
   [ -n "$got" ] || fail "could not download FFmpeg $FFMPEG_VERSION"
   echo "$FFMPEG_SHA256  $TMP/ffmpeg.tar.xz" | sha256sum -c --quiet - || fail "FFmpeg's download did not match its SHA-256"
   tar -xJf "$TMP/ffmpeg.tar.xz" -C "$TMP"
+  rm -rf "$BIN"
   mkdir -p "$BIN"
   for exe in ffmpeg ffprobe; do install -m 755 "$TMP/ffmpeg-$FFMPEG_VERSION-amd64-static/$exe" "$BIN/$exe"; done
   install -m 644 "$TMP/ffmpeg-$FFMPEG_VERSION-amd64-static/GPLv3.txt" "$BIN/FFmpeg-LICENSE.txt"
-  printf '%s\n' "$FFMPEG_SHA256" > "$BIN/.ffmpeg"
+  touch "$BIN/.complete"
 fi
+ln -sfn "../../ffmpeg/$FFMPEG_SHA256" "$DEST/bin"
+touch "$DEST/.complete"
 
 # ---------------------------------------------------------------- the speech models, pinned by revision and size
 say "Checking the speech models in $DATA/models (about 4.4 GB the first time)"
@@ -142,7 +154,10 @@ PREVIOUS=$(readlink "$HOME_DIR/current" 2>/dev/null || true)
 ln -sfn "versions/$FOLDER" "$HOME_DIR/current.new"
 mv -T "$HOME_DIR/current.new" "$HOME_DIR/current"
 RUN="$HOME_DIR/current/clips/shorts.py"
-ENVIRONMENT="CLIPS_ROLE=server CLIPS_DATA=$DATA CLIPS_SERVER_HOME=$HOME_DIR CLIPS_SERVER_CONFIG=$CONFIG CLIPS_SERVER_PORT=$PORT PATH=$BIN:/usr/local/bin:/usr/bin:/bin"
+PYTHON="$HOME_DIR/current/venv/bin/python"
+WATCH_UNIT=""
+[ "$UNITS_ON" = 1 ] && WATCH_UNIT=clips-watch.service
+ENVIRONMENT="CLIPS_ROLE=server CLIPS_DATA=$DATA CLIPS_SERVER_HOME=$HOME_DIR CLIPS_SERVER_CONFIG=$CONFIG CLIPS_SERVER_PORT=$PORT CLIPS_WATCH_UNIT=$WATCH_UNIT PATH=$HOME_DIR/current/bin:/usr/local/bin:/usr/bin:/bin"
 
 rollback() {
   if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "versions/$FOLDER" ]; then
@@ -151,6 +166,7 @@ rollback() {
     say "Put $PREVIOUS back."
   fi
 }
+trap 'rollback' ERR
 
 # ---------------------------------------------------------------- the service and the timers
 if [ "$UNITS_ON" = 1 ]; then
@@ -162,7 +178,7 @@ After=network-online.target
 
 [Service]
 Environment=$ENVIRONMENT
-ExecStart=$VENV/bin/python -B $RUN server serve
+ExecStart=$PYTHON -B $RUN server serve
 Restart=on-failure
 RestartSec=10
 
@@ -174,7 +190,7 @@ Description=Clips server: check Twitch for new clips and make their first cuts, 
 [Service]
 Type=oneshot
 Environment=$ENVIRONMENT
-ExecStart=$VENV/bin/python -B $RUN watch"
+ExecStart=$PYTHON -B $RUN watch"
   unit clips-watch.timer "[Unit]
 Description=Clips server: check Twitch every 15 minutes
 
@@ -190,7 +206,7 @@ Description=Clips server: put in the newest Clips release, never during a make
 [Service]
 Type=oneshot
 Environment=$ENVIRONMENT
-ExecStart=$VENV/bin/python -B $RUN server update"
+ExecStart=$PYTHON -B $RUN server update"
   unit clips-update.timer "[Unit]
 Description=Clips server: look for a new release every 6 hours
 
@@ -214,22 +230,35 @@ WantedBy=timers.target"
   done
 else
   say "No services or timers were made (--no-units). Start the service yourself with:"
-  say "  env $ENVIRONMENT $VENV/bin/python -B $RUN server serve"
+  say "  env $ENVIRONMENT $PYTHON -B $RUN server serve"
 fi
 
 # ---------------------------------------------------------------- the self-test: proves the pieces, makes nothing
 if [ "$UNITS_ON" = 1 ] || [ "$UPDATE" = 1 ]; then
   say "Self-test:"
-  if ! env $ENVIRONMENT "$VENV/bin/python" -B "$RUN" server selftest --address "http://127.0.0.1:$PORT"; then
+  if ! env $ENVIRONMENT "$PYTHON" -B "$RUN" server selftest --address "http://127.0.0.1:$PORT"; then
     [ "$UPDATE" = 1 ] && rollback
     fail "the self-test failed; see the lines above"
   fi
 fi
-# Keep the version that runs and the one before it.
+trap - ERR
+# Keep the version that runs and the one before it, and the packages and FFmpeg they use.
 for old in "$HOME_DIR"/versions/*; do
   name="versions/$(basename "$old")"
   [ "$name" = "versions/$FOLDER" ] || [ "$name" = "$PREVIOUS" ] || rm -rf "$old"
 done
+for kind in venvs ffmpeg; do
+  for old in "$HOME_DIR/$kind"/*; do
+    [ -e "$old" ] || continue
+    used=""
+    for v in "$HOME_DIR"/versions/*; do
+      [ "$(readlink -f "$v/venv" 2>/dev/null)" = "$(readlink -f "$old")" ] && used=1
+      [ "$(readlink -f "$v/bin" 2>/dev/null)" = "$(readlink -f "$old")" ] && used=1
+    done
+    [ -n "$used" ] || rm -rf "$old"
+  done
+done
+rm -rf "${HOME_DIR:?}/venv" "${HOME_DIR:?}/bin"
 [ "$UPDATE" = 1 ] && exit 0
 
 # ---------------------------------------------------------------- reachable from the PC, on the tailnet only
@@ -255,4 +284,4 @@ chmod 600 "$CONFIG/address"
 say ""
 say "Installed Clips $LABEL. Paste this line into the Clips window, under Activity > Make new shorts on > My server:"
 say ""
-env $ENVIRONMENT "$VENV/bin/python" -B "$RUN" server line
+env $ENVIRONMENT "$PYTHON" -B "$RUN" server line

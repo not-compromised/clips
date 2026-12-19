@@ -3,6 +3,7 @@ watcher fetches the shorts the server made instead of making them, and takes ove
 not answered for 30 minutes. Why it is built this way: decisions/2026-12-18-clips-server.md."""
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -19,11 +20,13 @@ API = 1
 SERVICE = "stream-clips-server"  # Windows Credential Manager entry holding the pasted line
 TAKE_OVER_AFTER = dt.timedelta(minutes=30)
 TIMEOUT = 20
+FETCH_TIMEOUT = 60
 MAX_VIDEO = 2 << 30
 MAX_TEXT = 256 << 10
 MAX_ANSWER = 4 << 20
 ASK_WAIT = 15 * 60
 ASK_EVERY = 15
+RECENT = dt.timedelta(days=30)  # the server only looks at a week of clips; older keys aren't sent
 KEY = re.compile(r"[A-Za-z0-9_-]{1,100}")
 SHA = re.compile(r"[0-9a-f]{64}")
 LINE = re.compile(r"clips-server\s+(\S+)\s+([A-Za-z0-9_-]{32,128})")
@@ -157,12 +160,12 @@ class Server:
     def __init__(self, line):
         self.address, self.token = parse_line(line)
 
-    def open(self, method, path, body=None, timeout=TIMEOUT):
+    def open(self, method, path, body=None, timeout=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.address + path, data=data, method=method, headers={
             "Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": "clips"})
         try:
-            return _opener.open(req, timeout=timeout)
+            return _opener.open(req, timeout=timeout or TIMEOUT)
         except urllib.error.HTTPError as e:
             if e.code == 401:
                 raise Unreachable("your server refused this PC's key: run the install on the server again "
@@ -172,8 +175,11 @@ class Server:
             raise Unreachable("your server didn't answer: is it on and on your tailnet?") from e
 
     def call(self, method, path, body=None):
-        with self.open(method, path, body) as r:
-            raw = r.read(MAX_ANSWER + 1)
+        try:
+            with self.open(method, path, body) as r:
+                raw = r.read(MAX_ANSWER + 1)
+        except (http.client.HTTPException, OSError) as e:
+            raise Unreachable("your server stopped answering partway") from e
         if len(raw) > MAX_ANSWER:
             raise Unreachable("your server sent more than expected")
         try:
@@ -192,7 +198,7 @@ class Server:
         chunks = []
         out = open(dest, "wb") if dest else None
         try:
-            with self.open("GET", path, timeout=60) as r:
+            with self.open("GET", path, timeout=FETCH_TIMEOUT) as r:
                 while True:
                     block = r.read(1 << 20)
                     if not block:
@@ -202,10 +208,12 @@ class Server:
                         break
                     h.update(block)
                     (out.write if out else chunks.append)(block)
-        except BaseException:
+        except BaseException as e:
             if out:
                 out.close()
                 os.remove(dest)
+            if isinstance(e, (http.client.HTTPException, OSError)):
+                raise Unreachable("your server stopped answering partway") from e
             raise
         if out:
             out.close()
@@ -221,8 +229,9 @@ class Server:
 def keys_here(paths):
     """Clips this PC already has a short of (or chose not to make), by the clip's key."""
     keys = set()
+    since = now() - RECENT
     for key, e in read_json(paths.seen, {}).items():
-        if e.get("done") or e.get("skipped") or e.get("making"):
+        if (e.get("done") or e.get("skipped") or e.get("making")) and (_when(e.get("at")) or since) >= since:
             keys.add(key)
     for folder in (paths.out_dir, os.path.join(paths.out_dir, shorts.ASIDE), os.path.join(paths.out_dir, shorts.OTHER_VERSIONS)):
         try:
@@ -230,8 +239,13 @@ def keys_here(paths):
         except OSError:
             continue
         for name in names:
-            if name.lower().endswith(".txt"):
-                keys.add(shorts.short_key(name, shorts.read_txt(os.path.join(folder, name))))
+            path = os.path.join(folder, name)
+            try:
+                recent = dt.datetime.fromtimestamp(os.path.getmtime(path)) >= since
+            except OSError:
+                continue
+            if name.lower().endswith(".txt") and recent:
+                keys.add(shorts.short_key(name, shorts.read_txt(path)))
     return {k for k in keys if KEY.fullmatch(k)}
 
 
@@ -272,6 +286,33 @@ def take_short(server, paths, s):
     return final
 
 
+def report(paths, have, pc_version, chosen):
+    """What the PC tells the server on each contact: My style, the caption names, the clips it has, and
+    whether it chose the server or makes new shorts itself."""
+    try:
+        with open(paths.style, encoding="utf-8") as f:
+            sent_style = json.load(f)
+    except (OSError, ValueError):
+        sent_style = {"schema": style.SCHEMA, "revision": 0, "values": {}}
+    body = {"api": API, "version": pc_version, "style": sent_style, "style_schema": style.SCHEMA,
+            "have": sorted(have), "chosen": chosen}
+    try:
+        with open(paths.names, encoding="utf-8") as f:
+            body["names"] = f.read()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return body
+
+
+def tell(paths, line, chosen, pc_version=""):
+    """Tell the server which clips this PC has and which side makes new shorts, without fetching. Raises
+    Unreachable."""
+    answer = Server(line).call("POST", "/v1/sync", report(paths, keys_here(paths), pc_version, chosen))
+    link = read_json(paths.link, {})
+    write_json(paths.link, dict(link, told=chosen))
+    return answer
+
+
 def contact(paths, line, pc_version="", ask=False):
     """One contact: send the style, the caption names and the clips this PC has; take in the clips the
     server made; download the shorts this PC doesn't have yet and confirm every one listed. Returns
@@ -285,19 +326,7 @@ def contact(paths, line, pc_version="", ask=False):
             if not server.call("GET", "/v1/status").get("checking"):
                 break
     have = keys_here(paths)
-    try:
-        with open(paths.style, encoding="utf-8") as f:
-            sent_style = json.load(f)
-    except (OSError, ValueError):
-        sent_style = {"schema": style.SCHEMA, "revision": 0, "values": {}}
-    body = {"api": API, "version": pc_version, "style": sent_style, "style_schema": style.SCHEMA,
-            "have": sorted(have)}
-    try:
-        with open(paths.names, encoding="utf-8") as f:
-            body["names"] = f.read()
-    except (OSError, UnicodeDecodeError):
-        pass
-    answer = server.call("POST", "/v1/sync", body)
+    answer = server.call("POST", "/v1/sync", report(paths, have, pc_version, "server"))
     made = answer.get("made") if isinstance(answer.get("made"), dict) else {}
     elsewhere = shorts_elsewhere(paths)
     for key in made:
@@ -350,7 +379,7 @@ def remember(paths, answer):
     keep = {k: answer.get(k) for k in ("version", "style_schema", "last", "making", "failed", "memory",
                                        "style_left_out", "update", "checking", "now")}
     write_json(paths.link, {"ok_at": now().isoformat(), "down_since": None, "took_over": False, "error": None,
-                            "status": keep})
+                            "status": keep, "told": "server"})
 
 
 def on_server(quiet=False, ask=False, paths=None, line=None, pc_version=None, log=None, last_check=None):
@@ -360,6 +389,13 @@ def on_server(quiet=False, ask=False, paths=None, line=None, pc_version=None, lo
     log = log or shorts.log
     last_check = last_check or shorts.last_check
     if where(paths) != "server":
+        if read_json(paths.link, {}).get("told", "pc") != "pc":
+            try:
+                line = line if line is not None else saved_line()
+                if line:
+                    tell(paths, line, "pc", pc_version if pc_version is not None else installed_version())
+            except (Unreachable, ValueError):
+                pass
         return "pc"
     line = line if line is not None else saved_line()
     link = read_json(paths.link, {})
@@ -492,6 +528,8 @@ def connect(paths, text, trial=False, pc_version=""):
         line = " ".join((text or "").split())
         parse_line(line)
         status = ask_status(line)
+        if status.get("api") == API:
+            status = tell(paths, line, "server", pc_version)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     except Unreachable as e:
@@ -520,4 +558,10 @@ def choose(paths, place, trial=False):
     if place == "pc":
         link = read_json(paths.link, {})
         write_json(paths.link, dict(link, down_since=None, took_over=False))
+        line = saved_line(trial)
+        if line and link.get("told", "pc") != "pc":
+            try:
+                tell(paths, line, "pc")
+            except (Unreachable, ValueError):
+                return {"ok": True, "note": "Your server couldn't be told just now; the watcher tells it at its next check."}
     return {"ok": True}

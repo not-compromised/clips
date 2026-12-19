@@ -59,7 +59,11 @@ class Pair(Stubbed):
         self.stub(serverlink, now=lambda: self.clock, saved_line=lambda trial=False: self.line_now(),
                   installed_version=lambda: "", ASK_EVERY=0)
         self.twitch, self.makes, self.up = [], [], True
+        self.pc_has_connected()
         self.start_service()
+
+    def pc_has_connected(self, chosen="server"):
+        server.write_json(os.path.join(self.srv_state, "pc.json"), {"chosen": chosen, "at": START.isoformat()})
 
     def start_service(self):
         self.service = server.serve(port=0, expected=TOKEN, place=server.Place(self.srv_state, self.srv_out))
@@ -249,6 +253,7 @@ class OneShortPerClip(Pair):
                     self.assertLessEqual(max(self.pc_keys().values(), default=1), 1, (seed, step))
                 self.up = True
                 self.choose("server")
+                self.pc_checks()
                 self.server_checks()
                 self.pc_checks()
                 made = {m[1] for m in self.makes}
@@ -256,6 +261,7 @@ class OneShortPerClip(Pair):
                 self.assertEqual(made, {c["slug"] for c in self.twitch}, seed)
 
     def setUp_again(self):
+        self.stub(serverlink, now=lambda: self.clock)
         for folder in (shorts.OUT_DIR, shorts.STATE, self.srv_out, self.srv_state):
             if os.path.isdir(folder):
                 for name in os.listdir(folder):
@@ -448,7 +454,7 @@ class KeptUntilConfirmed(Pair):
         self.server_checks()
         place = server.Place(self.srv_state, self.srv_out)
         book = server.refresh(place)
-        later = dt.datetime.now() + dt.timedelta(days=365)
+        later = dt.datetime.now() + dt.timedelta(days=server.UNCONFIRMED_DAYS - 1)
         self.assertEqual(server.tidy(place, book, later), [])
         self.assertTrue(os.path.exists(os.path.join(self.srv_out, "Moment 1.mp4")))
         server.confirm(place, list(book))
@@ -586,6 +592,7 @@ class TheWindow(Pair):
         done = api.connect_server(self.line)
         self.assertTrue(done["ok"], done)
         self.assertRegex(done["message"], r"^Connected: my server last checked \d{1,2}:\d\d [AP]M$")
+        self.server_checks()
         job = api.check_now()
         self.assertTrue(job["ok"])
         for _ in range(200):
@@ -597,6 +604,145 @@ class TheWindow(Pair):
         self.assertEqual([(i["key"], i["id"]) for i in items], [(clip(1)["slug"], "C-1")])
         self.assertEqual(api.state()["maker"]["state"], "ok")
         self.assertFalse(os.path.exists(os.path.join(shorts.STATE, "seen.json")))
+
+
+class FirstContact(Pair):
+    """Found in review: a new server made the last week of clips again, because it hadn't heard from the PC."""
+
+    def test_a_new_server_makes_nothing_until_the_pc_says_what_it_has(self):
+        os.remove(os.path.join(self.srv_state, "pc.json"))
+        self.choose("pc")
+        self.twitch = [clip(1), clip(2)]
+        self.pc_checks()
+        self.assertEqual([m[0] for m in self.makes], ["pc", "pc"])
+        self.server_checks()
+        self.assertEqual(len(self.makes), 2)
+        with open(os.path.join(self.srv_state, "last.json"), encoding="utf-8") as f:
+            self.assertTrue(json.load(f)["text"].startswith("waiting: no PC has connected yet"))
+        self.addCleanup(serverlink._memory.clear)
+        done = serverlink.connect(serverlink.pc_paths(), self.line, trial=True)
+        self.assertTrue(done["ok"], done)
+        self.twitch.append(clip(3))
+        self.server_checks()
+        self.assertEqual([m[1] for m in self.makes[2:]], [clip(3)["slug"]])
+
+    def test_a_clip_the_pc_reports_while_the_server_works_through_others_is_left_alone(self):
+        self.twitch = [clip(1), clip(2)]
+        real = self.fake_make
+
+        def make_then_pc_reports(src, title=None, info=None, **kw):
+            out = real(src, title, info, **kw)
+            server.take_have(server.Place(self.srv_state, self.srv_out), [clip(2)["slug"]])
+            return out
+
+        self.fake_make = make_then_pc_reports
+        self.stub(shorts, make_short=lambda *a, **kw: self.fake_make(*a, **kw))
+        self.server_checks()
+        self.assertEqual([m[1] for m in self.makes], [clip(1)["slug"]])
+
+
+class ChoosingThisPC(Pair):
+    """Found in review: choosing This PC left the server making every clip, and its disk filling."""
+
+    def test_the_server_stops_while_the_pc_makes_them_and_starts_again_when_chosen(self):
+        self.choose("server")
+        self.pc_checks()
+        done = serverlink.choose(serverlink.pc_paths(), "pc")
+        self.assertEqual(done, {"ok": True})
+        self.twitch = [clip(1)]
+        self.server_checks()
+        self.assertEqual(self.makes, [])
+        with open(os.path.join(self.srv_state, "last.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["text"], "waiting: the PC makes new shorts itself (chosen in its window)")
+        self.pc_checks()
+        self.assertEqual([m[0] for m in self.makes], ["pc"])
+        self.choose("server")
+        self.twitch.append(clip(2))
+        self.pc_checks()
+        self.server_checks()
+        self.pc_checks()
+        self.assertEqual([m[0] for m in self.makes], ["pc", "server"])
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1, clip(2)["slug"]: 1})
+
+    def test_if_the_server_was_away_the_pc_watcher_tells_it_later(self):
+        self.choose("server")
+        self.pc_checks()
+        self.up = False
+        self.assertTrue(serverlink.choose(serverlink.pc_paths(), "pc")["note"].startswith("Your server couldn't be told"))
+        self.up = True
+        self.pc_checks()
+        self.twitch = [clip(1)]
+        self.server_checks()
+        self.assertEqual(self.makes, [])
+        with open(os.path.join(self.srv_state, "last.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["text"], "waiting: the PC makes new shorts itself (chosen in its window)")
+
+    def test_shorts_the_pc_never_fetches_go_after_30_days(self):
+        self.twitch = [clip(1)]
+        self.server_checks()
+        place = server.Place(self.srv_state, self.srv_out)
+        book = server.refresh(place)
+        later = dt.datetime.now() + dt.timedelta(days=server.UNCONFIRMED_DAYS + 1)
+        self.assertEqual(server.tidy(place, book, later), ["Moment 1.mp4"])
+
+
+class YearsOfClips(Pair):
+    """Found in review: every clip ever seen was sent, so after about a year the server refused the list."""
+
+    def test_only_recent_clips_are_sent(self):
+        self.choose("server")
+        old = (START - dt.timedelta(days=200)).isoformat()
+        shorts.save_seen({f"Old{i}": {"done": f"old {i}.mp4", "at": old} for i in range(server.MAX_HAVE + 10)})
+        self.twitch = [clip(1)]
+        self.server_checks()
+        self.pc_checks()
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+        self.assertEqual(serverlink.summary(serverlink.pc_paths())["state"], "ok")
+
+
+class CutOff(Stubbed):
+    """Found in review: a server that stopped answering partway didn't count toward the 30 minutes."""
+
+    def test_an_answer_that_stops_partway_counts_as_not_answering(self):
+        self.stub(serverlink, TIMEOUT=0.5, FETCH_TIMEOUT=0.5)
+        let_go = threading.Event()
+        self.addCleanup(let_go.set)
+
+        class Stalls(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                self.wfile.write(b'{"api": 1')
+                self.wfile.flush()
+                let_go.wait(10)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stalls)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        link = serverlink.Server(f"clips-server http://127.0.0.1:{srv.server_address[1]} {TOKEN}")
+        with self.assertRaises(serverlink.Unreachable):
+            link.call("GET", "/v1/status")
+        dest = os.path.join(self.tmp.name, "x.part.mp4")
+        with self.assertRaises(serverlink.Unreachable):
+            link.fetch("/v1/shorts/x/video", 1000, "0" * 64, dest)
+        self.assertFalse(os.path.exists(dest))
+
+
+class CheckNowOnTheServer(Pair):
+    """Found in review: a check started by Check now ran inside the service, so restarting the service killed its make."""
+
+    def test_check_now_starts_the_watch_unit_when_there_is_one(self):
+        ran = []
+        self.stub(server.subprocess, run=lambda args, **kw: ran.append(args), Popen=lambda *a, **kw: self.fail("spawned in the service"))
+        os.environ["CLIPS_WATCH_UNIT"] = "clips-watch.service"
+        self.addCleanup(os.environ.pop, "CLIPS_WATCH_UNIT", None)
+        self.assertEqual(server.check_now(server.Place(self.srv_state, self.srv_out)), {"started": True})
+        self.assertEqual(ran, [["systemctl", "--user", "start", "--no-block", "clips-watch.service"]])
 
 
 if __name__ == "__main__":

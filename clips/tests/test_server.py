@@ -768,6 +768,28 @@ class SwitchingBack(Pair):
         self.pc_checks()
         self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
 
+    def test_this_pc_chosen_during_check_now_with_a_damaged_download_still_makes_it(self):
+        # Found in review round 3: Check now's last sync put the clip back in made-elsewhere after This PC was chosen.
+        self.choose("server")
+        self.pc_checks()
+        self.twitch = [clip(1)]
+
+        def check_now(place):
+            self.server_checks()
+            serverlink.choose(serverlink.pc_paths(), "pc")
+            return {"started": True}
+
+        def damaged(*a, **kw):
+            raise serverlink.Damaged()
+
+        real = serverlink.take_short
+        self.stub(server, check_now=check_now)
+        self.stub(serverlink, take_short=damaged)
+        self.pc_checks(ask=True)
+        self.stub(serverlink, take_short=real)
+        self.pc_checks()
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+
     def test_choosing_my_server_again_tells_it_at_once(self):
         self.choose("server")
         self.pc_checks()

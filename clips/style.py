@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import re
+import time
 
 SCHEMA = 1
 HISTORY_KEPT = 50
@@ -184,9 +185,13 @@ def read(path):
     if not isinstance(data.get("schema"), int) or data["schema"] > SCHEMA:
         return dict(blank, problem="Your saved style is from a newer Clips, so the built-in style is used "
                                    "until this Clips updates.")
-    history = data.get("history") if isinstance(data.get("history"), list) else []
-    return {"values": merged(data["values"]), "revision": int(data.get("revision") or 0), "history": history,
-            "problem": None}
+    revision, history = data.get("revision", 0), data.get("history", [])
+    entry_ok = lambda h: (isinstance(h, dict) and type(h.get("revision")) is int and isinstance(h.get("at"), str)
+                          and isinstance(h.get("changes"), list) and isinstance(h.get("before", {}), dict))
+    if type(revision) is not int or revision < 0 or not isinstance(history, list) or not all(map(entry_ok, history)):
+        return dict(blank, problem="Your saved style can't be read, so the built-in style is used. "
+                                   "Nothing was changed in the file.")
+    return {"values": merged(data["values"]), "revision": revision, "history": history, "problem": None}
 
 
 def _write(path, revision, values, history):
@@ -197,7 +202,14 @@ def _write(path, revision, values, history):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"schema": SCHEMA, "revision": revision, "values": changed, "history": history[-HISTORY_KEPT:]},
                       f, indent=1, ensure_ascii=False)
-        os.replace(tmp, path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 9:
+                    raise ValueError("Your style file is busy. Try again in a moment.")
+                time.sleep(0.02 * (attempt + 1))
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -258,11 +270,13 @@ def reset(path, by):
     return save(path, DEFAULTS, by, what=["Back to the built-in style"] if read(path)["values"] != DEFAULTS else None)
 
 
-def undo(path, by):
+def undo(path, by, expect=None):
     """Put the style back as it was before its latest change that isn't undone yet."""
     now = read(path)
     if now["problem"]:
         raise ValueError(now["problem"] + " Move or fix that file first.")
+    if expect is not None and int(expect) != now["revision"]:
+        raise ValueError("Your style was changed meanwhile. Look at it again first.")
     undone = {h.get("undoes") for h in now["history"]}
     last = next((h for h in reversed(now["history"]) if "undoes" not in h and h["revision"] not in undone), None)
     if not last:
@@ -354,7 +368,6 @@ def cli(args, path):
     for name in ("reset", "undo"):
         sub.add_parser(name)
     for p in sub.choices.values():
-        p.add_argument("--by", default="an agent", choices=["an agent", "you"])
         p.add_argument("--file", default=path, help=argparse.SUPPRESS)
     a = ap.parse_args(args)
     try:
@@ -362,11 +375,11 @@ def cli(args, path):
             print(table(read(a.file)))
             return 0
         if a.do == "set":
-            done = save(a.file, dict([check(a.setting, " ".join(a.value))]), a.by)
+            done = save(a.file, dict([check(a.setting, " ".join(a.value))]), "an agent")
         elif a.do == "reset":
-            done = reset(a.file, a.by)
+            done = reset(a.file, "an agent")
         else:
-            done = undo(a.file, a.by)
+            done = undo(a.file, "an agent")
     except ValueError as e:
         print(f"Refused: {e}", flush=True)
         return 2

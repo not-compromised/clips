@@ -1188,10 +1188,10 @@ class Api:
             return {"ok": False, "error": str(e)}
         return self._style_done(done)
 
-    def style_undo(self):
+    def style_undo(self, revision=None):
         try:
             with _lock:
-                done = style.undo(style_path(), "you")
+                done = style.undo(style_path(), "you", revision)
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         return self._style_done(done)
@@ -1274,7 +1274,16 @@ class Api:
             start, intro = float(cut[1]) if cut else 0.0, 0.0
         if not 0.5 <= position - intro <= shorts.MAX_CLIP_SECONDS:
             return {"ok": False, "error": "Move past the opening to the moment you want to show first."}
-        return self._remake(name, "Changing teaser", opening=f"{start + position - intro:.3f}")
+        at = start + position - intro
+        for cut in (info.get("cuts") or "").split(","):  # shortened pauses: the source runs on past each one
+            a, _, b = cut.strip().partition("-")
+            try:
+                a, b = float(a), float(b)
+            except ValueError:
+                continue
+            if at >= a:
+                at += b - a
+        return self._remake(name, "Changing teaser", opening=f"{at:.3f}")
 
     def retitle(self, name, title):
         title = (title or "").strip()

@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -268,7 +269,9 @@ class SavedStyle(AppTest):
     def test_a_file_that_cant_be_read_or_is_newer_is_kept_and_the_built_in_style_used(self):
         os.makedirs(shorts.STATE)
         for text, why in (("{not json", "can't be read"), (json.dumps({"schema": 9, "values": {"zoom_amount": "More"}}), "newer Clips"),
-                          (json.dumps([1, 2]), "can't be read")):
+                          (json.dumps([1, 2]), "can't be read"),
+                          (json.dumps({"schema": 1, "revision": "x", "values": {}}), "can't be read"),
+                          (json.dumps({"schema": 1, "revision": 2, "values": {}, "history": [1]}), "can't be read")):
             with open(self.path, "w", encoding="utf-8") as f:
                 f.write(text)
             now = style.read(self.path)
@@ -282,7 +285,10 @@ class SavedStyle(AppTest):
                 style.undo(self.path, "you")
             with open(self.path, encoding="utf-8") as f:
                 self.assertEqual(f.read(), text)
-        self.assertIn("built-in style", app.Api().state()["style"]["problem"])
+            self.assertIn("built-in style", app.Api().state()["style"]["problem"])
+            self.assertIn(why, app.Api().style_state()["problem"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(style.cli(["show"], self.path), 0)
 
     def test_saved_atomically_with_a_revision_and_history_and_undo(self):
         style.set_value("caption_size", "bigger", "an agent", path=self.path)
@@ -307,6 +313,27 @@ class SavedStyle(AppTest):
             style.save(self.path, {"zoom_amount": "More"}, "you", expect=0)
         self.assertFalse(app.Api().style_save({"zoom_amount": "More"}, 0)["ok"])
         self.assertTrue(app.Api().style_save({"zoom_amount": "More"}, 1)["ok"])
+        style.set_value("opening", "Never", "an agent", path=self.path)
+        self.assertFalse(app.Api().style_undo(2)["ok"])  # the window's history didn't show the agent's change
+        self.assertEqual(style.read(self.path)["values"]["opening"], "Never")
+        self.assertTrue(app.Api().style_undo(3)["ok"])
+        self.assertEqual(style.read(self.path)["values"]["opening"], "Automatic")
+
+    def test_a_save_waits_out_a_moment_when_windows_has_the_file_open(self):
+        real, calls = os.replace, []
+        def busy(a, b, fails):
+            calls.append(a)
+            if len(calls) <= fails:
+                raise PermissionError(13, "in use")
+            real(a, b)
+        with unittest.mock.patch.object(style.os, "replace", lambda a, b: busy(a, b, 2)):
+            self.assertTrue(style.set_value("caption_size", "Bigger", path=self.path)["ok"])
+        calls.clear()
+        with unittest.mock.patch.object(style.os, "replace", lambda a, b: busy(a, b, 99)):
+            got = style.set_value("zoom_amount", "More", path=self.path)
+        self.assertEqual((got["ok"], "busy" in got["error"]), (False, True))
+        self.assertEqual(style.read(self.path)["values"]["zoom_amount"], "Standard")
+        self.assertEqual([f for f in os.listdir(shorts.STATE) if f.endswith(".tmp")], [])
 
     def test_reset_goes_back_to_the_built_in_style_and_can_be_undone(self):
         style.set_value("caption_size", "Bigger", path=self.path)
@@ -352,7 +379,7 @@ class TheCommand(Stubbed):
         code, said = self.cli("set", "language", "Spanish")
         self.assertIn("Saved as revision 2: Language you speak · For the captions: English → Spanish", said)
         self.assertIn("Shorts already made keep their look", said)
-        self.assertEqual(self.cli("set", "title_looks", "slam,", "neon", "--by", "you")[0], 0)
+        self.assertEqual(self.cli("set", "title_looks", "slam,", "neon")[0], 0)
         shown = self.cli("show")[1]
         self.assertIn("zoom_amount = More   (built-in: Standard)", shown)
         self.assertIn("title_looks = Slam, Neon", shown)

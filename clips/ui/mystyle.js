@@ -95,6 +95,14 @@ const myStyle = (() => {
     watch();
   }
 
+  async function reload(mine, why) {
+    const r = await api().style_state();
+    st = r;
+    draft = Object.assign(structuredClone(r.values), mine);
+    render();
+    message(why, true);
+  }
+
   function watch() {
     clearTimeout(timer);
     if ((S.jobs || []).some(j => j.key === "style preview" && j.state === "running")) {
@@ -107,16 +115,17 @@ const myStyle = (() => {
     if (what === "names") { const r = await api().open_names(); if (!r.ok) message(r.error, true); return; }
     if (what === "save") {
       if (!changed().length) return message("Change a setting first.");
-      const r = await api().style_save(Object.fromEntries(changed().map(s => [s.key, draft[s.key]])), st.revision);
-      if (!r.ok) return message(r.error, true);
+      const mine = Object.fromEntries(changed().map(s => [s.key, draft[s.key]]));
+      const r = await api().style_save(mine, st.revision);
+      if (!r.ok) return reload(mine, r.error);
       st = r; draft = structuredClone(r.values);
       render("Saved. New shorts use it from now on; shorts already made keep their look.");
       refresh();
       return;
     }
     if (what === "reset" || what === "undo") {
-      const r = what === "reset" ? await api().style_reset(st.revision) : await api().style_undo();
-      if (!r.ok) return message(r.error, true);
+      const r = what === "reset" ? await api().style_reset(st.revision) : await api().style_undo(st.revision);
+      if (!r.ok) return reload(Object.fromEntries(changed().map(s => [s.key, draft[s.key]])), r.error);
       st = r; draft = structuredClone(r.values);
       render(what === "reset" ? "Back to the built-in style for new shorts." : "Undone. New shorts use the style as it was before that change.");
       refresh();

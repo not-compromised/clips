@@ -274,10 +274,17 @@ class MyStyle(unittest.TestCase):
     def test_a_refused_save_says_why_and_keeps_the_changes(self):
         self.page.evaluate('answer = {ok: false, error: "Your style was changed meanwhile (an agent). Look at it again, then make your change."}')
         self.page.click('[data-key="opening"][data-value="Never"]')
+        self.page.evaluate('''() => { const now = pywebview.api.style_state; pywebview.api.style_state = async () => {
+          const st = await now(); return {...st, revision: 4, values: {...st.values, caption_size: "Bigger"}}; }; }''')
         self.page.click('[data-ms="save"]')
         self.page.wait_for_function("saved.length === 1")
         self.assertIn("changed meanwhile (an agent)", self.page.inner_text("#msMessage"))
         self.assertEqual(self.page.get_attribute('[data-key="opening"][data-value="Never"]', "aria-checked"), "true")
+        self.assertEqual(self.page.get_attribute('[data-key="caption_size"][data-value="Bigger"]', "aria-checked"), "true")
+        self.page.evaluate("answer = null")
+        self.page.click('[data-ms="save"]')
+        self.page.wait_for_function("saved.length === 2")
+        self.assertEqual(self.page.evaluate("saved[1]"), [{"opening": "Never"}, 4])
 
     def test_at_least_one_look_stays_ticked(self):
         for look in ("Shadow", "Stack", "Outline", "Slam", "Fill"):

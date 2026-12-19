@@ -76,6 +76,15 @@ class Teasers(Window):
         self.assertEqual(args[args.index("--hook-at") + 1], "11.250")
         self.assertIn("Still here", args)
 
+    def test_a_moment_after_a_shortened_pause_maps_past_the_pause(self):
+        self.short("one", LINK)
+        with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:
+            f.write("Timeline: 4.000 3.000\nCuts: 8.000-10.500, 14.000-15.000\n")
+        for position, source in ((6.0, "7.000"), (8.0, "11.500"), (12.0, "16.500")):
+            self.made.clear()
+            self.assertTrue(self.api.teaser("one.mp4", position)["ok"])
+            self.assertEqual(self.made[0][self.made[0].index("--hook-at") + 1], source)
+
     def test_older_shorts_map_player_seconds_from_the_trimmed_start(self):
         self.short("one", LINK)
         with open(os.path.join(self.out, "one.txt"), "a", encoding="utf-8") as f:

@@ -9,7 +9,9 @@ import http.server
 import json
 import os
 import random
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.request
@@ -419,6 +421,24 @@ class Memory(Pair):
         self.stub(server, memory=lambda: (8 * 1024**3, True))
         self.server_checks()
         self.assertEqual(len(self.makes), 1)
+
+
+class ContainerMemory(unittest.TestCase):
+    def test_file_cache_the_container_can_give_back_counts_as_free(self):
+        # Found 2026-12-18 on the server: 5 GB of cache made 8.4 GB available read as 3.3 GB, so no short started.
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        os.makedirs(os.path.join(root, "proc"))
+        cgroup = os.path.join(root, "sys", "fs", "cgroup")
+        os.makedirs(cgroup)
+        gib = 1024 ** 3
+        for name, text in (("proc/meminfo", f"MemAvailable: {int(8.4 * 1024 * 1024)} kB\n"),
+                           ("sys/fs/cgroup/memory.max", str(int(9.2 * gib))),
+                           ("sys/fs/cgroup/memory.current", str(int(5.8 * gib))),
+                           ("sys/fs/cgroup/memory.stat", f"anon {int(0.8 * gib)}\nfile {int(4.8 * gib)}\ninactive_file {int(4.0 * gib)}\n")):
+            with open(os.path.join(root, name), "w") as f:
+                f.write(text)
+        self.assertAlmostEqual(compare.memory_available(root) / gib, 7.4, places=1)
 
 
 class KeptUntilConfirmed(Pair):

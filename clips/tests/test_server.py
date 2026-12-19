@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import random
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -458,6 +459,72 @@ class KeptUntilConfirmed(Pair):
         with self.as_server():
             shorts.watch_once()
         self.assertEqual(len(self.makes), 1)
+
+
+@unittest.skipIf(os.name == "nt", "the server is a Linux server")
+class KeepsItselfUpToDate(Pair):
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def release(self, tag, on_main=True, install="echo installed $*"):
+        work = os.path.join(self.tmp.name, "upstream")
+        if not os.path.isdir(work):
+            self.git("init", "-q", "-b", "main", work)
+            self.git("commit", "-q", "--allow-empty", "-m", "start", cwd=work)
+        os.makedirs(os.path.join(work, "tools", "server"), exist_ok=True)
+        with open(os.path.join(work, "tools", "server", "install.sh"), "w") as f:
+            f.write(f"#!/bin/bash\n{install}\n")
+        self.git("add", "-A", cwd=work)
+        self.git("commit", "-q", "-m", tag, cwd=work)
+        self.git("tag", tag, cwd=work)
+        if not on_main:
+            self.git("reset", "-q", "--hard", "HEAD~1", cwd=work)
+        return work
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp.name, "server home")
+        os.makedirs(os.path.join(self.home, "versions", "v1.0.8", "clips"))
+        with open(os.path.join(self.home, "versions", "v1.0.8", "RELEASE"), "w") as f:
+            f.write("v1.0.8\n")
+        self.stub(server, HOME=self.home)
+        self.stub(shorts, HERE=os.path.join(self.home, "versions", "v1.0.8", "clips"))
+
+    def update(self, tag, upstream):
+        bare = os.path.join(self.home, "repo")
+        if not os.path.isdir(bare):
+            self.git("clone", "-q", "--bare", upstream, bare)
+        self.stub(server, latest_release=lambda: tag)
+        with self.as_server():
+            code = server.update()
+            said = server.read_json(server.Place().file("update.json"), {})
+        return code, said["text"]
+
+    def test_a_newer_release_on_main_is_put_in(self):
+        upstream = self.release("v1.0.9")
+        self.assertEqual(self.update("v1.0.9", upstream), (0, "updated from v1.0.8 to v1.0.9"))
+
+    def test_a_release_not_on_main_or_failing_its_self_test_is_not(self):
+        upstream = self.release("v1.0.9", on_main=False)
+        self.assertEqual(self.update("v1.0.9", upstream), (1, "v1.0.9 is not on main; not put in"))
+        upstream = self.release("v1.1.0", install="echo FAILED: the text reader; exit 1")
+        code, said = self.update("v1.1.0", upstream)
+        self.assertEqual(code, 1)
+        self.assertTrue(said.startswith("v1.1.0 failed its self-test and was taken out again; still on v1.0.8"), said)
+
+    def test_never_while_a_short_is_being_made_and_not_when_up_to_date(self):
+        upstream = self.release("v1.0.9")
+        with self.as_server():
+            os.makedirs(shorts.STATE, exist_ok=True)
+            check = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "shorts.py", "watch"])
+            self.addCleanup(check.wait)
+            self.addCleanup(check.kill)
+            with open(shorts.LOCK, "w") as f:
+                f.write(str(check.pid))
+        self.assertEqual(self.update("v1.0.9", upstream),
+                         (0, "v1.0.9 is out; a short is being made, so it goes in at the next update check"))
+        self.assertEqual(self.update("v1.0.8", upstream), (0, "up to date (v1.0.8)"))
 
 
 class TheLine(unittest.TestCase):

@@ -116,7 +116,8 @@ def analyze(s, src, info, directory, names_path):
     audit = {"warnings": warnings}
     audio = s.decode_audio(src)
     s.log("  captions: checking both listens")
-    heard = s.transcribe(src, audio, audit=audit, names_path=names_path)
+    tune = s.style.engine(s.style.of_short(info)[1])
+    heard = s.transcribe(src, audio, audit=audit, names_path=names_path, language=tune["language"])
     try:
         screen = s.gametext.read_screen_text(src, require_engine=True) if heard else []
         words, game = s.gametext.drop_game_lines(heard, screen)
@@ -144,7 +145,7 @@ def analyze(s, src, info, directory, names_path):
         try:
             moments = [
                 dict(start=float(a), end=float(b), strength=float(score), kind=kind)
-                for a, b, score, kind in s.find_emphasis(src, 0, duration, words, crop)
+                for a, b, score, kind in s.find_emphasis(src, 0, duration, words, crop, tune)
             ]
             editor.aim(src, moments)
         except Exception:
@@ -396,6 +397,7 @@ def recover(s):
                     trim=not info.get("trimmed", "").startswith("off"),
                     font=s.caption_font(info),
                     look=s.parse_look(info.get("look")),
+                    made_with=s.style.of_short(info),
                 )
             )
         finally:

@@ -34,6 +34,7 @@ KEEP = 2.7             # and how big it must be as a whole to be shown bigger (c
 GAME_ZOOM = 1.3        # how far a punch-in on the game goes
 GAME_SECONDS = 1.6     # and how long it holds
 GAME_JUMP = 9.0        # dB a game sound must jump over the second before it (a crash, a blast, a kill)
+GAME_EVERY = 12.0      # at most one game punch-in per this many seconds
 
 EXCLAIM = {"what", "oh", "god", "holy", "bro", "wait", "dude", "yo", "no", "nah", "damn", "wow",
            "yes", "ah", "ahh", "aah", "whoa", "woah", "omg", "fuck", "shit", "fucking", "insane", "crazy", "stop"}
@@ -249,17 +250,19 @@ def score_moments(audio16k, words, track, duration):
     return voice + face + body, body, talking
 
 
-def find_moments(score, body, talking, duration, words):
+def find_moments(score, body, talking, duration, words, most=MAX_ZOOMS, every=ZOOM_EVERY, apart=ZOOM_APART, keep=KEEP):
     """[(start, end, strength, kind)] in time order: the big moments to emphasise. kind is "body" when
-    it is mostly movement away from the face (show the whole person bigger), else "face" (punch in)."""
-    most = int(min(MAX_ZOOMS, max(2, round(duration / ZOOM_EVERY))))
+    it is mostly movement away from the face (show the whole person bigger), else "face" (punch in).
+    most, every, apart, keep: My style's zoom amount (at most `most`, about one per `every` seconds,
+    `apart` seconds apart, and only as big as `keep`)."""
+    most = int(min(most, max(2, round(duration / every))))
     picked = []
     for k in np.argsort(score)[::-1]:
         t = k * STEP
         if score[k] < SURE or len(picked) >= most:
             break
         near = slice(max(0, k - 5), k + 6)
-        if not (talking[near].any() or body[k] >= BODY_ALONE) or any(abs(t - p) < ZOOM_APART for p, _ in picked):
+        if not (talking[near].any() or body[k] >= BODY_ALONE) or any(abs(t - p) < apart for p, _ in picked):
             continue
         picked.append((t, int(k)))
     out = []
@@ -288,10 +291,10 @@ def find_moments(score, body, talking, duration, words):
         span = score[int(start / STEP):int(min(end, start + HOOK_SECONDS) / STEP) + 1]
         out.append((round(start, 2), round(end, 2), float(span.mean() + 0.25 * score[k]), kind))
     # Fewer and right beats many: a moment that is only a little livelier than the rest is left alone.
-    return join_close(sorted(m for m in out if m[2] >= KEEP))
+    return join_close(sorted(m for m in out if m[2] >= keep))
 
 
-def game_moments(audio16k, words, duration, quiet_face=None):
+def game_moments(audio16k, words, duration, quiet_face=None, every=GAME_EVERY):
     """[(start, end, strength, "game")]: the game's sudden loud moments (a crash, a blast, a kill) while
     the person is not talking, each worth a quick punch-in on the game. quiet_face: per STEP, True where
     the cam shows no reaction, so a laugh nobody captioned is not taken for the game."""
@@ -313,7 +316,7 @@ def game_moments(audio16k, words, duration, quiet_face=None):
         quiet[:min(n, len(quiet_face))] = np.asarray(quiet_face, bool)[:n]
         ok &= quiet
     ok[:int(1.0 / STEP)] = False  # the very start is the clip's own opening
-    most = max(1, int(duration // 12))
+    most = max(1, int(duration // every))
     picked = []
     for k in np.argsort(jump)[::-1]:
         if not ok[k] or len(picked) >= most:
@@ -359,18 +362,19 @@ def join_close(moments):
     return out
 
 
-def pick_hook(moments, words, duration):
-    """(start, end) of the moment to show first, or None: only a clear one from later in the clip."""
+def pick_hook(moments, words, duration, seconds=HOOK_SECONDS):
+    """(start, end) of the moment to show first, `seconds` long, or None: only a clear one from later
+    in the clip."""
     later = [m for m in moments if m[0] >= HOOK_NOT_BEFORE and m[-1] in ("face", "body")]
     if not later or duration < 12:
         return None
     start = max(later, key=lambda m: m[2])[0]
-    start = min(duration - HOOK_SECONDS, max(0.0, start - 0.4))
+    start = min(duration - seconds, max(0.0, start - 0.4))
     for w in words:
         if w["start"] < start < w["end"] and start - w["start"] <= 0.7:
             start = w["start"]
-    end = min(duration, start + HOOK_SECONDS)
+    end = min(duration, start + seconds)
     for w in words:  # never cut a word in half
-        if w["start"] < end < w["end"] and w["end"] - start <= HOOK_SECONDS + 0.9:
+        if w["start"] < end < w["end"] and w["end"] - start <= seconds + 0.9:
             end = w["end"] + 0.1
     return round(start, 2), round(min(duration, end), 2)

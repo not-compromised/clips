@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import shorts  # noqa: E402
 import compare  # noqa: E402
 import editor  # noqa: E402
+import style  # noqa: E402
 import updates  # noqa: E402
 
 TASK = "Inviser clip watcher"
@@ -37,6 +38,8 @@ OLD_SCORES = os.path.join(HERE, "scores.json")  # where scores were kept before 
 DROPS = os.path.join(shorts.STATE, "drops.json")
 REEDITS = os.path.join(shorts.STATE, "reedits.json")
 IDS = None  # where the clip IDs are saved; None: in the state folder (shorts.ids_path)
+STYLE = None  # My style's file; None: style.json in the state folder
+PREVIEW = "style preview"  # the folder in the shorts folder for My style's before and after; never judged
 WEBHOOK_SERVICE = "stream-clips-t3-drop"  # Windows Credential Manager entry holding the T3 task's link
 REEDIT_SERVICE = "stream-clips-t3-reedit"  # the same for the task that makes A/B versions from his notes
 TALK_SERVICE = "stream-clips-t3-talk"  # and for the one that opens a thread to work on a clip with him
@@ -70,6 +73,7 @@ _one_at_a_time = threading.Lock()  # each make takes about 2 GB of memory; sever
 _asks = {}  # id -> a video file waiting for "remake it?"
 _jobs = {}  # id -> {"label", "state": running|done|failed|skipped, "line", "key", "step", "started"}
 _retry = {}  # job id -> what started it, so a failed one can be tried again from the window
+_style_preview = {}  # My style's latest before and after: {"name": preview file, "short": its short, "values"}
 
 
 def _run(args):
@@ -82,11 +86,26 @@ read_txt = shorts.read_txt  # the program reads the same .txt
 short_key = shorts.short_key
 
 
+def style_path():
+    return STYLE or style.path_in(shorts.STATE)
+
+
+def my_style_args(snapshot=None):
+    """The style a make uses: a short's own (a remake keeps its look), else the saved one."""
+    if snapshot is None:
+        now = style.read(style_path())
+        snapshot = style.snapshot(now["revision"], now["values"])
+    return ["--my-style", snapshot]
+
+
 def edit_args(info):
-    font = shorts.caption_font(info)
+    """The choices a remake keeps: this short's opening, caption font, look and the style it was made
+    with (a short from before My style keeps the built-in one)."""
+    font = info.get("caption_font")
     look = shorts.parse_look(info.get("look"))
-    return (opening_args(info.get("opening")) + (["--caption-font", font] if font != "Classic" else [])
-            + (["--look", shorts.look_text(look)] if look else []))
+    revision, values = style.of_short(info)
+    return (opening_args(info.get("opening")) + (["--caption-font", shorts.caption_font(info)] if font else [])
+            + (["--look", shorts.look_text(look)] if look else []) + my_style_args(style.snapshot(revision, values)))
 
 
 def opening_args(opening):
@@ -497,6 +516,8 @@ class VideoHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 self.send_error(404)
                 return
+        elif name.startswith(PREVIEW + "/") and re.fullmatch(r"[^/\\:]+\.mp4", name[len(PREVIEW) + 1:]):
+            path = os.path.join(shorts.OUT_DIR, PREVIEW, name[len(PREVIEW) + 1:])
         elif "/" in name or "\\" in name or ":" in name or not name.lower().endswith(".mp4"):
             self.send_error(404)
             return
@@ -662,7 +683,9 @@ class Api:
             ids = shorts.give_ids([k for _, k in sorted(dated)], IDS)
         for i in items + aside:
             i["id"] = ids.get(i["key"], "")
+        mine = style.read(style_path())
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
+                "style": {"revision": mine["revision"], "problem": mine["problem"]},
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),
                 "installedVersion": self._installed_version,
@@ -1055,8 +1078,7 @@ class Api:
             args += ["--title", title]
         if old and old["info"].get("trimmed", "").startswith("off"):
             args.append("--no-trim")  # he had put the trimmed part back
-        if old:
-            args += edit_args(old["info"])
+        args += edit_args(old["info"]) if old else my_style_args()
         named = title or (self._called(old["info"]) if old else "")
         label = f"Short: {named}" if named else f"Short from your clip link ({dt.datetime.now().strftime('%I:%M %p').lstrip('0')})"
         return {"ok": True, "key": slug, "job": self._start(label, args, self._keep_only_new(slug), slug)}
@@ -1088,7 +1110,7 @@ class Api:
     FINAL_FIXED = ("This version was made by T3 from your notes, so its big text and cuts can't be changed here. "
                    "Write what to change in the note and send it for changes.")
 
-    def _remake(self, name, label, title=None, whole=False, opening=None, font=None):
+    def _remake(self, name, label, title=None, whole=False, opening=None, font=None, restyle=False):
         info = read_txt(os.path.splitext(os.path.join(shorts.OUT_DIR, name))[0] + ".txt")
         if shorts.version_of(info)[0] > 1:
             return {"ok": False, "error": self.FINAL_FIXED}
@@ -1105,12 +1127,132 @@ class Api:
                 return {"ok": False, "error": "This short already uses that font."}
             info["caption_font"] = font
             title = info.get("title")
+        if restyle:  # made again as a new short would be: the saved style picks the font and look
+            for field in ("my_style", "caption_font", "look"):
+                info.pop(field, None)
+            title = info.get("title")
         args = remake_args(info, title, whole=whole)
         if not args:
             return {"ok": False, "error": "This short has no Twitch link or source file left to remake it from."}
+        if restyle:
+            args = args[:args.index("--my-style")] + my_style_args()
         called = self._called(info, name)
         label = label.replace("{short}", called) if "{short}" in label else f"{label}: {called}"
         return {"ok": True, "job": self._start(label, args, self._keep_only_new(key), key)}
+
+    def restyle(self, name):
+        """Remake a first cut with the saved style, on purpose. Its big text, trim and teaser choice stay."""
+        return self._remake(name, "Remaking with My style", restyle=True)
+
+    # ------------------------------------------------------------ My style
+    def style_state(self):
+        now = style.read(style_path())
+        settings = [{"key": x.key, "group": x.group, "label": x.label, "kind": x.kind, "allowed": x.allowed,
+                     "low": x.low, "high": x.high, "step": x.step, "help": x.help, "default": style.DEFAULTS[x.key]}
+                    for x in style.SETTINGS]
+        history = [{k: h.get(k) for k in ("revision", "at", "by", "changes", "undoes")} for h in now["history"][-12:]][::-1]
+        undone = {h.get("undoes") for h in now["history"]}
+        can_undo = any("undoes" not in h and h["revision"] not in undone for h in now["history"])
+        with _lock:
+            preview = dict(_style_preview) if _style_preview else None
+        if preview:
+            preview["file"] = f"http://127.0.0.1:{VIDEO_PORT}/{urllib.parse.quote(PREVIEW)}/" + urllib.parse.quote(preview["name"])
+        return {"values": now["values"], "revision": now["revision"], "problem": now["problem"], "history": history,
+                "canUndo": can_undo, "settings": settings, "languages": style.LANGUAGES, "preview": preview,
+                "names": self._names_path()}
+
+    def _style_done(self, done):
+        return dict(self.style_state(), ok=True, saved=done["history"][-1]["changes"] if done["history"] else [])
+
+    def style_save(self, values, revision):
+        """The window's Save: every setting changed in the panel, as one change by "you"."""
+        try:
+            with _lock:
+                return self._style_done(style.save(style_path(), values or {}, "you", expect=revision))
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+    def style_set(self, setting, value, by="you"):
+        """One setting of My style, for a button such as "Make this my default". by: "you" or "an agent"."""
+        with _lock:
+            return style.set_value(setting, value, by, path=style_path())
+
+    def style_reset(self, revision):
+        try:
+            with _lock:
+                now = style.read(style_path())
+                if int(revision) != now["revision"]:
+                    raise ValueError("Your style was changed meanwhile. Look at it again first.")
+                return self._style_done(style.reset(style_path(), "you"))
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+    def style_undo(self):
+        try:
+            with _lock:
+                return self._style_done(style.undo(style_path(), "you"))
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+    def style_preview(self, name, values):
+        """Make one of his shorts again in the style being edited, into the preview folder, to set beside the
+        short as it is. Nothing is saved and the short itself is not touched."""
+        if not name or name != os.path.basename(name) or ":" in name:
+            return dict(self.GONE)
+        info = self._txt(name)
+        if not os.path.isfile(os.path.join(shorts.OUT_DIR, name)) or not (info.get("url") or info.get("source")):
+            return {"ok": False, "error": "Choose a short that still has its Twitch link or video file."}
+        try:
+            draft = style.merged()
+            for key, value in (values or {}).items():
+                key, draft[key] = style.check(key, value)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        with _lock:
+            if any(j["state"] == "running" and j["key"] == PREVIEW for j in _jobs.values()):
+                return {"ok": False, "error": "A preview is being made. Wait for it to finish."}
+        folder = os.path.join(shorts.OUT_DIR, PREVIEW)
+        os.makedirs(folder, exist_ok=True)
+        for old in os.listdir(folder):
+            try:
+                os.remove(os.path.join(folder, old))
+            except OSError:
+                pass
+        args = remake_args(dict(info, opening=None), info.get("title") or None)
+        if not args:
+            return {"ok": False, "error": "Choose a short that still has its Twitch link or video file."}
+        args = args[:args.index("--out")] + ["--out", folder] + (["--title", info["title"]] if info.get("title") else [])
+        args += (["--no-trim"] if info.get("trimmed", "").startswith("off") else []) + my_style_args(style.snapshot(0, draft))
+        if not TRIAL:
+            args.append("--offline-only")
+
+        def after(ready):
+            if not ready or not os.path.isfile(ready):
+                raise RuntimeError("the preview was made, but its file can't be found")
+            with _lock:
+                _style_preview.clear()
+                _style_preview.update(name=os.path.basename(ready), short=name, values=draft)
+            return "Preview ready in My style"
+
+        with _lock:
+            _style_preview.clear()
+        return {"ok": True, "job": self._job(f"My style preview: {self._called(info, name)}", args, after, PREVIEW)}
+
+    def _names_path(self):
+        return os.path.join(shorts.OUT_DIR, "caption names.txt") if TRIAL else shorts.CAPTION_NAMES
+
+    def open_names(self):
+        """The names list speech-to-text is given as hints, opened to edit. Made with a first line if missing."""
+        path = self._names_path()
+        if not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# One name or word per line: friends, games, places. Lines starting with # are skipped.\n")
+        try:
+            os.startfile(path)
+        except (AttributeError, OSError):
+            return {"ok": False, "error": f"Open it yourself: {path}"}
+        return {"ok": True}
 
     def set_caption_font(self, name, font):
         return self._remake(name, "Changing caption font", font=font or "")
@@ -1229,7 +1371,7 @@ class Api:
             args += ["--title", title]
         if whole:
             args.append("--no-trim")
-        self._start(f"Short: {title or called or name}", args + (edits or []), self._keep_only_new(key), key)
+        self._start(f"Short: {title or called or name}", args + (edits or my_style_args()), self._keep_only_new(key), key)
 
     def answer_ask(self, ask_id, yes):
         ask = _asks.pop(ask_id, None)
@@ -1746,8 +1888,9 @@ def bind_drop(window, api):
 def use_folder(out_dir):
     """Run against another shorts folder (for trying the app out): its scores live beside the shorts,
     so the real scores.json is never touched."""
-    global SCORES, OLD_SCORES, DROPS, REEDITS, IDS, TRIAL
+    global SCORES, OLD_SCORES, DROPS, REEDITS, IDS, TRIAL, STYLE
     TRIAL = True
+    STYLE = os.path.join(os.path.abspath(out_dir), "style.json")
     IDS = os.path.join(os.path.abspath(out_dir), "ids.json")
     DROPS = os.path.join(os.path.abspath(out_dir), "drops.json")
     REEDITS = os.path.join(os.path.abspath(out_dir), "reedits.json")

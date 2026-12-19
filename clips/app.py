@@ -27,6 +27,7 @@ import compare  # noqa: E402
 import editor  # noqa: E402
 import style  # noqa: E402
 import insights  # noqa: E402
+import serverlink  # noqa: E402
 import updates  # noqa: E402
 
 TASK = "Inviser clip watcher"
@@ -85,6 +86,14 @@ read_txt = shorts.read_txt  # the program reads the same .txt
 
 
 short_key = shorts.short_key
+
+
+def link_paths():
+    """Where the "Make new shorts on" choice and the server's last answer are kept: a trial run keeps
+    them in its own folder."""
+    if TRIAL:
+        return serverlink.Paths(shorts.OUT_DIR, shorts.OUT_DIR, style_path(), os.path.join(shorts.OUT_DIR, "caption names.txt"))
+    return serverlink.pc_paths()
 
 
 def style_path():
@@ -300,6 +309,10 @@ PLAIN_LOG = (
     (r"failed \(try (\d+) of (\d+)\)", lambda m: f"A clip didn't work (try {m[1]} of {m[2]})"),
     (r"check failed", lambda m: "A check didn't work"),
     (r"another check is still running", lambda m: "A check was already running"),
+    (r"from your server: (.+)", lambda m: "From your server: " + os.path.splitext(m[1])[0]),
+    (r"can't reach your server", lambda m: "Can't reach your server"),
+    (r"your server has not answered since (\S+ \S+)", lambda m: f"Your server has been away since {m[1]}: this PC makes new shorts"),
+    (r"your server answers again", lambda m: "Your server answers again: it makes new shorts"),
 )
 
 
@@ -690,6 +703,7 @@ class Api:
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
                 "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),
                 "installedVersion": self._installed_version,
+                "maker": serverlink.summary(link_paths(), TRIAL, self._installed_version),
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
 
     @staticmethod
@@ -1032,9 +1046,61 @@ class Api:
             return any(j["state"] == "running" and j["key"] == key for j in _jobs.values())
 
     def check_now(self):
+        on_server = serverlink.where(link_paths()) == "server"
+        if TRIAL and on_server:
+            return {"ok": True, "job": self._fetch_here()}
         if TRIAL:  # the watcher writes to the real shorts folder
             return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
-        return self._start("Check Twitch for new clips", [*SHORTS, "watch", "--once"])
+        label = "Ask your server for new shorts" if on_server else "Check Twitch for new clips"
+        return self._start(label, [*SHORTS, "watch", "--once"])
+
+    def _fetch_here(self):
+        """A trial run has no watcher: Check now fetches from the server in this window, the way the PC's
+        watcher does, into the trial folder."""
+        job_id = dt.datetime.now().strftime("%H%M%S%f")
+        with _lock:
+            _jobs[job_id] = {"label": "Ask your server for new shorts", "state": "running", "line": "Asking your server",
+                             "key": None, "step": 0, "started": time.time()}
+
+        def say(**changes):
+            with _lock:
+                _jobs[job_id].update(changes)
+
+        def work():
+            said = []
+            try:
+                kept = serverlink.on_server(paths=link_paths(), line=serverlink.saved_line(True), pc_version=self._installed_version,
+                                            log=said.append, last_check=lambda text: said.append(text))
+            except Exception as e:
+                return say(state="failed", line=f"It didn't work: {e}")
+            link = serverlink.summary(link_paths(), True)
+            say(state="done" if kept == "server" and link["state"] == "ok" else "failed", step=4,
+                line=(said[-1][:1].upper() + said[-1][1:]) if said else link["line"])
+
+        threading.Thread(target=work, daemon=True).start()
+        return job_id
+
+    def make_on(self, place):
+        """The "Make new shorts on" setting: "pc" or "server"."""
+        done = serverlink.choose(link_paths(), place, TRIAL)
+        if done["ok"] and place == "server" and not TRIAL and not task_state()["on"]:
+            switched = self.set_watcher(True)
+            if not switched["ok"]:
+                return switched
+        if done["ok"]:
+            shorts.log(f"new shorts are made on {'your server' if place == 'server' else 'this PC'}")
+        return done
+
+    def connect_server(self, text):
+        """The paste box: check the line with the server, keep it in Credential Manager, choose the server."""
+        done = serverlink.connect(link_paths(), text, TRIAL, self._installed_version)
+        if done["ok"]:
+            shorts.log("connected to your server: new shorts are made there")
+            if not TRIAL and not task_state()["on"]:
+                switched = self.set_watcher(True)
+                if not switched["ok"]:
+                    return switched
+        return done
 
     @staticmethod
     def _keep_only_new(key):

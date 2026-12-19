@@ -194,8 +194,12 @@ async function copy(text, what, act, message, it = selected()) {  // it: the sho
 }
 
 // ---------------------------------------------------------------- header, strip, jobs, activity
+const onServer = () => (S.maker || {}).where === "server";
 const watcherSentence = () => {
   const w = S.watcher;
+  if (onServer()) return w.on
+    ? `Your server makes new shorts. This PC fetches them every ${S.every} minutes (every minute while you're live), and makes them itself if your server is away for 30 minutes.`
+    : "Your server makes new shorts, but this PC's watcher is off, so nothing fetches them. Switch it on.";
   return w.on
     ? `Checks Twitch every ${S.every} minutes and makes shorts from new clips. While you're live it checks every minute and works slowly in the background, so your game keeps its speed.` + (w.next && w.next !== "N/A" ? ` Next check ${w.next}.` : "")
     : "Nothing checks Twitch. Switch on to make shorts from new clips by itself.";
@@ -205,7 +209,7 @@ function renderTop() {
   const w = S.watcher;
   $("sw").setAttribute("aria-checked", w.on ? "true" : "false");
   $("swWhat").textContent = w.on ? "Watcher on" : "Watcher off";
-  $("swSub").textContent = w.on ? `every ${S.every} min; every minute when live` : "not checking Twitch";
+  $("swSub").textContent = !w.on ? "not checking Twitch" : onServer() ? "fetching from your server" : `every ${S.every} min; every minute when live`;
   $("watch").title = watcherSentence();
   const counts = {todo: 0, judged: 0, posted: 0};
   S.items.forEach(i => counts[where(i)]++);
@@ -300,7 +304,9 @@ function renderActivity() {
     ${S.installedVersion ? `<section class="news"><h3>What’s new in Clips ${esc(S.installedVersion)}</h3>
       <ul>${highlights.map(line => `<li>${esc(line)}</li>`).join("")}</ul></section>` : ""}
     <p>${esc(watcherSentence())}</p>
-    <button class="btn" data-mode="open">Editing while live…</button>
+    ${onServer() ? `<p class="${S.maker.state === "ok" ? "" : "bad"}">${esc(S.maker.line)}</p>` : ""}
+    <div class="row"><button class="btn" data-maker="open">Make new shorts on: ${onServer() ? "my server" : "this PC"}…</button>
+    <button class="btn" data-mode="open">Editing while live…</button></div>
     ${drops && (S.drops || []).some(d => again(d)) ? `<h3>Long videos</h3>${drops}` : ""}
     <h3>What happened lately</h3>
     <ul>${S.log.length ? [...S.log].reverse().map(l => `<li>${esc(l)}</li>`).join("") : "<li>Nothing yet.</li>"}</ul>
@@ -355,8 +361,12 @@ function renderListAround(items) {
   if (!$("listhead").contains(document.activeElement)) put("listhead", head);
   $("list").classList.toggle("compact", items.length > 7);
   const state = `Watcher ${S.watcher.on ? "on" : "off"}.`;
-  let foot = `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>
-    <div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder">Open folder</button></div>`;
+  const mk = S.maker || {};
+  let foot = onServer()
+    ? `<p title="${esc(watcherSentence())}" class="${mk.state === "ok" ? "" : "bad"}">${esc(mk.line)}</p>${(mk.warnings || []).slice(0, 1).map(w => `<p class="bad">${esc(w)}</p>`).join("")}`
+    : `<p title="${esc(watcherSentence())}">${state} ${esc(S.last)}</p>`;
+  foot += `
+<div class="links"><button class="linkbtn" data-act="check">Check now</button><button class="linkbtn" data-act="folder">Open folder</button></div>`;
   if (S.aside.length) foot += `<details ${$("listfoot").querySelector("details[open]") ? "open" : ""}><summary>${S.aside.length} set aside: bring back</summary><div class="aside">${S.aside.map(a =>
     `<span class="arow">${a.id ? `<button class="linkbtn cid" data-copyid="${esc(a.id)}" title="Copy this short's ID">${esc(a.id)}</button> · ` : ""}<button class="linkbtn" data-restore="${esc(a.name)}" title="${esc(a.name)}">Bring back ${esc(nameOf(a))}${a.info.date ? ` (${esc(day(a.info.date))})` : ""}</button></span>`).join("")}</div></details>`;
   put("listfoot", foot);
@@ -874,7 +884,7 @@ $("sw").onclick = async () => {
 async function headerAct(act) {
   if (act === "check") {
     const r = await api().check_now();
-    if (r && r.ok === false) showError(r.error); else toast("Checking Twitch now");
+    if (r && r.ok === false) showError(r.error); else toast(onServer() ? "Asking your server for new shorts" : "Checking Twitch now");
     refresh();
   } else if (act === "folder") api().open_folder();
 }
@@ -885,6 +895,7 @@ $("activity").addEventListener("click", async e => {
   e.stopPropagation();
   const d = e.target.dataset;
   if (d.mode) { showActivity(false); cuts.mode(); }
+  else if (d.maker) { showActivity(false); maker.open(); }
   else if (d.act) { headerAct(d.act); showActivity(false); }
   else if (d.resend) {
     e.target.disabled = true;

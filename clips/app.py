@@ -2,6 +2,7 @@
 
 Start it with "Clips" in the Start menu, or: .venv\\Scripts\\pythonw.exe app.py
 """
+import contextlib
 import datetime as dt
 import hashlib
 import html
@@ -898,7 +899,9 @@ class Api:
     STEPS = (("making one:", 1, "Getting the clip"), ("cam:", 2, "Writing captions"),
              ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"))
 
-    def _job(self, label, args, after=None, key=None, compare=False):
+    def _job(self, label, args, after=None, key=None, compare=False, in_turn=True):
+        """in_turn: wait for the make before it (each takes about 2 GB). Fetching from the server makes
+        nothing here, so it doesn't hold up a make the person starts meanwhile."""
         job_id = dt.datetime.now().strftime("%H%M%S%f")
         with _lock:
             _jobs[job_id] = {"label": label, "state": "running", "line": "Starting", "key": key, "step": 0,
@@ -920,7 +923,7 @@ class Api:
 
         def work():
             show(line="waiting for its turn")
-            with _one_at_a_time:
+            with (_one_at_a_time if in_turn else contextlib.nullcontext()):
                 show(line="Starting", started=time.time())
                 try:
                     p = run()
@@ -1019,8 +1022,9 @@ class Api:
             return {"ok": True, "job": self._fetch_here()}
         if TRIAL:  # the watcher writes to the real shorts folder
             return {"ok": False, "error": "This is a trial run on another folder, so it doesn't check Twitch."}
-        label = "Ask your server for new shorts" if on_server else "Check Twitch for new clips"
-        return self._start(label, [*SHORTS, "watch", "--once"])
+        if on_server:
+            return {"ok": True, "job": self._job("Ask your server for new shorts", [*SHORTS, "watch", "--once"], in_turn=False)}
+        return self._start("Check Twitch for new clips", [*SHORTS, "watch", "--once"])
 
     def _fetch_here(self):
         """A trial run has no watcher: Check now fetches from the server in this window, the way the PC's

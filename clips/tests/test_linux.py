@@ -230,6 +230,21 @@ class GameVoicesOnLinux(Stubbed):
             self.assertIn("WARNING: could not read the game's subtitles", f.read())
 
 
+class GamingPcUnchanged(Stubbed):
+    def test_without_windows_reader_the_log_line_is_as_before_and_the_txt_gets_nothing(self):
+        def fails(video):
+            raise OSError("no Windows text reader")
+
+        self.stub(gametext, read_screen_text=fails)
+        self.stub(shorts, WINDOWS=True)
+        notes = []
+        words = heard("hi there", 0.0)
+        self.assertEqual(shorts.without_game_voices(PICTURE, words, notes), (words, []))
+        self.assertEqual(notes, [])
+        with open(shorts.LOG, encoding="utf-8") as f:
+            self.assertIn("could not read the game's subtitles (OSError): game voices not left out\n", f.read())
+
+
 class SpeechThreads(unittest.TestCase):
     def test_the_gaming_pc_keeps_four_and_a_server_uses_its_cores(self):
         with mock.patch.object(shorts, "WINDOWS", True):

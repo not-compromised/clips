@@ -107,6 +107,7 @@ The separate comparison website has its own [setup and test guide](review/README
 ## Optional parts
 
 - **T3 Code.** Long videos, A/B re-edits and "Work on it in T3" wake a T3 Code task through a webhook link. Each link is kept in Windows Credential Manager (`stream-clips-t3-drop`, `stream-clips-t3-reedit`, `stream-clips-t3-talk`), never in a file. Without them, those buttons say the link is missing and everything else works. The task prompts are in `tools/`.
+- **A server for new shorts.** A Linux server can make the first cuts instead of the PC: `tools/server/install.sh` on the server prints a line to paste in the window under Activity > Make new shorts on (`notes/clips.md`, "Making new shorts on a server"). The line is kept in Windows Credential Manager (`stream-clips-server`).
 - **Backup.** `clips/backup.py` copies the app's data and shorts to a second PC over SSH (`ssh stream`, into `D:\Backups\clips`).
 
 ## More

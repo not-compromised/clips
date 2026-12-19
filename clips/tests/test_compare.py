@@ -1,6 +1,7 @@
 """Synthetic footage and judging only. No model, network, installed app or personal shorts."""
 
 import copy
+import json
 import os
 import sys
 import unittest
@@ -183,6 +184,19 @@ class Experiments(Stubbed):
         self.assertEqual(item["rounds"][0]["note"], "keep this")
         self.assertEqual(item["rounds"][0]["scores"]["Hook"], 9)
         self.assertEqual(item["scores"]["Hook"], 6)
+
+    def test_a_vote_keeps_its_clip_game_and_pace_for_whats_working(self):
+        request = self.preview()
+        self.assertTrue(self.action("vote", request)["ok"])
+        vote = json.loads(Path(app.SCORES).with_name("cut-choices.json").read_text(encoding="utf-8"))[self.directory.name]
+        self.assertEqual((vote["key"], vote["game"]), ("Example", "GTA VI"))
+        self.assertNotIn("pace", vote)  # this preview's options never said
+        preview = json.loads((self.directory / "preview.json").read_text(encoding="utf-8"))
+        preview["options"]["tighten"] = True
+        (self.directory / "preview.json").write_text(json.dumps(preview), encoding="utf-8")
+        self.assertTrue(self.action("vote", request)["ok"])
+        vote = json.loads(Path(app.SCORES).with_name("cut-choices.json").read_text(encoding="utf-8"))[self.directory.name]
+        self.assertEqual(vote["pace"], "Shorten still stretches")
 
     def test_preferring_original_never_opens_version_two(self):
         request = self.preview()

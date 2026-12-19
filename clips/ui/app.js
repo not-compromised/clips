@@ -234,6 +234,7 @@ function put(id, html) {
 
 // The installed build carries its own notes, so they work offline after an automatic restart.
 const highlights = [
+  "What's working, beside the three steps, shows whether your shorts are getting better and what you keep asking for.",
   "Try another cut compares a new edit with the original. Keep either one.",
   "In Activity, choose how much editing to do while live. Full quality stays on by default.",
   "On a first cut, pause and choose More → Open from here to start with a three-second teaser.",

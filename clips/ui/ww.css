@@ -1,0 +1,139 @@
+/* What's working: the fourth tab. Same colours as the window, one meaning each. Two chart colours are added for
+   this page only: blue for First cut and green for Finished (green already means done), plus three greys for how
+   many re-edits a finished short took. */
+.ww {
+  --grid: #2a2c33;
+  --s-first: #5b9cf0;
+  --s-fin: #2fb56a;
+  --o1: #e6e7ee; --o2: #8d909b; --o3: #4a4d57;
+  min-height: 0; overflow-y: auto; display: none; padding-right: 4px;
+}
+body.ww-on main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+body.ww-on .ww { display: block; }
+body.ww-on .stage, body.ww-on .panel, body.ww-on .blank, body.ww-on .listhead, body.ww-on .list,
+body.ww-on .jobs, body.ww-on .listfoot { display: none !important; }
+body.ww-on aside { overflow: visible; }
+/* Beside the three steps the list is too narrow for a fourth: it takes its own row under them. On the page itself
+   all four share one row across the window. */
+.tabs { flex-wrap: wrap; }
+.tabs .tab.wwtab { flex: 1 0 100%; }
+body.ww-on .tabs { flex-direction: row; flex-wrap: nowrap; }
+body.ww-on .tabs .tab, body.ww-on .tabs .tab.wwtab { flex: 1 1 0; }
+@media (max-width: 1060px) { body:not(.ww-on) .tabs .tab.wwtab { flex: none; } }
+
+.ww .page { display: grid; gap: 14px; max-width: 980px; margin: 0 auto; padding-bottom: 24px; }
+.ww h2, .ww h3, .ww h4, .ww p, .ww ul { margin: 0; }
+.ww .num { font-variant-numeric: tabular-nums; }
+.ww .answer { display: grid; gap: 10px; padding: 2px 2px 6px; }
+.ww .answer .meta { font-size: 12px; color: var(--muted); }
+.ww .answer h2 { font-size: 26px; line-height: 1.22; font-weight: 600; letter-spacing: -.2px; max-width: 34ch; text-wrap: balance; }
+.ww .answer .more { font-size: 14px; color: var(--muted); max-width: 62ch; }
+.ww .answer .more b, .ww .big b { color: var(--text); font-weight: 600; }
+.ww .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+.ww .sect { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: grid; gap: 12px; min-width: 0; }
+.ww .sect > h3 { font-size: 16px; line-height: 1.3; }
+.ww .tip { font-size: 12px; color: var(--muted); margin-top: -8px; max-width: 70ch; }
+.ww h4 { font-size: 13px; }
+.ww h4 span { font-weight: 400; color: var(--muted); }
+.ww .sub { font-size: 12px; color: var(--muted); }
+.ww .big { font-size: 15px; }
+.ww .empty { font-size: 13px; color: var(--muted); border: 1px dashed var(--line2); border-radius: 8px; padding: 12px; }
+.ww .empty b { color: var(--text); font-weight: 600; }
+
+/* "What to do" line: closes a section, in yellow (where to look) */
+.ww .todo { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+.ww .todo p { flex: 1 1 260px; }
+.ww .todo::before { content: ""; flex: none; width: 4px; align-self: stretch; border-radius: 2px; background: var(--yellow); }
+
+.ww .wwpicks { display: flex; gap: 3px; flex-wrap: wrap; }
+.ww .pick { flex: 1 1 auto; min-height: 32px; background: none; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; color: var(--muted); padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+.ww .pick:hover { border-color: var(--text); color: var(--text); }
+.ww .pick[aria-pressed=true] { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
+.ww .legend { display: flex; gap: 4px 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.ww .legend span { display: inline-flex; align-items: center; gap: 6px; }
+.ww .legend i { display: inline-block; width: 16px; height: 2px; border-radius: 1px; }
+.ww .legend i.sq { width: 10px; height: 10px; border-radius: 2px; }
+.ww .legend i.band { height: 10px; border-radius: 2px; opacity: .35; }
+
+.ww .chart { position: relative; width: 100%; }
+.ww .chart svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
+.ww .chart svg:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; border-radius: 4px; }
+.ww .chart text { font-family: inherit; }
+.ww .ctip { position: absolute; top: 0; pointer-events: none; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 9px; font-size: 12px; line-height: 1.45; box-shadow: 0 8px 24px #0008; white-space: nowrap; z-index: 3; }
+.ww .ctip b { display: block; margin-bottom: 1px; }
+.ww .ctip .k { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.ww .ctip .m { color: var(--muted); }
+
+.ww table.t { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ww table.t th { text-align: right; font-weight: 400; color: var(--muted); font-size: 12px; padding: 0 6px 6px; vertical-align: bottom; }
+.ww table.t th:first-child, .ww table.t td:first-child { text-align: left; padding-left: 0; }
+.ww table.t td { text-align: right; padding: 6px; border-top: 1px solid var(--line); }
+.ww table.t th, .ww table.t td:not(:first-child) { white-space: nowrap; }
+.ww table.t td:last-child, .ww table.t th:last-child { padding-right: 0; }
+.ww table.t tr.choose { cursor: pointer; }
+.ww table.t tr.choose:hover td { background: #1f2025; }
+.ww table.t tr.on td:first-child { box-shadow: inset 3px 0 0 var(--yellow); padding-left: 8px; }
+.ww table.t .flat { color: var(--muted); }
+.ww table.t .why { display: block; font-size: 11px; color: var(--muted); }
+.ww .mark { font-size: 11px; border: 1px solid var(--text); border-radius: 8px; padding: 0 5px; margin-left: 6px; white-space: nowrap; font-weight: 600; }
+
+.ww .wins { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 20px; }
+.ww .wgroup { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.ww .wrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.ww .wrow .nm { font-size: 13px; }
+.ww .wrow .ct { font-size: 12px; color: var(--muted); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ww .wrow .ct b { color: var(--text); font-weight: 600; }
+.ww .wrow .units { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.ww .wrow .act { justify-self: end; text-align: right; font-size: 12px; color: var(--muted); }
+.ww .wrow .act.win { color: var(--text); font-weight: 600; }
+.ww .wrow.thin .nm { color: var(--muted); }
+.ww .u { width: 10px; height: 10px; border-radius: 2px; border: 1px solid var(--line2); }
+.ww .u.w { background: var(--yellow); border-color: var(--yellow); }
+.ww .caveat { font-size: 12px; color: var(--muted); border-left: 2px solid var(--line2); padding-left: 8px; }
+
+.ww .ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.ww .ask:first-child { border-top: 0; padding-top: 0; }
+.ww .ask h4 { font-size: 14px; }
+.ww .ask .say { font-size: 12px; color: var(--muted); }
+.ww .ask .cnt { text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ww .ask .cnt b { display: block; font-size: 18px; color: var(--text); line-height: 1.1; }
+.ww .ask .q { grid-column: 1 / -1; font-size: 13px; overflow-wrap: anywhere; }
+.ww .ask .q i { color: var(--muted); font-style: normal; }
+.ww .ask .ids { grid-column: 1 / -1; display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.ww .chip.idc { cursor: pointer; background: none; font-variant-numeric: tabular-nums; min-height: 26px; line-height: 18px; padding: 2px 8px; }
+.ww .chip.idc:hover { border-color: var(--text); }
+.ww .trend { font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+.ww .fl { display: grid; grid-template-columns: minmax(118px, 32%) minmax(40px, 1fr) 3ch 100px; gap: 4px 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.ww .fl:first-child { border-top: 0; }
+.ww .fl .lab span { display: block; font-size: 11px; color: var(--muted); }
+.ww .fl .bar { height: 8px; position: relative; }
+.ww .fl .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; background: var(--o2); min-width: 2px; }
+.ww .fl .bar i.ok { background: var(--ok); }
+.ww .fl .n { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+.ww .fl .go { display: flex; justify-content: flex-end; }
+.ww .btn.small { min-height: 32px; padding: 2px 10px; font-size: 12px; }
+
+.ww .later { border: 1px dashed var(--line2); border-radius: 12px; padding: 14px 16px; display: grid; gap: 8px; color: var(--muted); }
+.ww .later h3 { font-size: 16px; font-weight: 600; }
+.ww .later p { font-size: 13px; max-width: 64ch; }
+.ww .ghost { height: 54px; border-radius: 8px; position: relative; opacity: .7;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(16.66% - 1px), var(--line) calc(16.66% - 1px) 16.66%); }
+.ww .ghost::after { content: ""; position: absolute; left: 4%; right: 4%; top: 50%; border-top: 2px dashed var(--line2); transform: rotate(-4deg); }
+.ww details.method { font-size: 12px; color: var(--muted); }
+.ww details.method summary { cursor: pointer; min-height: 32px; line-height: 32px; color: var(--text); }
+.ww details.method ul { padding-left: 18px; display: grid; gap: 4px; max-width: 74ch; }
+.ww .loading { color: var(--muted); padding: 24px 0; }
+
+@media (max-width: 860px) {
+  .ww .answer h2 { font-size: 21px; }
+  .ww .sect { padding: 12px; }
+  .ww .wins { grid-template-columns: minmax(0, 1fr); }
+  .ww .fl { grid-template-columns: minmax(96px, 36%) minmax(30px, 1fr) 3ch 92px; gap: 4px 8px; }
+  .ww table.t .hide-sm { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ww .draw { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: wwdraw 900ms ease-out 150ms forwards; }
+  @keyframes wwdraw { to { stroke-dashoffset: 0; } }
+}

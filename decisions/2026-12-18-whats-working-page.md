@@ -1,7 +1,7 @@
 # What's working: one page that says whether the shorts are getting better, from the judging already kept
 
 Date: 2026-12-18
-Covers: clips/insights.py (every number), clips/app.py (`whats_working`, Compare cuts votes), clips/ui/ww.js and ww.css (the tab), APP\state\cut-choices.json, APP\state\note-groups.json (optional)
+Covers: clips/insights.py (every number), clips/app.py (`whats_working`, Compare cuts votes), clips/ui/ww.js and ww.css (the tab), clips/style.py through `Api.style_set` (Make this my default), APP\state\cut-choices.json, APP\state\note-groups.json (optional)
 
 The person scores every short, sends it for re-edits, picks A or B and presses Finished, but nothing showed whether the program itself is improving or what to fix next. The owner approved a mock-up of a fourth tab, **What's working**, built from that judging alone. Its sections, in order: a one-sentence answer; First cut against Finished by week; how many re-edits a finished short takes; what wins (A or B styles, Compare cuts style, opening and pace, by game); what the notes keep asking for; which game does best; where every short is; and a greyed slot for views from YouTube and TikTok, which is not built.
 
@@ -14,11 +14,12 @@ The person scores every short, sends it for re-edits, picks A or B and presses F
 - **Notes are grouped by a fixed word table** in `insights.GROUPS`, covering what the person has asked for (captions wrong or late, the hook, big text, slow parts, zooms and framing, sound). A note is split into sentences; each goes to the first group whose words it has. Notes that fit none are listed under Other, never dropped. `state/note-groups.json` can add groups (`{"groups": [{"key", "name", "say", "words"}]}`) and place single notes (`{"labels": {"<note text>": "<group key>"}}`), so a later agent pass can sort the Other notes without a release. That pass is not built.
 - **Readouts work by tap and keyboard too**, not only by hover: a tap shows the week until a tap elsewhere; the arrow keys step through the weeks once the chart has focus.
 - **Colours**: the window's own meanings stay (yellow for where to look, green for done). Blue (First cut) and three greys (no, one, two or more re-edits) are added for this page's charts only.
-- **Nothing on the page changes a short.** Its buttons only go to the shorts in their tab.
+- **Nothing on the page changes a short.** Its buttons go to the shorts in their tab, open the names list, or change My style.
+- **"Make this my default" changes My style, and only where My style holds that exact choice** (`insights.STYLE_FOR`, `ASK_STYLE`): a clear Compare cuts winner for Opening (Cold open is "Never" open on a teaser; Reaction is "Automatic", which opens on a big reaction) or Pace (Shorten still stretches is the dead-air setting on or off), and two asks (Zooms and framing: More zooms; Cut the slow parts: shorten still stretches). It shows only under All games, because My style is one style for every game. A winner already in My style says so instead. It is saved as a change made by "you", and the notice's Undo is My style's own Undo for that revision, so it refuses if the style changed since. While the saved style can't be read, no button is offered.
 
 Turned down:
 - **Leading with Finished scores** (what the old Judged average shows): they rise with every re-edit, so they can't say whether the program improved.
 - **Averages of one or two shorts** on the chart or in the answer: with a few weeks of judging they swing by whole points and read as a trend.
 - **An agent sorting the notes now**: a word table is free, instant and testable; the file leaves room for an agent later.
 - **Signing in to YouTube and TikTok** for views: left as a greyed slot until asked for.
-- **"Make this my default" buttons** from the mock-up: they need the saved style another change is building ("My style"); they come with or after it.
+- **A default button for every winner**, as the mock-up drew: a Compare cuts style (Chaos and the rest) is a bundle of a look, colours, a font and zoom spacing that no one My style setting holds; an A or B re-edit style (Teaser first, Tight) is a plan for one short; the Question, Stakes and Surprise openings have no setting; and a per-game default would need a style per game, which My style turned down. Those show the finding without a button.

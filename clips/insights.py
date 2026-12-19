@@ -337,6 +337,36 @@ def clear(won, total):
     return total >= 3 and 3 * won >= 2 * total
 
 
+# What wins that My style can hold, as (setting, value). Only a winner that is honestly the same choice
+# gets "Make this my default": a Compare cuts style is a bundle of a look, colours, a font and zoom spacing,
+# an A or B re-edit style is a plan for one short, and My style is one style for every game.
+STYLE_FOR = {
+    ("Opening", "Cold open"): ("opening", "Never"),
+    ("Opening", "Reaction"): ("opening", "Automatic"),
+    ("Pace", "Shorten still stretches"): ("shorten_pauses", True),
+    ("Pace", "Normal pace"): ("shorten_pauses", False),
+}
+ASK_STYLE = {"framing": ("zoom_amount", "More"), "slow": ("shorten_pauses", True)}
+
+
+def with_style(data, values, problem=None):
+    """Marks what "Make this my default" may offer against My style's values: each clear Compare cuts winner
+    under All games, and the asks with a matching setting, get {"setting", "to", "mine"}. Nothing is offered
+    while the saved style can't be read."""
+    if problem or values is None:
+        return data
+    for kind, rows in data["wins"][""]["cuts"].items():
+        for row in rows:
+            to = STYLE_FOR.get((kind, row["value"]))
+            if to and row["clear"]:
+                row["style"] = {"setting": to[0], "to": to[1], "mine": values.get(to[0]) == to[1]}
+    for ask in data["asks"]:
+        to = ASK_STYLE.get(ask["key"])
+        if to:
+            ask["style"] = {"setting": to[0], "to": to[1], "mine": values.get(to[0]) == to[1]}
+    return data
+
+
 def tally(pairs):
     t = {}
     for value, won in pairs:

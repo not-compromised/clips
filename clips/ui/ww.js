@@ -257,7 +257,9 @@ function wwWorkChart() {
 function wwWinRows(list, verb) {
   return list.map(x => {
     const units = Array.from({length: Math.min(x.total, 60)}, (_, i) => `<span class="u${i < x.won ? " w" : ""}"></span>`).join("");
-    const act = x.total < 3 ? `<span class="act">Not enough yet</span>` : x.clear ? `<span class="act win">Clear winner</span>` : `<span class="act">No clear winner</span>`;
+    const act = x.total < 3 ? `<span class="act">Not enough yet</span>` : !x.clear ? `<span class="act">No clear winner</span>`
+      : x.style && x.style.mine ? `<span class="act win">Clear winner · in My style</span>`
+      : x.style ? `<span class="act">${wwStyleButton(x.style, "Make this my default")}</span>` : `<span class="act win">Clear winner</span>`;
     return `<div class="wrow${x.total < 3 ? " thin" : ""}"><span class="nm">${esc(x.value)}</span><span class="ct">${verb} <b>${x.won} of ${x.total}</b></span>
       <span class="units" role="img" aria-label="${verb} ${x.won} of ${x.total}">${units}</span>${act}</div>`;
   }).join("");
@@ -282,7 +284,8 @@ function wwWins() {
         ${w.votes && notCut.length ? `<p class="sub">Styles not tried yet: ${esc(notCut.join(", "))}.</p>` : ""}
         ${older.length ? `<p class="sub">${esc(older.join(" "))}</p>` : ""}</div>
     </div>
-    <p class="caveat">Something is a clear winner once it has been tried ${W.minShorts} times and won at least 2 of every 3, the same rule Compare cuts uses for its suggestions. In Compare cuts the style, opening and pace are chosen together, so a win can't say which of them made the difference.</p></section>`;
+    <p class="caveat">Something is a clear winner once it has been tried ${W.minShorts} times and won at least 2 of every 3, the same rule Compare cuts uses for its suggestions. In Compare cuts the style, opening and pace are chosen together, so a win can't say which of them made the difference.
+    Make this my default changes My style, which every new short starts from, so it shows only under All games, and only for a winner My style has a setting for.</p></section>`;
 }
 
 // ---------------------------------------------------------------- 5. what you keep asking for
@@ -304,10 +307,36 @@ function wwAsks() {
       <div class="q">Latest: <i>“${esc(a.latest)}”</i></div>
       <div class="ids">${W.weekly.length > 1 ? `<span title="Notes per week">${wwSpark(a.perWeek)}</span>` : ""}${a.trend ? `<span class="trend">${a.trend}</span>` : ""}
         ${shown.map(id => `<button class="chip idc" data-ww-id="${esc(id)}" title="Show ${esc(id)}">${esc(id)}</button>`).join("")}
-        ${rest > 0 ? `<button class="linkbtn" data-ww-more="${esc(a.key)}">${rest} more</button>` : ""}</div></div>`;
+        ${rest > 0 ? `<button class="linkbtn" data-ww-more="${esc(a.key)}">${rest} more</button>` : ""}</div>${wwAskAct(a)}</div>`;
   }).join("");
   return `<section class="sect" aria-labelledby="ww-ask"><h3 id="ww-ask">What do you keep asking for?</h3>
     <p class="tip">Your notes from every Send for changes and every Finished, sorted by their words into the requests that keep coming back. Most asked first; notes that fit none are under Other.</p><div>${body}</div></section>`;
+}
+
+// What an ask's button does: a My style setting, or the names list for misheard names.
+const WW_ASK_ACT = {
+  framing: ["Start with More zooms", "My style already starts with More zooms."],
+  slow: ["Shorten still stretches by default", "My style already shortens still, quiet stretches."],
+};
+function wwAskAct(a) {
+  if (a.key === "captions") return `<div class="act"><button class="btn small" data-ww-names="1">Add names it mishears</button><span>The names list helps the captions spell them.</span></div>`;
+  const words = WW_ASK_ACT[a.key];
+  if (!a.style || !words) return "";
+  return `<div class="act">${a.style.mine ? `<span>${words[1]}</span>` : wwStyleButton(a.style, words[0])}</div>`;
+}
+function wwStyleButton(s, words) {
+  return `<button class="btn small" data-ww-style="${esc(s.setting)}" data-ww-value="${esc(JSON.stringify(s.to))}">${esc(words)}</button>`;
+}
+// Saves one setting of My style as a change made in the window, with the style's own Undo.
+async function wwSetStyle(setting, value) {
+  const r = await api().style_set(setting, value, "you");
+  if (!r.ok) { showError(r.error); return; }
+  toast(`Saved to My style: ${r.changes.join("; ")}.`, "Undo", async () => {
+    const u = await api().style_undo(r.revision);
+    if (!u.ok) showError(u.error); else toast("My style is back as it was.");
+    renderWW(true);
+  }, "New shorts start with it; shorts already made keep their look.");
+  renderWW(true);
 }
 
 // ---------------------------------------------------------------- 6. by game
@@ -402,6 +431,12 @@ $("ww").addEventListener("click", async e => {
     if (it) wwShow(where(it), it.key);
     else if ((S.aside || []).some(a => a.id === d.wwId)) wwAside();
     else copy(d.wwId, null, null, `Copied ${d.wwId}. That short isn't in the window any more.`, null);
+  } else if (d.wwStyle) {
+    b.disabled = true;
+    await wwSetStyle(d.wwStyle, JSON.parse(d.wwValue));
+  } else if (d.wwNames) {
+    const r = await api().open_names();
+    if (!r.ok) showError(r.error);
   } else if (d.wwTo) {
     const to = d.wwTo;
     if (to === "pick") { const it = S.items.find(i => i.pair); wwShow("todo", it && it.key); }

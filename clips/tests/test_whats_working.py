@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app  # noqa: E402
 import insights  # noqa: E402
 import shorts  # noqa: E402
+import style  # noqa: E402
 
 TODAY = dt.date(2026, 12, 17)  # a Thursday; its week starts Monday Dec 14
 
@@ -386,6 +387,46 @@ class Where(unittest.TestCase):
                                  posted=1, aside=1))
 
 
+class MakeThisMyDefault(unittest.TestCase):
+    """Only a winner My style can hold gets the button, and only under All games."""
+
+    def data(self):
+        scores = {f"k{n}": short("2026-12-14", first=six(5), rounds=1, notes=["zoom in on my face"]) for n in range(3)}
+        votes = {f"v{n}": {"pick": "B", "key": f"k{n}", "game": "GTA VI", "pace": "Shorten still stretches",
+                           "choices": {"Style": "Chaos", "Opening": "Cold open"}} for n in range(3)}
+        return build(scores, choices=votes)
+
+    def test_a_clear_winner_with_a_setting_is_offered_against_my_style(self):
+        r = insights.with_style(self.data(), style.merged())
+        cuts = r["wins"][""]["cuts"]
+        self.assertEqual(cuts["Opening"][0]["style"], {"setting": "opening", "to": "Never", "mine": False})
+        self.assertEqual(cuts["Pace"][0]["style"], {"setting": "shorten_pauses", "to": True, "mine": False})
+        self.assertNotIn("style", cuts["Style"][0])  # Chaos is a bundle of look, colours, font and zooms
+        self.assertNotIn("style", r["wins"]["GTA VI"]["cuts"]["Opening"][0])  # My style is one for every game
+        framing = next(a for a in r["asks"] if a["key"] == "framing")
+        self.assertEqual(framing["style"], {"setting": "zoom_amount", "to": "More", "mine": False})
+
+    def test_already_my_style_says_so(self):
+        r = insights.with_style(self.data(), style.merged({"opening": "Never", "shorten_pauses": True}))
+        self.assertTrue(r["wins"][""]["cuts"]["Opening"][0]["style"]["mine"])
+        self.assertTrue(r["wins"][""]["cuts"]["Pace"][0]["style"]["mine"])
+
+    def test_every_offered_value_is_one_my_style_accepts(self):
+        for setting, value in list(insights.STYLE_FOR.values()) + list(insights.ASK_STYLE.values()):
+            self.assertEqual(style.check(setting, value), (setting, value))
+
+    def test_nothing_is_offered_while_the_saved_style_cant_be_read(self):
+        r = insights.with_style(self.data(), style.merged(), problem="Your saved style can't be read")
+        self.assertNotIn("style", r["wins"][""]["cuts"]["Opening"][0])
+        self.assertFalse(any("style" in a for a in r["asks"]))
+
+    def test_a_winner_not_clear_yet_gets_no_button(self):
+        r = build({"k": short("2026-12-14", first=six(5))},
+                  choices={"v": {"pick": "B", "key": "k", "pace": "Normal pace", "choices": {"Opening": "Cold open"}}})
+        r = insights.with_style(r, style.merged())
+        self.assertNotIn("style", r["wins"][""]["cuts"]["Opening"][0])
+
+
 class TheAppsWindow(unittest.TestCase):
     """whats_working() reads the trial folder's own files, and a vote now keeps its clip, game and pace."""
 
@@ -394,7 +435,7 @@ class TheAppsWindow(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         out = os.path.join(self.tmp.name, "shorts")
         os.makedirs(out)
-        saved = {n: getattr(app, n) for n in ("SCORES", "OLD_SCORES", "DROPS", "REEDITS", "IDS", "TRIAL")}
+        saved = {n: getattr(app, n) for n in ("SCORES", "OLD_SCORES", "DROPS", "REEDITS", "IDS", "TRIAL", "STYLE")}
         saved_out = shorts.OUT_DIR
         self.addCleanup(lambda: [setattr(app, n, v) for n, v in saved.items()] and None)
         self.addCleanup(setattr, shorts, "OUT_DIR", saved_out)
@@ -419,6 +460,25 @@ class TheAppsWindow(unittest.TestCase):
         self.assertEqual(r["asks"][0]["ids"], ["C-1"])  # numbered oldest clip first
         self.assertEqual(r["wins"][""]["votes"], 0)
         json.dumps(r)  # the window gets it as JSON
+
+    def test_make_this_my_default_saves_to_my_style_and_its_undo_puts_it_back(self):
+        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["zoom in closer"]) for n in range(3)})
+        api = app.Api()
+        ask = next(a for a in api.whats_working()["asks"] if a["key"] == "framing")
+        self.assertEqual(ask["style"], {"setting": "zoom_amount", "to": "More", "mine": False})
+        done = api.style_set(ask["style"]["setting"], ask["style"]["to"], "you")
+        self.assertTrue(done["ok"])
+        self.assertEqual(style.read(app.style_path())["history"][-1]["by"], "you")
+        self.assertTrue(next(a for a in api.whats_working()["asks"] if a["key"] == "framing")["style"]["mine"])
+        self.assertTrue(api.style_undo(done["revision"])["ok"])
+        self.assertEqual(style.read(app.style_path())["values"]["zoom_amount"], "Standard")
+
+    def test_a_style_file_that_cant_be_read_offers_no_default(self):
+        app.save_scores({f"Clip{n}": short("2026-12-07", first=six(5), rounds=1, notes=["zoom in closer"]) for n in range(3)})
+        Path(app.style_path()).write_text("{broken", encoding="utf-8")
+        r = app.Api().whats_working()
+        self.assertTrue(r["styleProblem"])
+        self.assertFalse(any("style" in a for a in r["asks"]))
 
 
 if __name__ == "__main__":

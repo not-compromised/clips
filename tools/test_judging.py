@@ -328,18 +328,23 @@ def judged(day, overall, game="GTA VI", note=""):
 class WhatsWorking(unittest.TestCase):
     """The fourth tab in the real window's page, on numbers clips/insights.py worked out from invented judging."""
 
-    def open(self, scores, items=(), size=(1364, 861)):
+    def open(self, scores, items=(), size=(1364, 861), choices=None, mine=None):
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
         browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={"width": size[0], "height": size[1]})
         self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
-        data = insights.build(scores, items, today=__import__("datetime").date(2026, 12, 17))
+        data = insights.build(scores, items, choices=choices, today=__import__("datetime").date(2026, 12, 17))
+        if mine is not None:
+            data = insights.with_style(data, mine)
         data.update(styles=["Teaser first", "Straight in", "Tight", "Full story"], cutStyles=["Chaos"])
         self.page.evaluate("""([data, items]) => {
           window.asked = 0;
-          window.pywebview = {api: {whats_working: async () => { asked++; return data; }}};
+          window.calls = [];
+          window.pywebview = {api: {whats_working: async () => { asked++; return data; },
+            style_set: async (...a) => { calls.push(["set", ...a]); return {ok: true, revision: 5, changes: ["Open on a teaser · Show a later moment first: Automatic → Never"]}; },
+            style_undo: async (...a) => { calls.push(["undo", ...a]); return {ok: true}; }}};
           S = {categories: ["Moment","Hook","Framing","Captions","Title","Overall"], jobs: [], items, aside: [], drops: [],
                watcher: {on: false}, every: 15, log: [], last: "", stats: {styles: {}}, asks: []};
           refresh = async () => {};
@@ -391,6 +396,22 @@ class WhatsWorking(unittest.TestCase):
         self.page.click('.pick[data-ww-row="Captions"]')
         self.assertIn("Captions", self.page.get_attribute("#wwLine svg", "aria-label"))
         self.assertEqual(self.page.get_attribute('#ww tr[data-ww-row="Captions"]', "class"), "choose on")
+
+    def test_make_this_my_default_saves_to_my_style_with_its_undo(self):
+        votes = {f"v{n}": {"pick": "B", "key": f"k0{n}", "pace": "Normal pace", "choices": {"Style": "Chaos", "Opening": "Cold open"}}
+                 for n in range(3)}
+        self.open(self.plenty(), choices=votes, mine=__import__("style").merged())
+        buttons = self.page.locator('#ww [data-ww-style]')
+        self.assertEqual(buttons.count(), 1)  # Cold open; Chaos has no setting, Normal pace is already My style
+        self.assertIn("Clear winner · in My style", self.page.inner_text("#ww-wins-s"))
+        buttons.first.click()
+        self.page.wait_for_selector("#toasts .toast")
+        self.assertIn("Saved to My style: Open on a teaser", self.page.inner_text("#toasts"))
+        self.assertEqual(self.page.evaluate("calls"), [["set", "opening", "Never", "you"]])
+        self.page.click('#toasts .toast button:text("Undo")')
+        self.page.wait_for_function("calls.length === 2")
+        self.assertEqual(self.page.evaluate("calls[1]"), ["undo", 5])  # the style's own Undo, for that revision
+        self.assertIn("only under All games", self.page.inner_text("#ww-wins-s"))
 
     def test_buttons_take_you_to_the_shorts(self):
         items = [{"key": "k00", "id": "C-1", "sent": False, "posted": {}, "info": {}, "scores": {}, "finalScores": {},

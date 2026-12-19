@@ -738,7 +738,9 @@ class Api:
         out = insights.build(scores, now["items"], now["aside"], choices=choices if isinstance(choices, dict) else {},
                              seen=seen if isinstance(seen, dict) else {}, ids=ids,
                              labels_path=state / "note-groups.json")
-        return dict(out, styles=list(shorts.STYLES), cutStyles=list(editor.PROFILES))
+        mine = style.read(style_path())
+        out = insights.with_style(out, mine["values"], mine["problem"])
+        return dict(out, styles=list(shorts.STYLES), cutStyles=list(editor.PROFILES), styleProblem=mine["problem"])
 
     def stream_editing(self, mode=None):
         state = Path(SCORES).parent

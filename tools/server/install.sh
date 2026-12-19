@@ -8,7 +8,7 @@
 #   tools/server/install.sh --no-units      no lasting services or timers (a trial); start the service yourself
 #
 # sudo is used once, only for `tailscale serve`, and it says so first.
-set -euo pipefail
+set -Eeuo pipefail
 
 PORT=${CLIPS_SERVER_PORT:-8742}
 HTTPS_PORT=${CLIPS_SERVER_HTTPS_PORT:-8743}
@@ -237,16 +237,18 @@ fi
 if [ "$UNITS_ON" = 1 ] || [ "$UPDATE" = 1 ]; then
   say "Self-test:"
   if ! env $ENVIRONMENT "$PYTHON" -B "$RUN" server selftest --address "http://127.0.0.1:$PORT"; then
-    [ "$UPDATE" = 1 ] && rollback
+    rollback
     fail "the self-test failed; see the lines above"
   fi
 fi
 trap - ERR
 # Keep the version that runs and the one before it, and the packages and FFmpeg they use.
-for old in "$HOME_DIR"/versions/*; do
-  name="versions/$(basename "$old")"
-  [ "$name" = "versions/$FOLDER" ] || [ "$name" = "$PREVIOUS" ] || rm -rf "$old"
-done
+if [ "$PREVIOUS" != "versions/$FOLDER" ]; then
+  for old in "$HOME_DIR"/versions/*; do
+    name="versions/$(basename "$old")"
+    [ "$name" = "versions/$FOLDER" ] || [ "$name" = "$PREVIOUS" ] || rm -rf "$old"
+  done
+fi
 for kind in venvs ffmpeg; do
   for old in "$HOME_DIR/$kind"/*; do
     [ -e "$old" ] || continue

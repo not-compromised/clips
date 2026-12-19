@@ -745,5 +745,80 @@ class CheckNowOnTheServer(Pair):
         self.assertEqual(ran, [["systemctl", "--user", "start", "--no-block", "clips-watch.service"]])
 
 
+class SwitchingBack(Pair):
+    """Found in review round 2."""
+
+    def test_a_short_that_never_arrived_is_made_here_once_this_pc_is_chosen(self):
+        self.choose("server")
+        self.twitch = [clip(1)]
+        self.server_checks()
+
+        def damaged(*a, **kw):
+            raise serverlink.Damaged()
+
+        real = serverlink.take_short
+        self.stub(serverlink, take_short=damaged)
+        self.pc_checks()
+        self.stub(serverlink, take_short=real)
+        self.assertEqual(self.pc_keys(), {})
+        self.assertEqual(serverlink.choose(serverlink.pc_paths(), "pc"), {"ok": True})
+        self.pc_checks()
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+        self.choose("server")
+        self.pc_checks()
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+
+    def test_choosing_my_server_again_tells_it_at_once(self):
+        self.choose("server")
+        self.pc_checks()
+        serverlink.choose(serverlink.pc_paths(), "pc")
+        self.assertEqual(serverlink.choose(serverlink.pc_paths(), "server"), {"ok": True})
+        self.twitch = [clip(1)]
+        self.server_checks()
+        self.assertEqual([m[0] for m in self.makes], ["server"])
+
+    def test_check_now_tells_the_server_before_asking_it_to_check(self):
+        self.choose("server")
+        self.pc_checks()
+        serverlink.choose(serverlink.pc_paths(), "pc")
+        self.choose("server")
+        self.twitch = [clip(1)]
+        self.stub(server, check_now=lambda place: (self.server_checks(), {"started": True})[-1])
+        self.pc_checks(ask=True)
+        self.assertEqual([m[0] for m in self.makes], ["server"])
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+        self.assertFalse(any("waiting" in w for w in serverlink.summary(serverlink.pc_paths())["warnings"]))
+
+    def test_a_make_in_the_window_that_died_is_not_reported_as_had(self):
+        old = (START - dt.timedelta(hours=2)).isoformat()
+        fresh = (START - dt.timedelta(minutes=5)).isoformat()
+        shorts.save_seen({"Died": {"making": True, "at": old}, "Going": {"making": True, "at": fresh}})
+        self.assertEqual(serverlink.keys_here(serverlink.pc_paths()), {"Going"})
+
+    def test_a_full_disk_here_is_not_the_server_being_away(self):
+        self.twitch = [clip(1)]
+        self.server_checks()
+        (sha, e), = server.refresh(server.Place(self.srv_state, self.srv_out)).items()
+        real = open
+
+        class Full:
+            def __init__(self, path, mode):
+                self.f = real(path, mode)
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+            def close(self):
+                self.f.close()
+
+        serverlink.open = Full
+        self.addCleanup(delattr, serverlink, "open")
+        dest = os.path.join(self.tmp.name, "x.part.mp4")
+        with self.assertRaises(OSError) as caught:
+            serverlink.Server(self.line).fetch(f"/v1/shorts/{sha}/video", e["size"], sha, dest)
+        self.assertNotIsInstance(caught.exception, serverlink.Unreachable)
+        self.assertFalse(os.path.exists(dest))
+
+
 if __name__ == "__main__":
     unittest.main()

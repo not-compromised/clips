@@ -51,7 +51,9 @@ const myStyle = (() => {
     const it = list.find(x => x.name === previewOf);
     const p = st.preview && st.preview.short === previewOf ? st.preview : null;
     const stale = p && !same(p.values, draft);
-    const running = (S.jobs || []).find(j => j.key === "style preview" && j.state === "running");
+    const last = (S.jobs || []).filter(j => j.key === "style preview").pop();
+    const running = last && last.state === "running" ? last : null;
+    const failed = last && last.state === "failed" ? last : null;
     return `<h3>See it on one of your shorts</h3>
       <div class="ms-row"><select data-ms-short aria-label="Short to try your style on">${list.slice(0, 30).map(x =>
         `<option value="${esc(x.name)}" ${x.name === previewOf ? "selected" : ""}>${esc(x.id ? x.id + " · " : "")}${esc(x.info.title || x.info.game || x.name)}</option>`).join("")}</select>
@@ -59,7 +61,7 @@ const myStyle = (() => {
       <p>The short is made again with the settings on the left, next to it as it is now. Nothing is saved, and your short stays as it is. It takes as long as making a short.</p>
       <div class="ms-film"><figure><figcaption><b>Before</b>As it is</figcaption><video controls playsinline preload="metadata" src="${esc(it.file)}"></video></figure>
         <figure><figcaption><b>After</b>With these settings</figcaption>${p ? `<video controls playsinline preload="metadata" src="${esc(p.file)}"></video>`
-          : `<div class="ms-empty">${running ? esc(running.line) : "Press Show before and after."}</div>`}</figure></div>
+          : `<div class="ms-empty">${running ? esc(running.line) : failed ? esc(failed.line) : "Press Show before and after."}</div>`}</figure></div>
       ${stale ? `<p class="ms-alert">You changed settings after this preview was made. Make it again to see them.</p>` : ""}`;
   }
 

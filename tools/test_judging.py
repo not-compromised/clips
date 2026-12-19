@@ -286,6 +286,12 @@ class MyStyle(unittest.TestCase):
         self.page.wait_for_function("saved.length === 2")
         self.assertEqual(self.page.evaluate("saved[1]"), [{"opening": "Never"}, 4])
 
+    def test_a_preview_that_failed_says_why_in_the_panel(self):
+        self.page.evaluate("""() => { S.jobs = [{key: "style preview", state: "failed", line: "It didn't work: Try again when Twitch confirms you are offline."}];
+          document.querySelector("#mystyle").close(); }""")
+        self.page.click("#styleBtn")
+        self.assertIn("Twitch confirms you are offline", self.page.inner_text(".ms-empty"))
+
     def test_at_least_one_look_stays_ticked(self):
         for look in ("Shadow", "Stack", "Outline", "Slam", "Fill"):
             self.page.uncheck(f'[data-key="title_looks"][data-item="{look}"]')

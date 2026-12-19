@@ -36,11 +36,17 @@ class ToolsStart(unittest.TestCase):
 
 
 class OneCheckAtATime(Stubbed):
+    def running_check(self):
+        check = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "shorts.py", "watch"])
+        self.addCleanup(check.wait)
+        self.addCleanup(check.kill)
+        return check.pid
+
     def test_a_running_check_holds_the_lock_and_a_finished_one_does_not(self):
         # Found 2026-12-18: the lock check called Windows and raised on Linux, so every check failed.
         os.makedirs(shorts.STATE, exist_ok=True)
         with open(shorts.LOCK, "w") as f:
-            f.write(str(os.getpid()))
+            f.write(str(self.running_check()))
         self.assertTrue(shorts.checking())
         self.assertFalse(shorts.take_lock())
         done = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -50,10 +56,23 @@ class OneCheckAtATime(Stubbed):
         self.assertFalse(shorts.checking())
         self.assertTrue(shorts.take_lock())
 
+    @POSIX
+    def test_a_lock_left_by_a_killed_check_does_not_stop_the_next(self):
+        # Found in review 2026-12-18: a check killed for lack of memory leaves its lock. In a container
+        # the next run can get the same process id, or another program can, and every check was skipped.
+        os.makedirs(shorts.STATE, exist_ok=True)
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        for pid in (os.getpid(), other.pid):
+            with open(shorts.LOCK, "w") as f:
+                f.write(str(pid))
+            self.assertFalse(shorts.checking())
+
     def test_watch_once_skips_while_another_check_runs(self):
         os.makedirs(shorts.STATE, exist_ok=True)
         with open(shorts.LOCK, "w") as f:
-            f.write(str(os.getpid()))
+            f.write(str(self.running_check()))
         asked = []
         self.stub(shorts, recent_clips=lambda days=7: asked.append(days) or [], is_live=lambda: False,
                   set_priority=lambda level: None)
@@ -81,6 +100,18 @@ class Niceness(unittest.TestCase):
 
     def test_after_live_it_stays_lowest(self):
         self.assertEqual(self.child("LOWEST", "BELOW_NORMAL"), 19)
+
+    def test_threads_already_running_get_the_lowest_too(self):
+        # Found in review 2026-12-18: on Linux niceness belongs to each thread, so only the calling
+        # thread was lowered and the speech and picture libraries' worker threads were not.
+        code = ("import os, sys, threading, time; sys.path.insert(0, %r); import shorts\n"
+                "ready, done = threading.Event(), threading.Event()\n"
+                "def work():\n    ready.set(); done.wait(); print(os.getpriority(os.PRIO_PROCESS, 0))\n"
+                "t = threading.Thread(target=work); t.start(); ready.wait()\n"
+                "shorts.set_priority(shorts.LOWEST); done.set(); t.join()") % HERE
+        env = dict(os.environ, CLIPS_DATA=tempfile.mkdtemp())
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+        self.assertEqual(int(out.stdout.strip().splitlines()[-1]), 19)
 
 
 class FakeFfmpeg:
@@ -180,6 +211,7 @@ class GameVoicesOnLinux(Stubbed):
 
     def test_without_a_reader_the_log_and_the_txt_say_so(self):
         self.stub(gametext, OCR_MODEL=os.path.join(self.tmp.name, "missing.onnx"))
+        self.stub(shorts, WINDOWS=False)
 
         def fake_render(src, ass, cam, out, start=0.0, end=None, plan=None):
             open(out, "w").close()
@@ -232,6 +264,11 @@ class Folders(unittest.TestCase):
         where = tempfile.mkdtemp()
         data, out, _ = self.folders(CLIPS_DATA=where)
         self.assertEqual((data, out), (where, os.path.join(where, "shorts to post")))
+
+    def test_a_relative_clips_data_is_taken_from_where_it_starts(self):
+        # Found in review 2026-12-18: work files named relative to it were looked for inside the work folder.
+        data, _, _ = self.folders(CLIPS_DATA="data")
+        self.assertEqual(data, os.path.join(os.getcwd(), "data"))
 
 
 class Headroom(unittest.TestCase):

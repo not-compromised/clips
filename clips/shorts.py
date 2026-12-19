@@ -47,8 +47,8 @@ if WINDOWS or INSTALLED:  # the installed Clips is the Windows one
     OUT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "shorts to post")
     DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "Clips data") if INSTALLED else HERE
 else:  # the engine on a Linux server (decisions/2026-12-18-engine-runs-on-linux.md)
-    DATA = os.environ.get("CLIPS_DATA") or os.path.join(
-        os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "clips")
+    DATA = os.path.abspath(os.environ.get("CLIPS_DATA") or os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "clips"))
     OUT_DIR = os.path.join(DATA, "shorts to post")
 WORK = os.path.join(DATA, "work")
 STATE = os.path.join(DATA, "state")
@@ -177,10 +177,10 @@ def tool(name):
     found = shutil.which(name)
     if found:
         return found
-    beside = os.path.join(os.path.dirname(sys.executable), exe)  # yt-dlp installed into the engine's own Python
-    if os.path.isfile(beside):
-        return beside
     if not WINDOWS:
+        beside = os.path.join(os.path.dirname(sys.executable), exe)  # yt-dlp installed into the engine's own Python
+        if os.path.isfile(beside):
+            return beside
         raise RuntimeError(f"{name} is not installed")
     # Scheduled tasks may start without the winget folders on PATH.
     pkgs = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages")
@@ -217,14 +217,22 @@ def set_priority(level):
 
 
 def set_niceness(wanted):
-    """Off Windows: nice 10 or 19. A process may not raise its own priority again, so after a live
-    stretch at 19 it stays at 19 until it ends; that only ever errs towards leaving the computer alone."""
+    """Off Windows: nice 10 or 19, for every thread (on Linux each thread has its own). A process may
+    not raise its own priority again, so after a live stretch at 19 it stays at 19 until it ends; that
+    only ever errs towards leaving the computer alone."""
     try:
-        now = os.getpriority(os.PRIO_PROCESS, 0)
-        if wanted > now:
-            os.setpriority(os.PRIO_PROCESS, 0, wanted)
-    except OSError as e:
-        log(f"could not set the priority ({e})")
+        threads = [int(t) for t in os.listdir("/proc/self/task")]
+    except OSError:
+        threads = [0]
+    for thread in threads:
+        try:
+            if wanted > os.getpriority(os.PRIO_PROCESS, thread):
+                os.setpriority(os.PRIO_PROCESS, thread, wanted)
+        except ProcessLookupError:
+            pass
+        except OSError as e:
+            log(f"could not set the priority ({e})")
+            return
 
 
 def lower_priority():
@@ -1374,6 +1382,9 @@ def without_game_voices(video, words, notes=None):
     try:
         screen = gametext.read_screen_text(video)
     except Exception as e:  # without the reader, caption everything and say so
+        if WINDOWS:
+            log(f"  could not read the game's subtitles ({e.__class__.__name__}): game voices not left out")
+            return words, []
         log(f"  WARNING: could not read the game's subtitles ({e.__class__.__name__}: {str(e)[:200]}): "
             "game voices NOT left out of the captions")
         if notes is not None:
@@ -1570,16 +1581,15 @@ def mark_seen(slug, entry):
 
 
 def alive(pid):
-    """Off Windows: whether a process with this id is running."""
-    if pid <= 0:
+    """Off Windows: whether another check is running as this process id. A killed check leaves its lock,
+    and the id can come round again for this run or another program."""
+    if pid <= 0 or pid == os.getpid():
         return False
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"shorts.py" in f.read()
+    except OSError:
         return False
-    except PermissionError:
-        return True
-    return True
 
 
 def checking():

@@ -8,9 +8,9 @@ The owner decided to make first cuts on a small always-on Linux server, so makin
 ## What differs off Windows
 
 - **Starting tools.** The Windows-only "no console window" flag is 0 off Windows, so FFmpeg and yt-dlp start.
-- **One check at a time.** The check lock asks the system whether the process in `running.lock` is still alive (`kill 0`), as Windows' process handle does.
-- **Priority.** Windows' "below normal" and "lowest" become niceness 10 and 19, with the same meaning: lowest while live or when Twitch can't be asked. A process may not make itself less nice again, so a run that went to 19 stays at 19 until it ends. That only errs towards leaving the server alone. Tools started inherit it.
-- **Folders.** Data (state, work files, speech models) goes in `$CLIPS_DATA`, or else `~/.local/share/clips`, and finished shorts in its `shorts to post` folder, so one folder holds everything a server makes and a code update never touches it. A server has no desktop `Videos` folder. `--out` and `--out-dir` work as before. The installed (Windows) Clips keeps `%LOCALAPPDATA%`.
+- **One check at a time.** The check lock counts the process in `running.lock` as a running check only when it is another process whose command line has `shorts.py`. A check killed for lack of memory leaves its lock behind, and in a container the next run can get the same process id; a plain "is it alive" check would then skip every check from then on (found in review).
+- **Priority.** Windows' "below normal" and "lowest" become niceness 10 and 19, with the same meaning: lowest while live or when Twitch can't be asked. On Linux each thread has its own niceness, so every thread of the process is set, not just the one asking: the speech and picture libraries start their worker threads before that (found in review). A process may not make itself less nice again, so a run that went to 19 stays at 19 until it ends. That only errs towards leaving the server alone. Tools started inherit it.
+- **Folders.** Data (state, work files, speech models) goes in `$CLIPS_DATA`, or else `~/.local/share/clips`, and finished shorts in its `shorts to post` folder, so one folder holds everything a server makes and a code update never touches it. A server has no desktop `Videos` folder. A relative `CLIPS_DATA` is taken from the folder the engine starts in. `--out` and `--out-dir` work as before. The installed (Windows) Clips keeps `%LOCALAPPDATA%`.
 - **Speech-to-text threads.** Four on Windows, as before: the game needs the rest of the gaming PC. Off Windows, one per core the process may use (logical processors halved, within a container's CPU limit), at least four. Measured on the server (8 cores, 16 threads) with large-v3 on a 30 s clip: 4 threads 125 s, 8 threads 88 s, 16 threads 168 s. Using every logical processor is slower than one per core.
 - **Encoder.** NVENC is tried only on Windows or when NVIDIA's driver is present (`/dev/nvidiactl`). Otherwise the short goes straight to x264, with no failed attempt and nothing in the log.
 - **Headroom** (Balanced editing while live) reads `/proc/stat` twice half a second apart and `MemAvailable`, and also the container's memory limit when there is one. It had always answered "no headroom" off Windows.
@@ -30,7 +30,7 @@ It reads only one line at a time, so the program finds the lines itself. Subtitl
 
 Checked on 16 GTA V and GTA VI clips of the channel: it reads every printed game line in them, about 5 s a clip.
 
-If there is no reader (onnxruntime or the model missing), the engine never skips quietly: the log says `WARNING: could not read the game's subtitles ... game voices NOT left out of the captions`, and the short's `.txt` says `Game voices: NOT left out`.
+If there is no reader (onnxruntime or the model missing), the engine never skips quietly off Windows: the log says `WARNING: could not read the game's subtitles ... game voices NOT left out of the captions`, and the short's `.txt` says `Game voices: NOT left out`. On Windows the log line is as before.
 
 Turned down:
 - Tesseract: needs a system package.

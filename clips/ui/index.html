@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="cuts.css">
 <link rel="stylesheet" href="mystyle.css">
+<link rel="stylesheet" href="ww.css">
 </head>
 <body>
 <header>
@@ -30,10 +31,11 @@
 
 <main>
   <aside>
-    <nav class="tabs" role="tablist" aria-label="The three steps a short goes through">
+    <nav class="tabs" role="tablist" aria-label="The three steps a short goes through, and what's working">
       <button class="tab" role="tab" data-tab="todo"><span class="step">1</span>To judge <span class="count" id="nTodo">0</span></button>
       <button class="tab" role="tab" data-tab="judged"><span class="step">2</span>Judged <span class="count" id="nJudged">0</span></button>
       <button class="tab" role="tab" data-tab="posted"><span class="step">3</span>Posted <span class="count" id="nPosted">0</span></button>
+      <button class="tab wwtab" role="tab" data-tab="ww">What's working</button>
     </nav>
     <div class="listhead" id="listhead"></div>
     <ul class="list" id="list"></ul>
@@ -64,6 +66,7 @@
   <section class="panel" id="panel" aria-label="This short"></section>
 
   <div class="blank" id="blank"></div>
+  <section class="ww" id="ww" aria-label="What's working"></section>
 </main>
 
 <div class="activity" id="activity" hidden></div>
@@ -75,6 +78,7 @@
 </div>
 <script src="panel.js"></script>
 <script src="app.js"></script>
+<script src="ww.js"></script>
 <dialog id="cuts" aria-labelledby="cutTitle"></dialog>
 <script src="cuts.js"></script>
 <dialog id="mystyle" aria-labelledby="msTitle"></dialog>

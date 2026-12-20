@@ -56,6 +56,8 @@ ASSETS = os.path.join(HERE, "assets")
 MODELS = os.path.join(DATA, "models")
 OLD_COPY = os.path.join(os.path.expanduser("~"), "apps", "clips")  # where tools/release-clips.ps1 put Clips
 SEEN = os.path.join(STATE, "seen.json")
+ELSEWHERE = os.path.join(STATE, "made-elsewhere.json")  # clips the other side (the PC or the server) has a short of
+SERVER = os.environ.get("CLIPS_ROLE") == "server"  # the Clips server (decisions/2026-12-18-clips-server.md)
 LOG = os.path.join(STATE, "log.txt")
 LOCK = os.path.join(STATE, "running.lock")
 WHISPER_MODEL = "large-v3-turbo"  # long recordings: scanned quickly for moments worth a short
@@ -280,12 +282,15 @@ def unique_path(folder, base, ext):
 
 def read_txt(path):
     """What the .txt beside a short says about it."""
-    info = {}
     try:
         with open(path, encoding="utf-8") as f:
-            text = f.read()
+            return txt_info(f.read())
     except OSError:
-        return info
+        return {}
+
+
+def txt_info(text):
+    info = {}
     for key, field in (("Title", "title"), ("Game", "game"), ("Twitch clip", "url"), ("Said in it", "said"),
                        ("Source file", "source"), ("Moment", "moment"), ("Trimmed", "trimmed"),
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
@@ -1580,6 +1585,32 @@ def mark_seen(slug, entry):
     save_seen(seen)
 
 
+def load_elsewhere():
+    """{clip key: when it was heard of} for clips the other side has a short of; the watcher leaves them be."""
+    try:
+        with open(ELSEWHERE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def making(entry=None):
+    """What the server is making now, for its status; nothing on the PC."""
+    if not SERVER:
+        return
+    path = os.path.join(STATE, "making.json")
+    if entry:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(entry, f)
+        os.replace(path + ".tmp", path)
+    else:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def alive(pid):
     """Off Windows: whether another check is running as this process id. A killed check leaves its lock,
     and the id can come round again for this run or another program."""
@@ -1592,10 +1623,10 @@ def alive(pid):
         return False
 
 
-def checking():
+def checking(lock=None):
     """True while a check of Twitch (the watcher's or Check now) is running."""
     try:
-        with open(LOCK) as f:
+        with open(lock or LOCK) as f:
             pid = int(f.read().strip() or 0)
         if not WINDOWS:
             return alive(pid)
@@ -1628,14 +1659,24 @@ def last_check(text):
     os.replace(tmp, os.path.join(STATE, "last.json"))
 
 
-def watch_once(days=7, quiet=False):
+def watch_once(days=7, quiet=False, ask=False):
     """One check. `quiet`: the every-minute checks while live write to the log only when there is a
-    clip to make, so the app's list of what happened isn't filled with "nothing new"."""
+    clip to make, so the app's list of what happened isn't filled with "nothing new". `ask` (Check now):
+    when the server makes new shorts, it is asked to check now and its new shorts are waited for."""
     if not take_lock():
         if not quiet:
             log("another check is still running; skipped")
         return
     try:
+        if not SERVER:
+            import serverlink
+            if serverlink.on_server(quiet, ask) == "server":
+                if match_priority_to_stream() == "offline":
+                    try:
+                        compare.recover(sys.modules[__name__])
+                    except (OSError, ValueError) as exc:
+                        log(f"  Offline comparison unavailable ({type(exc).__name__}).")
+                return
         stream = match_priority_to_stream()
         if stream != "offline" and not quiet:
             why = "live on Twitch" if stream == "live" else "could not ask Twitch whether you're live"
@@ -1645,9 +1686,19 @@ def watch_once(days=7, quiet=False):
                 compare.recover(sys.modules[__name__])
             except (OSError, ValueError) as exc:
                 log(f"  Offline comparison unavailable ({type(exc).__name__}). Continuing the Twitch check.")
+        if SERVER:
+            import server
+            why = server.waiting_for_pc(server.Place())
+            if why:
+                if not quiet:
+                    log(why)
+                last_check(why)
+                return
         clips = recent_clips(days)
 
         def wanted(c, seen):
+            if c["slug"] in load_elsewhere():
+                return False
             e = seen.get(c["slug"])
             if e is None:
                 return True
@@ -1683,6 +1734,14 @@ def watch_once(days=7, quiet=False):
             if not wanted(c, seen):
                 continue
             entry = seen.get(c["slug"], {})
+            if SERVER:
+                import server
+                free, enough = server.memory()
+                if not enough:
+                    why = server.memory_refusal(free)
+                    log(f"  {why}")
+                    last_check(why)
+                    return
             try:
                 details = clip_details(c["slug"])
                 info = {
@@ -1693,9 +1752,11 @@ def watch_once(days=7, quiet=False):
                 }
                 title = c["title"] if clip_is_named(c["title"], titles, stream_title) else None
                 log(f"making: {c['title']!r} ({c['slug']})")
+                making({"key": c["slug"], "title": c["title"], "since": dt.datetime.now().isoformat(timespec="seconds")})
                 src = download(c["url"], c["slug"])
                 try:
-                    out = make_short(src, title, info, **({"quick": True} if compare.light(STATE, now) else {}))
+                    light = not SERVER and compare.light(STATE, now)
+                    out = make_short(src, title, info, **({"quick": True} if light else {}))
                 finally:
                     os.remove(src)
                 mark_seen(c["slug"], {"done": out, "at": dt.datetime.now().isoformat(timespec="seconds")})
@@ -1717,6 +1778,7 @@ def watch_once(days=7, quiet=False):
         parts += [f"{failed} failed"] if failed else []
         last_check(", ".join(parts) + while_live)
     finally:
+        making()
         try:
             os.remove(LOCK)
         except OSError:
@@ -2409,11 +2471,15 @@ def main():
                    add_help=False)
     if sys.argv[1:2] == ["style"]:
         sys.exit(style.cli(sys.argv[2:], style.path_in(STATE)))
+    sub.add_parser("server", help="the Clips server: server serve | update | selftest | line", add_help=False)
+    if sys.argv[1:2] == ["server"]:
+        import server
+        sys.exit(server.cli(sys.argv[2:]))
     a = ap.parse_args()
     if a.cmd == "watch":
         if a.once:
             try:
-                watch_once(a.days)
+                watch_once(a.days, ask=True)
             except Exception as e:
                 log(f"check failed: {e}")
                 sys.exit(1)

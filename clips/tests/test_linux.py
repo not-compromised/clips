@@ -3,6 +3,7 @@ Same rules as test_clips.py: no internet, no FFmpeg, no speech model, no window.
 import os
 import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from unittest import mock
@@ -40,6 +41,11 @@ class OneCheckAtATime(Stubbed):
         check = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "shorts.py", "watch"])
         self.addCleanup(check.wait)
         self.addCleanup(check.kill)
+        for _ in range(500 if os.path.isdir("/proc") else 0):  # until the child has started Python
+            with open(f"/proc/{check.pid}/cmdline", "rb") as f:
+                if b"shorts.py" in f.read():
+                    break
+            time.sleep(0.01)
         return check.pid
 
     def test_a_running_check_holds_the_lock_and_a_finished_one_does_not(self):

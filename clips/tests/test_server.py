@@ -842,5 +842,43 @@ class SwitchingBack(Pair):
         self.assertFalse(os.path.exists(dest))
 
 
+class WhatsWorkingCounts(Pair):
+    """What's working's "Where are your shorts?" counts every clip the server found, as it does the PC's own."""
+
+    def test_clips_the_server_made_skipped_or_gave_up_on_are_counted_on_the_page(self):
+        self.stub(serverlink, saved_line=self.saved[(serverlink, "saved_line")])
+        trial = os.path.join(self.tmp.name, "trial")
+        os.makedirs(trial)
+        for name in ("SCORES", "OLD_SCORES", "DROPS", "REEDITS", "IDS", "TRIAL", "STYLE"):
+            self.saved.setdefault((app, name), getattr(app, name))
+        self.saved.setdefault((shorts, "OUT_DIR"), shorts.OUT_DIR)
+        app.use_folder(trial)
+        self.stub(app, thumb_for=lambda path, name, stamp: ("", 0), task_state=lambda: {"exists": False, "on": True})
+        self.addCleanup(serverlink._memory.clear)
+        api = app.Api()
+        self.assertTrue(api.connect_server(self.line)["ok"])
+        self.twitch = [clip(1), clip(2), clip(3)]
+        real = self.fake_make
+
+        def make(src, title=None, info=None, **kw):
+            if shorts.clip_slug(info["url"]) == clip(2)["slug"]:
+                raise shorts.SkipClip("Twitch's subtitles")
+            return real(src, title, info, **kw)
+
+        self.stub(shorts, make_short=make)
+        with self.as_server():
+            shorts.save_seen({clip(3)["slug"]: {"failed": "boom", "tries": shorts.MAX_TRIES,
+                                                "at": dt.datetime.now().isoformat(timespec="seconds")}})
+        self.server_checks()
+        job = api.check_now()
+        for _ in range(200):
+            if app._jobs[job["job"]]["state"] != "running":
+                break
+            threading.Event().wait(0.05)
+        where = api.whats_working()["where"]
+        self.assertEqual((where["found"], where["made"], where["skipped"], where["failed"], where["todo"]), (3, 1, 1, 1, 1))
+        self.assertNotIn(clip(3)["slug"], serverlink.shorts_elsewhere(app.link_paths()))
+
+
 if __name__ == "__main__":
     unittest.main()

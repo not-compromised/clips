@@ -277,13 +277,16 @@ def listed(book):
 
 
 def made(place):
-    """{clip key: "done" | "skipped"} for every clip this server made or chose not to make."""
+    """{clip key: "done" | "skipped" | "failed"} for every clip this server made, chose not to make, or
+    gave up on after its last try."""
     out = {}
     for key, e in read_json(place.file("seen.json"), {}).items():
         if e.get("done"):
             out[key] = "done"
         elif e.get("skipped"):
             out[key] = "skipped"
+        elif e.get("failed") and e.get("tries", 0) >= shorts.MAX_TRIES:
+            out[key] = "failed"
     return out
 
 

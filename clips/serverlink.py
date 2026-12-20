@@ -336,8 +336,19 @@ def contact(paths, line, pc_version="", ask=False):
     answer = server.call("POST", "/v1/sync", report(paths, have, pc_version, "server"))
     made = answer.get("made") if isinstance(answer.get("made"), dict) else {}
     elsewhere = shorts_elsewhere(paths)
-    for key in made:
-        if isinstance(key, str) and KEY.fullmatch(key) and key not in have and key not in elsewhere:
+    seen = read_json(paths.seen, {})
+    for key, what in made.items():
+        if not (isinstance(key, str) and KEY.fullmatch(key)) or key in have:
+            continue
+        if what == "skipped" and key not in seen:
+            mark_have(paths, key, {"skipped": "Twitch's subtitles (your server left it as it is)", "from_server": True,
+                                   "at": now().isoformat()})
+        if what == "failed":
+            if key not in seen:
+                mark_have(paths, key, {"failed": "your server couldn't make it", "tries": 0, "from_server": True,
+                                       "at": now().isoformat()})
+            continue
+        if key not in elsewhere:
             elsewhere[key] = now().isoformat()
     write_json(paths.elsewhere, elsewhere)
     listed = answer.get("shorts") if isinstance(answer.get("shorts"), list) else []

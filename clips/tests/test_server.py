@@ -880,5 +880,21 @@ class WhatsWorkingCounts(Pair):
         self.assertNotIn(clip(3)["slug"], serverlink.shorts_elsewhere(app.link_paths()))
 
 
+    def test_a_clip_the_server_gave_up_on_is_made_here_under_this_pc(self):
+        self.choose("server")
+        self.twitch = [clip(1)]
+        with self.as_server():
+            shorts.save_seen({clip(1)["slug"]: {"failed": "boom", "tries": shorts.MAX_TRIES,
+                                                "at": dt.datetime.now().isoformat(timespec="seconds")}})
+        self.pc_checks()
+        self.assertEqual(self.makes, [])
+        serverlink.choose(serverlink.pc_paths(), "pc")
+        self.clock += shorts.RETRY_AFTER
+        self.stub(shorts, RETRY_AFTER=dt.timedelta(0))
+        self.pc_checks()
+        self.assertEqual([m[:2] for m in self.makes], [("pc", clip(1)["slug"])])
+        self.assertEqual(self.pc_keys(), {clip(1)["slug"]: 1})
+
+
 if __name__ == "__main__":
     unittest.main()

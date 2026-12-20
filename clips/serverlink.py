@@ -341,7 +341,7 @@ def contact(paths, line, pc_version="", ask=False):
         if not (isinstance(key, str) and KEY.fullmatch(key)) or key in have:
             continue
         if what == "skipped" and key not in seen:
-            mark_have(paths, key, {"skipped": "Twitch's subtitles (your server left it as it is)", "from_server": True,
+            mark_have(paths, key, {"skipped": "your server left it as it is", "from_server": True,
                                    "at": now().isoformat()})
         if what == "failed":
             if key not in seen:

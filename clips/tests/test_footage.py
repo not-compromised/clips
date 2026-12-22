@@ -366,6 +366,40 @@ class OnlyTheKeptPartIsWorkedOn(Stubbed):
         self.assertTrue(src.endswith("clip.mp4"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "stream.mp4")))
 
+    def test_a_new_version_hears_and_zooms_only_in_the_parts_it_shows(self):
+        # Review finding, round 2: a re-edit heard the whole stream, and strong reactions in the minute
+        # before the clip used up the zooms, which were then dropped as not shown.
+        asked = {"subtitles": 0}
+
+        def hear(p, audio=None, **kw):
+            asked["seconds"] = len(audio) / RATE
+            return [{"start": 1.0, "end": 1.5, "raw": "word"}]
+
+        def zooms(src, start, end, words, cam, tune=None):
+            asked["zooms"] = (start, end, [w["start"] for w in words])
+            return []
+
+        self.stub(shorts, build_ass=lambda *a, **k: "", join_pieces=lambda s, p: os.path.join(self.tmp.name, "j.mp4"),
+                  render=lambda *a, **k: open(a[3], "w").close(), probe=lambda p: (1920, 1080, 136.0),
+                  sound_track=lambda *a: None, decode_audio=lambda p: np.zeros(136 * RATE, np.float32),
+                  transcribe=hear, find_emphasis=zooms,
+                  without_game_voices=lambda v, words, notes=None, window=None: asked.update(read=window) or (words, []))
+        self.stub(shorts.camfind, find_cam=lambda s, window=None: {"crop": (0, 0, 10, 10), "face": (1, 1, 2, 2)},
+                  has_live_captions=lambda s: asked.update(subtitles=asked["subtitles"] + 1) or False)
+        os.makedirs(shorts.WORK, exist_ok=True)
+        place = {"video": "7", "a": 100.0, "b": 236.0, "cs": 68.0, "ce": 98.0}
+        info = {"url": "https://clips.twitch.tv/Abc-123", "footage": shorts.footage_text(place, (44.0, 104.0))}
+        shorts.make_version("src.mp4", {"keep": [[50, 70], [80, 104]]}, info, "PoE.mp4", 2, out_dir=self.out)
+        self.assertAlmostEqual(asked["seconds"], 54.0, delta=0.01)  # 50 to 104 s, not all 136 s
+        self.assertEqual(asked["read"], (50, 104))
+        self.assertEqual(asked["zooms"], (50, 104, [1.0]))  # heard at 51 s: 1 s into the part looked at
+        self.assertEqual(asked["subtitles"], 0)  # the clip itself was checked when it was fetched
+
+    def test_a_plan_that_keeps_nothing_named_keeps_what_the_first_cut_kept(self):
+        # Review finding, round 2: without `keep`, a version showed all 136 s, the dull minute before the clip too.
+        self.assertEqual(shorts.plan_pieces({}, 136.0, (44.0, 104.4)), [[44.0, 104.4]])
+        self.assertEqual(shorts.plan_pieces({}, 30.0), [[0.0, 30.0]])  # a clip alone: the whole clip, as before
+
     def empty(self, name):
         path = os.path.join(self.tmp.name, name)
         open(path, "w").close()

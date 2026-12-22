@@ -2251,9 +2251,10 @@ def source_of(info, out=None):
     return src
 
 
-def plan_pieces(plan, duration):
+def plan_pieces(plan, duration, whole=None):
     """The parts of the clip in the order they are shown: the hook, then what is kept. Checked, so a
-    plan that would make something broken is refused before anything is made."""
+    plan that would make something broken is refused before anything is made. whole: what a plan with
+    no `keep` keeps; for a short from the stream around its clip, what the first cut kept."""
     def piece(p, what):
         try:
             a, b = float(p[0]), float(p[1])
@@ -2263,7 +2264,7 @@ def plan_pieces(plan, duration):
         if b - a < PIECE_MIN:
             raise ValueError(f"{what} is too short or outside the clip ({p[0]}-{p[1]} s of {duration:.1f} s)")
         return [round(a, 3), round(b, 3)]
-    keep = [piece(p, "a kept part") for p in (plan.get("keep") or [[0, duration]])]
+    keep = [piece(p, "a kept part") for p in (plan.get("keep") or [list(whole or (0, duration))])]
     for x, y in zip(keep, keep[1:]):
         if y[0] < x[1] - 0.01:
             raise ValueError("the kept parts must be in order and must not overlap")
@@ -2333,9 +2334,15 @@ def plan_words(plan):
     return words
 
 
-def caption_words(src, language="en"):
-    """The words the program captions: everything heard, less what the game says (decision 0010)."""
-    return without_game_voices(src, transcribe(src, language=language))[0]
+def caption_words(src, language="en", window=None):
+    """The words the program captions: everything heard, less what the game says (decision 0010).
+    window: (start, end) seconds of src, so a long stretch of stream is heard only where it is used."""
+    if not window:
+        return without_game_voices(src, transcribe(src, language=language))[0]
+    a, b = window
+    heard = transcribe(src, decode_audio(src)[int(a * 16000):int(b * 16000)], language=language)
+    heard = [dict(w, start=w["start"] + a, end=w["end"] + a) for w in heard]
+    return without_game_voices(src, heard, window=window)[0]
 
 
 def write_words(video, out_path):
@@ -2566,9 +2573,11 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     width, height, duration = probe(src)
     if height > width:
         raise SkipClip("it's a vertical (portrait) copy")
-    if camfind.has_live_captions(src):
+    # Stream around a clip was let in only after the clip itself showed no Twitch subtitles.
+    if not footage_of(info) and camfind.has_live_captions(src):
         raise SkipClip("it has Twitch's subtitles in it")
-    pieces = plan_pieces(plan, duration)
+    # Without `keep`, a version of a short from the stream keeps what the first cut kept, not all of it.
+    pieces = plan_pieces(plan, duration, footage_kept(info) if footage_of(info) else None)
     title = plan_title(plan, info)
     # A new version keeps the style its short was made with; the plan's own choices win over it.
     revision, values = style.of_short(info)
@@ -2580,7 +2589,11 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     found = camfind.find_cam(src, window=shown_part) if shown_part else camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
-    words = plan_words(plan) if plan.get("words") is not None else caption_words(src, tune["language"])
+    if plan.get("words") is not None:
+        words = plan_words(plan)
+    else:
+        words = (caption_words(src, tune["language"], window=shown_part) if shown_part
+                 else caption_words(src, tune["language"]))
     shown = words_through(words, pieces)
     total = sum(b - a for a, b in pieces)
     log(f"  captions: version {version}{label} of {len(pieces)} part{'s' if len(pieces) != 1 else ''}, "
@@ -2589,7 +2602,9 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     moments = plan_emphasis_list(plan, duration)
     if moments is None:
         try:
-            moments = [(a, b, kind) for a, b, _, kind in find_emphasis(src, 0.0, duration, words, cam, tune)] if face else []
+            a0, b0 = shown_part or (0.0, duration)
+            near = [dict(w, start=w["start"] - a0, end=w["end"] - a0) for w in words if a0 <= w["start"] < b0]
+            moments = [(a, b, kind) for a, b, _, kind in find_emphasis(src, a0, b0, near, cam, tune)] if face else []
         except Exception as e:  # a version without them is better than none
             log(f"  could not look for big moments ({e.__class__.__name__}: {e})")
             moments = []

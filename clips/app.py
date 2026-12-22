@@ -111,12 +111,23 @@ def my_style_args(snapshot=None):
 
 def edit_args(info):
     """The choices a remake keeps: this short's opening, caption font, look and the style it was made
-    with (a short from before My style keeps the built-in one)."""
+    with (a short from before My style keeps the built-in one), and the footage it was made from, so
+    its times (a chosen opening) still point at the same moments."""
     font = info.get("caption_font")
     look = shorts.parse_look(info.get("look"))
     revision, values = style.of_short(info)
-    return (opening_args(info.get("opening")) + (["--caption-font", shorts.caption_font(info)] if font else [])
+    return (opening_args(info.get("opening")) + footage_args(info) + (["--caption-font", shorts.caption_font(info)] if font else [])
             + (["--look", shorts.look_text(look)] if look else []) + my_style_args(style.snapshot(revision, values)))
+
+
+def footage_args(info):
+    """A Twitch clip's short is remade from the same stretch of the stream; one made from the clip alone
+    (before shorts had footage) from the clip alone again."""
+    if not info.get("url"):
+        return []
+    if shorts.footage_of(info):
+        return ["--footage", info["footage"]]
+    return ["--clip-only"]
 
 
 def opening_args(opening):
@@ -1326,7 +1337,8 @@ class Api:
         args = remake_args(dict(info, opening=None), info.get("title") or None)
         if not args:
             return {"ok": False, "error": "Choose a short that still has its Twitch link or video file."}
-        args = args[:args.index("--out")] + ["--out", folder] + (["--title", info["title"]] if info.get("title") else [])
+        args = (args[:args.index("--out")] + ["--out", folder] + footage_args(info)
+                + (["--title", info["title"]] if info.get("title") else []))
         args += (["--no-trim"] if info.get("trimmed", "").startswith("off") else []) + my_style_args(style.snapshot(0, draft))
         if not TRIAL:
             args.append("--offline-only")

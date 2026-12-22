@@ -183,6 +183,16 @@ function fontPicker(info, off) {
 
 const myStyleRevision = info => parseInt((info.my_style || "0").split(" ")[0], 10) || 0;
 
+// A short of a Twitch clip is made from the stream around the clip (shorts.fetch_clip): say what it took.
+function footageNote(info) {
+  const m = /\((\d+(?:\.\d+)?) s from before the clip, (\d+(?:\.\d+)?) s from after it\)/.exec(info.footage || "");
+  if (!m) return "";
+  const before = Number(m[1]), after = Number(m[2]);
+  const took = [before >= 0.5 ? `${Math.round(before)} s from before the clip` : "", after >= 0.5 ? `${Math.round(after)} s from after it` : ""].filter(Boolean);
+  const text = took.length ? `More of the stream, for context: ${took.join(" and ")}.` : "The stream around the clip went quiet, so the short is the clip itself.";
+  return `<div class="row"><span class="hint grow">${esc(text)}</span></div>`;
+}
+
 function fixBox(it) {
   if (it.pair || it.changes || finishing === it.key) return "";
   const info = it.info || {}, can = (info.url || info.source) && it.version === 1, busy = job(it.key);
@@ -201,6 +211,7 @@ function fixBox(it) {
     ${can && !it.sent && !it.inMyStyle ? `<div class="flabel">My style <span>remakes the short</span></div>
       <div class="row"><span class="hint grow">${myStyleRevision(info) ? "Made with an earlier version of My style." : "Made before your current My style."} Its big text, trim and teaser stay.</span>
       <button class="btn" data-act="restyle" ${off}>Remake with My style</button></div>` : ""}
+    ${it.version === 1 ? footageNote(info) : ""}
     ${trimmed(it) ? `<div class="row"><span class="hint grow">The program cut ${esc(trimmed(it))} where nothing happens.</span><button class="btn" data-act="untrim" ${off}>Put the cut back</button></div>` : ""}
     ${whole && can && !info.moment ? `<div class="row"><span class="hint grow">This one keeps the whole clip.</span><button class="btn" data-act="retrim" ${off}>Trim the dull start</button></div>` : ""}
     ${errorIn(it, "fix")}

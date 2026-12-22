@@ -8,7 +8,7 @@ How Twitch clips become vertical shorts. Facts dated when found. The program is 
 
 1. Asks Twitch whether inviserlive is live, and again before each clip. Live, or Twitch can't be asked: it works on at Windows' lowest priority. Offline: just below normal. Priority was silently not applied before 2026-11-28 (a ctypes handle cut short).
 2. Reads the channel's clips from the last 7 days. Clips already made are listed in `clips/state/seen.json` and skipped. A clip that fails gets three tries, at least 10 minutes apart (so the minute checks while live don't spend them on one short hiccup, 2026-11-29).
-3. For each new clip: downloads the 1080p horizontal clip. A clip with Twitch's subtitles in it is skipped (`camfind.has_live_captions`: a purple box with white letters near the bottom, in 2 of 40 frames). A vertical (portrait) copy is refused. Otherwise it finds the face and the edges of the cam box, writes captions with speech-to-text on this PC, leaves the game's voices out of them (decision 0010), trims a quiet start, and renders a 1080x1920 short.
+3. For each new clip (one made in the last 90 s waits for the next check): downloads the 1080p horizontal clip. A clip with Twitch's subtitles in it is skipped (`camfind.has_live_captions`: a purple box with white letters near the bottom, in 2 of 40 frames). A vertical (portrait) copy is refused. Otherwise it fetches the stream around the clip from its saved broadcast (see "More of the stream than the clip" below), finds the face and the edges of the cam box, writes captions with speech-to-text on this PC, leaves the game's voices out of them (decision 0010), trims a quiet start, and renders a 1080x1920 short.
 4. Saves the short and a `.txt` (title, game, link, who clipped it, what was said, a caption to paste) into `%USERPROFILE%\Videos\shorts to post`. Nothing is posted.
 
 `clips/shorts.py make <clip link or video file> --title "..."` makes one short. Without `--title` there is no title card. `--no-trim` keeps the whole clip; `--start` and `--end` (seconds) make one moment of a long video. `clips/shorts.py transcript <video> <out.txt>` writes what was said, with times, and the loudest seconds. The log is `state/log.txt` in the copy that runs.
@@ -122,6 +122,27 @@ The person makes most shorts while live, on the PC they game on. The window can 
 - **On the server**: `clips-server.service` (127.0.0.1:8742, token required), `clips-watch.timer` (every 15 minutes, full quality always, one short at a time, waits while less than 5 GiB of memory is available), `clips-update.timer` (newest release every 6 hours, never during a make, rolled back if its self-test fails). Shorts stay until the PC confirms them, then 7 days; one the PC never fetches, 30 days. Each version under `versions/` links to its own packages (`venvs/<hash of requirements.txt>`) and FFmpeg (`ffmpeg/<its SHA-256>`), so a rolled-back update has its old packages. Check now on the PC starts `clips-watch.service`, so restarting the service doesn't stop a make. The log is `~/.local/share/clips/state/log.txt`. `tools/server/uninstall.sh` removes it and keeps the data folder.
 - **Measured 2026-12-18** on the server (8 cores, at `nice -n 19`): install from a checkout with the models already there, 20 s (21 s with the per-version packages); again, 1 s with the same token; an update whose self-test failed put the previous version, packages and FFmpeg back; a 30 s Path of Exile 2 clip made in 2 min 23 s by the server's watcher, a 33 s one in 2 min 46 s; the PC fetched the 48 MB short and showed it in To judge as C-1 within seconds. A style changed in the window reached the server on the next contact and the next short carried it (Bigger captions, the spoken word in Green).
 
+## More of the stream than the clip (2026-12-22)
+
+The person: a Twitch clip is 30 s, but its editor can drag it out to a minute or more; make every short from the longest footage there is, for context, but leave nothing boring in. Why it is built this way: `decisions/2026-12-22-shorts-from-the-stream-around-the-clip.md`.
+
+- **Fetching** (`fetch_clip`): Twitch's `clip { video { id } videoOffsetSeconds }` says which saved broadcast a clip is from and where it ends (about a second off; three clips measured 2026-12-22 ended 0.5 to 1.2 s after it). yt-dlp's `--download-sections` fetches seconds 60 + 8 before the clip to 30 + 8 after it from `twitch.tv/videos/<id>`, 1080p60, in about 6 s; exact to the frame and the same file every time (checked by sound and by picture). A broadcast still being streamed gives what it has, about 7 s behind live. The clip is found in it by its sound (`find_in`, at 2 kHz): likeness 0.86 to 0.94 for the real place, 0.02 to 0.06 for a wrong one; 0.5 is needed.
+- **Without it**: no broadcast (clips from before about 2026-12-09), the fetch failing, or the clip not found in it (a muted stretch): the clip alone, as before. The log says which.
+- **What is kept** (`plan_span`), so a short makes sense to a viewer who wasn't there (the person, 2026-12-22):
+  - the whole clip;
+  - before it, talk that runs into the clip or ends at most 2.5 s before it, back to the first 2.5 s pause (`CONTEXT_GAP_BEFORE`);
+  - after it, talk that carries on, up to the first 1.5 s pause (`CONTEXT_GAP`);
+  - a laugh or shout right at either end, but no loud sound linking two stretches of talk;
+  - 0.4 s either side; at most 90 s in all (`SPAN_MOST`), the lead-up giving way first, from a sentence's start.
+  - Pauses come from the speech detector (`speech_parts`, faster-whisper's Silero VAD, 300 ms), because the words' own times stretch over pauses.
+  - With nothing leading into the clip, its dull start is trimmed as `plan_trim` does.
+  - The log says `kept: X s of the stream before the clip, Y s after it`.
+  - On 7 real clips (2026-12-22): 0 to 29 s before, 0 to 5.5 s after, shorts of 25 to 89 s.
+- **The automatic teaser** comes only from the clip itself or after it (`plan_emphasis(hook_from=)`): on the first real short it picked chat 25 s before the clip, not the payoff. No clear reaction in the clip: no teaser, as before.
+- **While live** (or Twitch can't be asked) the stretch is read at 4 times its speed (`-readrate 4` for FFmpeg through `--downloader-args`; yt-dlp's `--limit-rate` does nothing for a stretch). The file is byte for byte the same either way (checked 2026-12-22).
+- **The `.txt`'s `Footage:` line** keeps the broadcast, the stretch, the clip's place in it and what the first cut kept. Remakes pass it (`make --footage`), re-edits and Try another cut fetch the same stretch (`source_of`), and versions copy it, so times in the source hold. A short from before has none and is remade from the clip alone (`--clip-only`). Once Twitch drops the broadcast, the clip is held at its place with a still picture and no sound around it (`frozen_around`).
+- **Time**: one 30 s GTA VI clip with 136 s of footage took 2 min 30 s through `make` from source on the gaming PC, offline (2026-12-22).
+
 ## Trimming (2026-11-28)
 
 The person's first judging note asked for a better hook, and said some clips have context with no sound that matters. A silent event can look no different from quiet driving (2026-11-28: a car through barrels), so only the start is trimmed, never the end: at most 5 s, keeping 3 s before the first speech, louder sound or clearly bigger movement, and at least 10 s left (`plan_trim` in `clips/shorts.py`). The first version cut up to 12 s from both ends and cut off a clip's payoff.
@@ -164,7 +185,7 @@ Copied on 2026-11-28 from the person's CapCut drafts (`%USERPROFILE%\AppData\Loc
 
 - Clips: about 20 a week, most made by inviserlive. Most keep the stream's title, which is no use as a title card.
 - Twitch's two clip lists each leave out a few clips on any ask; the program reads both, every check.
-- Past broadcasts are not saved: the channel has no videos.
+- Past broadcasts are not saved: the channel has no videos. (2026-11-28. Changed by 2026-12-22: 14 broadcasts were saved, back to 2026-12-09; clips from before about 2026-12-09 have none. The channel is an Affiliate.)
 - Some clips have Twitch's subtitles in the picture, centred about 975-1035 px down (of 1080). The portrait copy of the same clip has them at the cam and game join instead, so Twitch adds them to the clip; they are not part of the stream picture. GTA VI's own subtitles sit about 905-980 px down.
 
 ## Known limits (2026-11-28)
@@ -182,7 +203,7 @@ Copied on 2026-11-28 from the person's CapCut drafts (`%USERPROFILE%\AppData\Loc
 
 ## Still to build (2026-11-28)
 
-- Whole past streams by link: Twitch keeps no past broadcasts now, and the person has not asked for that to be turned on. They don't want to record the stream on this PC.
+- Whole past streams by link: Twitch keeps no past broadcasts now (2026-11-28; it does by 2026-12-22, see "More of the stream than the clip"), and the person has not asked for that to be turned on. They don't want to record the stream on this PC.
 - An upload scheduler (wishlist). The person posts by hand for now.
 
 ## Trying another cut (2026-12-15)

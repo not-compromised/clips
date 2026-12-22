@@ -296,7 +296,7 @@ def txt_info(text):
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
                        ("Changes", "changes"), ("Caption font", "caption_font"), ("Look", "look"), ("Hook", "hook"), ("Opening", "opening"),
                        ("Timeline", "timeline"), ("Preview", "preview"), ("Edit profile", "profile"),
-                       ("Cuts", "cuts"), ("My style", "my_style")):
+                       ("Cuts", "cuts"), ("My style", "my_style"), ("Footage", "footage")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
             info[field] = m.group(1).strip()
@@ -335,8 +335,8 @@ def last_stream_title():
 
 
 def clip_details(slug):
-    q = ('query{ clip(slug:"%s"){ title createdAt durationSeconds curator{ login } game{ name } } }'
-         % slug.replace('"', ""))
+    q = ('query{ clip(slug:"%s"){ title createdAt durationSeconds videoOffsetSeconds video{ id } '
+         'curator{ login } game{ name } } }' % slug.replace('"', ""))
     return gql(q)["clip"] or {}
 
 
@@ -415,6 +415,171 @@ def clip_slug(link):
     """The clip's id from a Twitch clip link, or None if the link isn't a clip."""
     m = CLIP_LINK.match((link or "").strip())
     return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------- more of the stream than the clip
+# The person, 2026-12-22: a Twitch clip is 30 s, but Twitch's editor can drag it out to a minute or
+# more; make every short from the longest footage there is, for its context, but leave nothing boring
+# in. The channel's past broadcasts are saved on Twitch, and each clip says which broadcast it is from
+# and where (videoOffsetSeconds: where the clip ends, about a second either way, on three clips measured
+# 2026-12-22). So the stream around the clip is fetched from its broadcast, which needs no login, and the
+# clip is found in it by its sound, which places it to the frame. Without a broadcast (not saved, gone
+# after Twitch's days, subscribers only, muted) the short is made from the clip alone, as before.
+# What of the footage a short keeps: plan_span.
+FOOTAGE_BEFORE = 60.0  # seconds of the stream fetched before the clip, for the lead-up
+FOOTAGE_AFTER = 30.0   # and after it, for the reaction the clip cut off
+FOOTAGE_SLACK = 8.0    # more either side, as Twitch's place for the clip is about a second off
+FOOTAGE_MATCH = 0.5    # how alike the clip and the stream must sound: 0.86-0.94 measured, wrong places 0.02-0.06
+FOOTAGE_WAIT = 90      # seconds after a clip is made before the watcher makes it: the stream after the
+                       # clip has to be on Twitch first (a live broadcast was about 7 s behind, 2026-12-22)
+FOOTAGE_PACE_LIVE = 4  # while live, footage is read at 4 times its own speed (about 3 MB/s, 2 min of it in about
+                       # 35 s instead of 6) so it never floods the connection the game and the stream share.
+                       # yt-dlp's --limit-rate does nothing for a stretch, which FFmpeg fetches (tried 2026-12-22)
+FOOTAGE_LINE = re.compile(r"Twitch broadcast (\d+) from (\d+(?:\.\d+)?) to (\d+(?:\.\d+)?) s; "
+                          r"the clip is (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s of it")
+FOOTAGE_KEPT = re.compile(r"this short keeps (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s")
+FOOTAGE_GONE = "the broadcast is gone from Twitch, so only the clip is in it: the rest is a still picture with no sound"
+
+
+def footage_text(place, kept=None):
+    """The .txt's Footage line: which stretch of which broadcast a short's source is, and where in it the
+    clip is. Remakes and re-edits fetch exactly that stretch again, so its times stay the same."""
+    text = (f"Twitch broadcast {place['video']} from {place['a']:.3f} to {place['b']:.3f} s; "
+            f"the clip is {place['cs']:.3f}-{place['ce']:.3f} s of it")
+    if kept:
+        before, after = max(0.0, place["cs"] - kept[0]), max(0.0, kept[1] - place["ce"])
+        text += (f", this short keeps {kept[0]:.3f}-{kept[1]:.3f} s "
+                 f"({before:.1f} s from before the clip, {after:.1f} s from after it)")
+    if place.get("gone"):
+        text += f". This copy: {FOOTAGE_GONE}"
+    return text
+
+
+def footage_of(info):
+    """Where a short's footage is, from its .txt (info["footage"]), or None for a short of a clip alone."""
+    m = FOOTAGE_LINE.search(info.get("footage") or "")
+    if not m:
+        return None
+    a, b, cs, ce = (float(v) for v in m.groups()[1:])
+    if not (0 <= a < b and 0 <= cs < ce <= b - a + 0.5):
+        return None
+    return {"video": m.group(1), "a": a, "b": b, "cs": cs, "ce": ce, "gone": FOOTAGE_GONE in info["footage"]}
+
+
+def footage_kept(info):
+    """(start, end) of the footage a first cut kept, or None."""
+    m = FOOTAGE_KEPT.search(info.get("footage") or "")
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def download_stream(video, a, b, name):
+    """Seconds a to b of a saved Twitch broadcast, the stream's own quality. Exact to the frame and the same
+    every time (checked 2026-12-22); a broadcast still being streamed gives what it has so far."""
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, f"{name}.stream.{os.getpid()}.mp4")
+    if os.path.exists(out):
+        os.remove(out)
+    try:
+        live = is_live()
+    except Exception:
+        live = True  # as everywhere: when Twitch can't be asked, as if live
+    run([tool("yt-dlp"), "--no-warnings", "--no-part", "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
+         *(["--downloader-args", f"ffmpeg_i:-readrate {FOOTAGE_PACE_LIVE}"] if live else []),
+         "-f", "b[format_id!^=portrait]", "-S", "res,fps", "--download-sections", f"*{a:.3f}-{b:.3f}",
+         "-o", out, f"https://www.twitch.tv/videos/{video}"])
+    if not os.path.exists(out):
+        raise RuntimeError("Twitch gave none of the broadcast")
+    return out
+
+
+def find_in(long_sound, short_sound, rate=16000, every=8):
+    """(seconds, likeness) where the short sound best fits in the long one: likeness 1 is the same sound."""
+    def low(x):  # 2 kHz is plenty to line up voices and game sound, and eight times less to work through
+        n = len(x) // every * every
+        return x[:n].reshape(-1, every).mean(axis=1).astype(np.float64)
+    big, small = low(long_sound), low(short_sound)
+    if not len(small) or len(small) > len(big):
+        return 0.0, 0.0
+    size = 1 << int(np.ceil(np.log2(len(big) + len(small))))
+    fit = np.fft.irfft(np.fft.rfft(big, size) * np.conj(np.fft.rfft(small, size)), size)[:len(big) - len(small) + 1]
+    at = int(np.argmax(fit))
+    there = big[at:at + len(small)]
+    likeness = float(np.dot(there, small) / (np.linalg.norm(there) * np.linalg.norm(small) + 1e-9))
+    return at * every / rate, likeness
+
+
+def frozen_around(clip, before, total, name):
+    """The clip where it sits in footage that is gone: a still of its first and last picture, with no
+    sound, before and after it, so a re-edit's times still point at the same moments."""
+    out = os.path.join(WORK, f"{name}.held.{os.getpid()}.mp4")
+    _, _, length = probe(clip)
+    after = max(0.0, total - before - length)
+    run([tool("ffmpeg"), "-v", "error", "-y", "-i", clip, "-vf",
+         f"tpad=start_mode=clone:start_duration={before:.3f}:stop_mode=clone:stop_duration={after:.3f}",
+         "-af", f"adelay={int(round(before * 1000))}:all=1,apad", "-t", f"{total:.3f}",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-b:a", "192k", out])
+    return out
+
+
+def fetch_clip(slug, details=None, place=None, alone=False):
+    """The video a short of this clip is made from, and its place in the broadcast (None: the clip alone).
+
+    place: the Footage of a short made before (footage_of), fetched again exactly, so its times hold; if the
+    broadcast is gone by then, the clip is held at its place in it (frozen_around). alone: the clip by itself,
+    for a short made before shorts had footage. Otherwise the stream around the clip is fetched and the
+    clip found in it; a clip with Twitch's subtitles is refused, as ever (decision 0009)."""
+    url = f"https://clips.twitch.tv/{slug}"
+    if alone:
+        return download(url, slug), None
+    if place:
+        try:
+            src = download_stream(place["video"], place["a"], place["b"], slug)
+            if abs(probe(src)[2] - (place["b"] - place["a"])) < 1.0:
+                return src, place
+            os.remove(src)
+        except Exception as e:
+            log(f"  the stream around the clip could not be fetched again ({str(e)[-200:]})")
+        clip = download(url, slug)
+        try:
+            return frozen_around(clip, place["cs"], place["b"] - place["a"], slug), dict(place, gone=True)
+        finally:
+            os.remove(clip)
+    clip = download(url, slug)
+    if camfind.has_live_captions(clip):
+        os.remove(clip)
+        raise SkipClip("it has Twitch's subtitles in it")
+    try:
+        details = details if details is not None else clip_details(slug)
+    except Exception as e:
+        log(f"  only the clip: Twitch could not be asked where it is in the stream ({str(e)[-200:]})")
+        return clip, None
+    video, end = (details.get("video") or {}).get("id"), details.get("videoOffsetSeconds")
+    if not video or end is None:
+        log("  only the clip: its stream was not saved on Twitch")
+        return clip, None
+    length = probe(clip)[2]
+    a = max(0.0, float(end) - length - FOOTAGE_BEFORE - FOOTAGE_SLACK)
+    try:
+        stream = download_stream(video, a, float(end) + FOOTAGE_AFTER + FOOTAGE_SLACK, slug)
+    except Exception as e:
+        log(f"  only the clip: the stream around it could not be fetched ({str(e)[-200:]})")
+        return clip, None
+    try:
+        got = probe(stream)[2]
+        at, likeness = find_in(decode_audio(stream), decode_audio(clip))
+        if likeness < FOOTAGE_MATCH or got > MAX_CLIP_SECONDS:
+            log(f"  only the clip: it could not be found in the stream around it (likeness {likeness:.2f})")
+            os.remove(stream)
+            return clip, None
+    except Exception:
+        os.remove(stream)
+        raise
+    os.remove(clip)
+    place = {"video": str(video), "a": round(a, 3), "b": round(a + got, 3),
+             "cs": round(at, 3), "ce": round(min(got, at + length), 3)}
+    log(f"  footage: {place['cs']:.1f} s of the stream before the clip and {got - place['ce']:.1f} s after it"
+        f" (likeness {likeness:.2f})")
+    return stream, place
 
 
 # ---------------------------------------------------------------- captions
@@ -707,6 +872,94 @@ def plan_trim(audio, words, motion, duration, most=TRIM_MAX_SECONDS):
     if start < TRIM_MIN:
         return 0.0, duration
     return round(start, 2), duration
+
+
+CONTEXT_GAP = 1.5         # seconds with nothing said that end the aftermath. Chat about something else
+                          # after a reaction came 1.8 s after it (2026-12-22)
+CONTEXT_GAP_BEFORE = 2.5  # and that start the lead-up: longer, as the person wants every short to make sense
+                          # to a viewer who wasn't there (2026-12-22), and a setup has its pauses. Talk that
+                          # ends this close before the clip leads into it too (a setup, then quiet action)
+CONTEXT_LEAD = 0.4  # kept before the first word of the lead-up, and after the last of the aftermath
+SPAN_MOST = 90.0    # the most a short keeps: "drag it to like 60 seconds or a minute 30" (the person, 2026-12-22).
+                    # Talk that never stops could otherwise bring 40 s of lead-up to a 60 s clip (seen 2026-12-22)
+
+
+def speech_parts(audio):
+    """(start, end) seconds where someone talks in 16 kHz sound, by the speech detector speech-to-text uses.
+    Not the words' own times: speech-to-text stretches a word over the pause after it ("damn" lasting 2.4 s,
+    2026-12-22), so the pauses between sentences vanish from them."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    options = VadOptions(min_silence_duration_ms=300, speech_pad_ms=100)
+    return [(p["start"] / 16000, p["end"] / 16000) for p in get_speech_timestamps(audio, options)]
+
+
+def plan_span(audio, speech, motion, duration, clip, most=TRIM_MAX_SECONDS, trim=True):
+    """(start, end) of the footage a short keeps (fetch_clip): all of the clip, then the stream before it
+    while what is said runs on into the clip or ends just before it (its setup), back to the first
+    CONTEXT_GAP_BEFORE with nothing said, and after it while it carries on, up to the first CONTEXT_GAP with
+    nothing said, so a quiet stretch never comes along. A loud sound (a laugh, a
+    shout) right before or after the talk comes along with it, but never links two stretches of talk: in a
+    game, explosions between sentences would carry chat about something else along (found 2026-12-22). With
+    nothing running into the clip, its own dull start is trimmed as plan_trim does (`trim`).
+    speech: (start, end) of all the talking (speech_parts; the game's voices too), in footage seconds.
+    clip: (start, end) of the clip in it."""
+    cs, ce = clip
+    n = int(np.ceil(duration / STEP))
+    talking = np.zeros(n, bool)
+    for a, b in speech:
+        talking[max(0, int(a / STEP)):min(n, int(np.ceil(b / STEP)))] = True
+    loud = np.zeros(n, bool)
+    win = int(16000 * STEP)
+    if audio.size >= win:  # a laugh, a shout, a crash: louder than the stream usually is
+        db = np.array([20 * np.log10(np.sqrt(np.mean(audio[k * win:(k + 1) * win] ** 2)) + 1e-9)
+                       if k * win < audio.size else -120.0 for k in range(n)])
+        loud = (db > np.median(db) + 6) & (db > -40)
+    busy = talking | loud
+    gap, gap_before = int(round(CONTEXT_GAP / STEP)), int(round(CONTEXT_GAP_BEFORE / STEP))
+
+    def reach(k, way, stop, gap):
+        """From busy step k going `way` (-1 or 1): the last step of talk linked to it by gaps shorter than
+        `gap`, then on through a loud sound right after that, never past `stop`."""
+        inside = lambda j: 0 <= j < n and (j >= stop if way < 0 else j <= stop)  # noqa: E731
+        while inside(k + way) and loud[k + way] and not talking[k]:  # a sound into the talk
+            k += way
+        last, quiet = k, 0
+        j = k + way
+        while inside(j):
+            if talking[j]:
+                last, quiet = j, 0
+            else:
+                quiet += 1
+                if quiet >= gap:
+                    break
+            j += way
+        while inside(last + way) and loud[last + way]:  # a laugh or a shout as it ends
+            last += way
+        return last
+
+    first_in, last_in = int(cs / STEP), min(n, int(np.ceil(ce / STEP))) - 1
+    start, end = cs, ce
+    setup = [k for k in range(max(0, first_in - gap_before), min(n, first_in + 1)) if talking[k]]
+    opening = [k for k in range(first_in, min(n, first_in + gap_before)) if busy[k]]
+    if setup or opening:  # talk running into the clip, or ending just before it
+        k = reach(setup[-1] if setup else opening[0], -1, int(max(0.0, cs - FOOTAGE_BEFORE) / STEP), gap_before)
+        start = min(cs, max(0.0, cs - FOOTAGE_BEFORE, k * STEP - CONTEXT_LEAD))
+    closing = [k for k in range(last_in, max(-1, last_in - gap), -1) if busy[k]]
+    if closing:
+        k = reach(closing[0], 1, int(min(duration, ce + FOOTAGE_AFTER) / STEP) - 1, gap)
+        end = max(ce, min(duration, ce + FOOTAGE_AFTER, (k + 1) * STEP + CONTEXT_LEAD))
+    if start < min(cs, end - SPAN_MOST):  # too long: the lead-up gives way, from a sentence's start
+        starts = [a for a, _ in speech if end - SPAN_MOST <= a - CONTEXT_LEAD < cs]
+        start = min(starts) - CONTEXT_LEAD if starts else cs
+    if start >= cs - STEP and trim:  # no lead-up: the clip's own start, trimmed as ever
+        start = cs
+        inside = [{"start": a - cs, "end": b - cs} for a, b in speech if b > cs]
+        cut, _ = plan_trim(audio[int(cs * 16000):int(ce * 16000)], inside, (motion or [])[int(cs / STEP):],
+                           ce - cs, most)
+        start = cs + cut
+    elif start >= cs - STEP:
+        start = cs
+    return round(start, 3), round(end, 3)
 
 
 def clean_word(raw):
@@ -1306,9 +1559,10 @@ def sound_plan(even):
 
 
 def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None, tune=None,
-                  still=None):
+                  still=None, hook_from=0.0):
     """Plan the opening, zooms, pauses cut and sound. words: the captions' words, timed from the kept
-    part's start. tune: My style's numbers. still: (16 kHz sound, motion_profile) of the whole clip, to
+    part's start. hook_from: the automatic teaser comes from here on (the clip itself, in a short with a
+    lead-up from the stream: the clip is where the moment is). tune: My style's numbers. still: (16 kHz sound, motion_profile) of the whole clip, to
     shorten still, quiet stretches when the style asks. Returns the plan render() follows, the captions
     on the short's own timeline, and its length."""
     tune = tune or style.engine()
@@ -1330,7 +1584,8 @@ def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level
         if length + stop - teaser[0] > MAX_CLIP_SECONDS or teaser[0] < 0.5:
             raise ValueError("There isn't room for a teaser on this short.")
     else:
-        teaser = emphasis.pick_hook(found, words, length, seconds) if hook and tune["hook"] else None
+        teaser = (emphasis.pick_hook([m for m in found if m[0] >= hook_from], words, length, seconds)
+                  if hook and tune["hook"] else None)
     if teaser and length + teaser[1] - teaser[0] > MAX_CLIP_SECONDS:
         teaser = None  # keep the payoff, even at the length limit
     in_src = [dict(w, start=w["start"] + start, end=w["end"] + start) for w in words]
@@ -1446,9 +1701,22 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
     # The game talking still counts as something happening, so the trim looks at everything heard.
     motion = motion_profile(src) if trim else None
-    start, end = plan_trim(audio, heard, motion, duration, tune["trim_max"]) if trim else (0.0, duration)
-    if start > 0 or end < duration:
-        log(f"  trimmed: {start:.1f} s off the start, {max(0.0, duration - end):.1f} s off the end")
+    place = footage_of(info)
+    if place:  # more of the stream than the clip: the clip, and what runs into it and on after it
+        try:
+            speech = speech_parts(audio)
+        except Exception as e:  # the words' times, which hide short pauses, are better than nothing
+            log(f"  could not find the pauses by sound ({e.__class__.__name__}): going by the words")
+            speech = [(w["start"], w["end"]) for w in heard]
+        start, end = plan_span(audio, speech, motion, duration, (place["cs"], place["ce"]), tune["trim_max"], trim)
+        trimmed = max(0.0, start - place["cs"])
+        log(f"  kept: {max(0.0, place['cs'] - start):.1f} s of the stream before the clip, "
+            f"{end - place['ce']:.1f} s after it" + (f", {trimmed:.1f} s off the clip's start" if trimmed else ""))
+    else:
+        start, end = plan_trim(audio, heard, motion, duration, tune["trim_max"]) if trim else (0.0, duration)
+        trimmed = start
+        if start > 0 or end < duration:
+            log(f"  trimmed: {start:.1f} s off the start, {max(0.0, duration - end):.1f} s off the end")
     # Captions follow the cut: times from the start of the short, words outside it dropped.
     kept = [dict(w, start=w["start"] - start, end=min(w["end"], end) - start)
             for w in words if w["end"] > start + 0.05 and w["start"] < end - 0.05]
@@ -1456,7 +1724,8 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         w["start"] = max(0.0, w["start"])
     try:
         plan, shown, total = plan_emphasis(src, start, end, kept, cam, found.get("face"),
-                                            hook, zoom, level, hook_at, tune, (audio, motion) if trim else None)
+                                            hook, zoom, level, hook_at, tune, (audio, motion) if trim else None,
+                                            max(0.0, place["cs"] - start) if place else 0.0)
         if plan["teaser"]:
             log(f"  hook: {plan['teaser'][0]:.1f}-{plan['teaser'][1]:.1f} s shown first")
         if plan["emphasis"]:
@@ -1498,7 +1767,10 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append(f"Source file: {info['source']}")
     if "from" in info:
         lines.append(f"Moment: {info['from']:.1f} s to {info['to']:.1f} s")
-    cut = [f"{start:.1f} s off the start" if start > 0 else "", f"{duration - end:.1f} s off the end" if end < duration else ""]
+    if place:
+        lines.append(f"Footage: {footage_text(place, (start, end))}")
+    cut = [f"{trimmed:.1f} s off the start" if trimmed > 0 else "",
+           f"{duration - end:.1f} s off the end" if end < duration and not place else ""]
     cut = " and ".join(c for c in cut if c)
     if not trim:
         lines.append("Trimmed: off (the whole clip is kept).")
@@ -1712,11 +1984,16 @@ def watch_once(days=7, quiet=False, ask=False):
                 return True
 
         todo = [c for c in clips if wanted(c, load_seen())]
+        # A clip made a moment ago waits for the stream after it to be on Twitch (FOOTAGE_WAIT).
+        fresh = [c for c in todo if time.time() - (c.get("ts") or 0) < FOOTAGE_WAIT]
+        todo = [c for c in todo if c not in fresh]
         if todo or not quiet:
-            log(f"{len(clips)} clips in the last {days} days, {len(todo)} to make")
+            log(f"{len(clips)} clips in the last {days} days, {len(todo)} to make"
+                + (f", {len(fresh)} made just now that wait for the stream after them" if fresh else ""))
         while_live = " (you were live: lowest priority)" if stream == "live" else ""
         if not todo:
-            last_check("no new clips" + (" (you're live: checking every minute)" if stream == "live" else ""))
+            last_check(("a new clip waits a minute for the stream after it" if fresh else "no new clips")
+                       + (" (you're live: checking every minute)" if stream == "live" else ""))
             return
         made = skipped = failed = 0
         titles = collections.Counter(c["title"].strip() for c in clips)
@@ -1753,7 +2030,9 @@ def watch_once(days=7, quiet=False, ask=False):
                 title = c["title"] if clip_is_named(c["title"], titles, stream_title) else None
                 log(f"making: {c['title']!r} ({c['slug']})")
                 making({"key": c["slug"], "title": c["title"], "since": dt.datetime.now().isoformat(timespec="seconds")})
-                src = download(c["url"], c["slug"])
+                src, place = fetch_clip(c["slug"], details)
+                if place:
+                    info["footage"] = footage_text(place)
                 try:
                     light = not SERVER and compare.light(STATE, now)
                     out = make_short(src, title, info, **({"quick": True} if light else {}))
@@ -1833,7 +2112,9 @@ def cut_segment(video, start, end):
     return out
 
 
-def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, **extras):
+def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, footage=None, alone=False, **extras):
+    """footage: a remade short's Footage line, to make it from the same stretch of the stream; alone: make
+    it from the clip by itself, as a short made before shorts had footage was."""
     out_dir = out_dir or OUT_DIR
     if start is not None or end is not None:
         # A moment from a long video, picked by hand or by an agent: cut it out, make it as it is.
@@ -1865,7 +2146,9 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, 
         if real:
             mark_seen(slug, {"making": True, "at": now(), "by": "make"})
         try:
-            src = download(target, slug)
+            src, place = fetch_clip(slug, details, footage_of({"footage": footage}), alone)
+            if place:
+                info["footage"] = footage_text(place)
             try:
                 out = make_short(src, title, info, out_dir, trim, **extras)
             finally:
@@ -1931,7 +2214,8 @@ def source_of(info, out=None):
     """The clip or moment a short was made from, as a file in WORK (the caller removes it)."""
     slug = clip_slug(info.get("url", ""))
     if slug:
-        src = download(f"https://clips.twitch.tv/{slug}", slug)
+        place = footage_of(info)
+        src = fetch_clip(slug, place=place, alone=not place)[0]
     elif info.get("source") and os.path.isfile(info["source"]):
         m = re.match(r"([\d.]+) s to ([\d.]+) s", info.get("moment", ""))
         if m:
@@ -2328,6 +2612,9 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             lines.append(f"Source file: {info['source']}")
         if info.get("moment"):
             lines.append(f"Moment: {info['moment']}")
+        place = footage_of(info)
+        if place:  # the next version is made from the same stretch of the stream
+            lines.append(f"Footage: {footage_text(place)}")
         lines += [
             "Trimmed: off (this version keeps the parts its edit plan chose).",
             f"Version: {version} {label}".rstrip(), f"Caption font: {font}", f"Look: {look_text(chosen)}",
@@ -2436,6 +2723,9 @@ def main():
     m.add_argument("--offline-only", action="store_true", help="refuse while live (a preview of My style)")
     m.add_argument("--look", help='the title look and colours, as "Slam, purple-gold"; picked for the clip if left out')
     m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
+    where = m.add_mutually_exclusive_group()
+    where.add_argument("--footage", help='a remade short\'s "Footage:" line: make it from that same stretch of the stream')
+    where.add_argument("--clip-only", action="store_true", help="make it from the Twitch clip alone, not the stream around it")
     opening = m.add_mutually_exclusive_group()
     opening.add_argument("--hook-at", type=float, help="start a teaser here in the source, in seconds")
     opening.add_argument("--no-hook", action="store_true", help="don't show the strongest moment first")
@@ -2535,7 +2825,8 @@ def main():
                 off["hook_at"] = a.hook_at
             if a.my_style is not None:
                 off["made_with"] = style.of_short({"my_style": a.my_style})
-            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, look=parse_look(a.look), **off)
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, a.footage, a.clip_only,
+                           font=a.caption_font, look=parse_look(a.look), **off)
         except SkipClip as e:
             log(f"  skipped: {e}")
             sys.exit(3)

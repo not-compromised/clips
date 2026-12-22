@@ -113,12 +113,17 @@ def analyze(s, src, info, directory, names_path):
     start = float(info.get("timeline", "0 0").split()[0])
     if not 0 <= start <= duration - s.FINAL_MIN:
         start = 0
+    kept = s.footage_kept(info)  # a short from the stream around its clip ends where its first cut ended
+    if kept and start + s.FINAL_MIN <= kept[1] < duration:
+        duration = round(kept[1], 3)
     warnings = []
     audit = {"warnings": warnings}
     audio = s.decode_audio(src)
     s.log("  captions: checking both listens")
     tune = s.style.engine(s.style.of_short(info)[1])
     heard = s.transcribe(src, audio, audit=audit, names_path=names_path, language=tune["language"])
+    heard = [dict(w, end=min(w["end"], duration)) for w in heard if w["start"] < duration - 0.05]
+    audit["other"] = [w for w in audit.get("other", []) if w["start"] < duration - 0.05]
     try:
         screen = s.gametext.read_screen_text(src, require_engine=True) if heard else []
         words, game = s.gametext.drop_game_lines(heard, screen)
@@ -134,12 +139,14 @@ def analyze(s, src, info, directory, names_path):
     except Exception:
         speech = []
         warnings.append("Could not check for missing speech.")
+    speech = [(a, min(b, duration)) for a, b in speech if a < duration]
     names = (s.caption_names(names_path) or "").split(", ")
     rows = editor.caption_review(words, audit.get("other", []), speech, game, names)
     for row in rows:
         if row["raw"] and row["end"] <= row["start"]:
             row["end"] = min(duration, round(row["start"] + 0.12, 3))
-    found = s.camfind.find_cam(src)
+    # From the stream around a clip: the cam where the cut is, not a minute before it.
+    found = s.camfind.find_cam(src, window=(start, duration)) if kept else s.camfind.find_cam(src)
     crop = found["crop"] if found.get("face") else None
     moments = []
     if crop:

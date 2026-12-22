@@ -2,7 +2,7 @@
 
 A Windows app that turns a streamer's Twitch clips into vertical shorts, ready to post by hand.
 
-It watches the channel for new clips, every minute while live. Each clip becomes a 9:16 short: the cam on top, the game below, a title card and word-by-word captions made by speech-to-text on the PC. The Clips window lists every short to watch, score and send back for changes. Nothing is ever posted automatically.
+It watches the channel for new clips, every minute while live. Each clip becomes a 9:16 short, made from the stream around the clip when Twitch has saved the broadcast, so it keeps the lead-up and the reaction the clip cut off, but no quiet stretch: the cam on top, the game below, a title card and word-by-word captions made by speech-to-text on the PC. The Clips window lists every short to watch, score and send back for changes. Nothing is ever posted automatically.
 
 The app was built for the Twitch channel inviserlive and copied here from that stream's own folder on 2026-11-30. The channel name is `CHANNEL` in `clips/shorts.py`.
 

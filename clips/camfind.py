@@ -17,12 +17,19 @@ FACE_FROM_TOP = 0.40  # where the face's centre sits in the default crop
 EDGE_MIN = 0.55     # share of a line that must be edge to count as the cam border
 
 
-def sample_frames(path, n=24):
+def sample_frames(path, n=24, window=None):
+    """n pictures spread evenly over the video, or over `window` (start, end) seconds of it: the part a
+    short keeps of the stream around a clip, where the cam may have moved from the minute before."""
     cap = cv2.VideoCapture(path)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    first = 0
+    if window:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 60
+        first = min(total - 1, max(0, int(window[0] * fps)))
+        total = max(1, min(total, int(window[1] * fps)) - first)
     frames = []
     for i in range(n):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int((i + 0.5) * total / n))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, first + int((i + 0.5) * total / n))
         ok, fr = cap.read()
         if ok:
             frames.append(fr)
@@ -205,8 +212,8 @@ def has_live_captions(path, n=40, need=2):
     return found >= need
 
 
-def find_cam(path, debug=False):
-    frames = sample_frames(path)
+def find_cam(path, debug=False, window=None):
+    frames = sample_frames(path, window=window)
     if not frames:
         raise RuntimeError(f"could not read frames from {path}")
     H, W = frames[0].shape[:2]

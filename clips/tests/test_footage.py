@@ -389,7 +389,9 @@ class OnlyTheKeptPartIsWorkedOn(Stubbed):
         os.makedirs(shorts.WORK, exist_ok=True)
         place = {"video": "7", "a": 100.0, "b": 236.0, "cs": 68.0, "ce": 98.0}
         info = {"url": "https://clips.twitch.tv/Abc-123", "footage": shorts.footage_text(place, (44.0, 104.0))}
-        shorts.make_version("src.mp4", {"keep": [[50, 70], [80, 104]]}, info, "PoE.mp4", 2, out_dir=self.out)
+        out = shorts.make_version("src.mp4", {"keep": [[50, 70], [80, 104]]}, info, "PoE.mp4", 2, out_dir=self.out)
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:  # review round 3: its own re-edit
+            self.assertEqual(shorts.footage_kept(shorts.txt_info(f.read())), (50.0, 104.0))  # starts from it
         self.assertAlmostEqual(asked["seconds"], 54.0, delta=0.01)  # 50 to 104 s, not all 136 s
         self.assertEqual(asked["read"], (50, 104))
         self.assertEqual(asked["zooms"], (50, 104, [1.0]))  # heard at 51 s: 1 s into the part looked at

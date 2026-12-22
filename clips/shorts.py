@@ -2650,7 +2650,8 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             lines.append(f"Moment: {info['moment']}")
         place = footage_of(info)
         if place:  # the next version is made from the same stretch of the stream
-            lines.append(f"Footage: {footage_text(place)}")
+            # with what this version keeps, so its own re-edit starts from it as from a first cut
+            lines.append(f"Footage: {footage_text(place, (min(a for a, _ in kept), max(b for _, b in kept)))}")
         lines += [
             "Trimmed: off (this version keeps the parts its edit plan chose).",
             f"Version: {version} {label}".rstrip(), f"Caption font: {font}", f"Look: {look_text(chosen)}",

@@ -272,13 +272,13 @@ class MakingAShortFromFootage(Stubbed):
             open(out, "w").close()
 
         self.stub(shorts.camfind, has_live_captions=lambda src: False,
-                  find_cam=lambda src: {"crop": None, "face": None})
+                  find_cam=lambda src, window=None: {"crop": None, "face": None})
         heard = [{"start": a, "end": b, "raw": "word"} for a, b in talk(60.0, 100.0)]
         self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 136.0),
                   speech_parts=lambda audio: talk(60.0, 100.0),
                   decode_audio=lambda p: np.zeros(136 * RATE, np.float32), transcribe=lambda p, a=None, **kw: heard,
-                  motion_profile=lambda p: [], render=fake_render, build_ass=lambda *a, **k: "",
-                  without_game_voices=lambda v, words, notes=None: (words, []))
+                  motion_profile=lambda p, window=None: [], render=fake_render, build_ass=lambda *a, **k: "",
+                  without_game_voices=lambda v, words, notes=None, window=None: (words, []))
         os.makedirs(shorts.WORK, exist_ok=True)
         place = {"video": "7", "a": 100.0, "b": 236.0, "cs": 68.0, "ce": 98.0}
         info = {"url": "https://clips.twitch.tv/Abc-123", "footage": shorts.footage_text(place)}
@@ -293,6 +293,83 @@ class MakingAShortFromFootage(Stubbed):
         self.assertEqual(shorts.footage_kept(saved), (start, end))
         self.assertEqual(saved["trimmed"], "nothing.")
         self.assertTrue(saved["timeline"].startswith(f"{start:.3f} "))  # "Open from here" counts from here
+
+
+class OnlyTheKeptPartIsWorkedOn(Stubbed):
+    """Review finding, 2026-12-22: speech-to-text, the cam and the game's subtitles ran on all 2.5 minutes of
+    the stream (157 s against 62 s for the clip), and the cam was looked for in the minute before the clip."""
+
+    def video(self, seconds=8, fps=20):
+        """A small video whose brightness tells the second: 20 at 0 s, 40 at 1 s, and so on."""
+        import cv2
+        path = os.path.join(self.tmp.name, "stream.avi")
+        out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), fps, (64, 48))
+        for i in range(seconds * fps):
+            out.write(np.full((48, 64, 3), 20 + 20 * (i // fps), np.uint8))
+        out.release()
+        return path
+
+    def test_the_cam_is_looked_for_only_in_the_window(self):
+        frames = shorts.camfind.sample_frames(self.video(), n=6, window=(3.0, 5.0))
+        self.assertEqual(len(frames), 6)
+        self.assertTrue(all(75 <= f.mean() <= 105 for f in frames), [round(f.mean()) for f in frames])
+
+    def test_motion_is_measured_only_in_the_window_and_still_lines_up_with_the_seconds(self):
+        motion = shorts.motion_profile(self.video(), (3.0, 5.0))
+        self.assertEqual(motion[:12], [0.0] * 12)  # nothing measured before 3 s
+        self.assertLessEqual(len(motion), int(5.0 / shorts.STEP) + 2)
+        self.assertGreater(motion[int(4.0 / shorts.STEP)], 10)  # the change at 4 s is at 4 s
+
+    def test_the_game_subtitles_are_read_only_in_the_window(self):
+        times = [t for t, _ in shorts.gametext.pictures(self.video(), (3.0, 5.0))]
+        self.assertGreaterEqual(min(times), 3.0 - 0.01)
+        self.assertLessEqual(max(times), 5.0 + 0.01)
+
+    def test_a_short_from_footage_hears_and_looks_at_only_what_it_keeps(self):
+        asked = {}
+
+        def hear(p, audio=None, **kw):
+            asked["seconds"] = len(audio) / RATE
+            return [{"start": 1.0, "end": 1.5, "raw": "word"}]
+
+        def cam(src, window=None):
+            asked["cam"] = window
+            return {"crop": None, "face": None}
+
+        self.stub(shorts.camfind, find_cam=cam)
+        self.stub(shorts, sound_track=lambda *args: None, probe=lambda p: (1920, 1080, 136.0),
+                  speech_parts=lambda audio: talk(60.0, 100.0), decode_audio=lambda p: np.zeros(136 * RATE, np.float32),
+                  transcribe=hear, motion_profile=lambda p, window=None: [], build_ass=lambda *a, **k: "",
+                  render=lambda src, ass, cam, out, start=0.0, end=None, plan=None: open(out, "w").close(),
+                  without_game_voices=lambda v, words, notes=None, window=None: asked.update(read=window) or (words, []))
+        os.makedirs(shorts.WORK, exist_ok=True)
+        place = {"video": "7", "a": 100.0, "b": 236.0, "cs": 68.0, "ce": 98.0}
+        out = shorts.make_short(os.path.join(self.tmp.name, "Abc-123.stream.1.mp4"), out_dir=self.out, hook=False,
+                                info={"url": "https://clips.twitch.tv/Abc-123", "footage": shorts.footage_text(place)})
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            start, end = shorts.footage_kept(shorts.txt_info(f.read()))
+        self.assertAlmostEqual(asked["seconds"], end - start, delta=0.01)
+        self.assertEqual(asked["cam"], (start, end))
+        self.assertEqual(asked["read"], (start, end))
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            self.assertIn("SAID IN IT: WORD", f.read().upper())  # heard 1 s into the kept part: inside it
+
+    def test_a_stream_that_cannot_be_compared_with_the_clip_falls_back_to_the_clip(self):
+        # Review finding: an error while matching failed the clip, spent a try and left its file behind.
+        made = []
+        self.stub(shorts, download=lambda url, slug: made.append("clip") or self.empty("clip.mp4"),
+                  download_stream=lambda *a: made.append("stream") or self.empty("stream.mp4"),
+                  probe=lambda p: (1920, 1080, 30.0), decode_audio=lambda p: (_ for _ in ()).throw(MemoryError()))
+        self.stub(shorts.camfind, has_live_captions=lambda p: False)
+        src, place = shorts.fetch_clip("Abc-123", {"video": {"id": "1"}, "videoOffsetSeconds": 4172})
+        self.assertIsNone(place)
+        self.assertTrue(src.endswith("clip.mp4"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "stream.mp4")))
+
+    def empty(self, name):
+        path = os.path.join(self.tmp.name, name)
+        open(path, "w").close()
+        return path
 
 
 class TheTeaserComesFromTheClip(Stubbed):

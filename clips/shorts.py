@@ -571,9 +571,10 @@ def fetch_clip(slug, details=None, place=None, alone=False):
             log(f"  only the clip: it could not be found in the stream around it (likeness {likeness:.2f})")
             os.remove(stream)
             return clip, None
-    except Exception:
+    except Exception as e:  # the clip alone is better than no short
+        log(f"  only the clip: it could not be looked for in the stream around it ({e.__class__.__name__}: {str(e)[-200:]})")
         os.remove(stream)
-        raise
+        return clip, None
     os.remove(clip)
     place = {"video": str(video), "a": round(a, 3), "b": round(a + got, 3),
              "cs": round(at, 3), "ce": round(min(got, at + length), 3)}
@@ -828,13 +829,18 @@ TRIM_MAX_SECONDS = 5.0  # never cut more than this
 MIN_LEFT = 10          # and always leave at least this much
 
 
-def motion_profile(video):
-    """How much the whole picture (game and cam) changes, every STEP seconds."""
+def motion_profile(video, window=None):
+    """How much the whole picture (game and cam) changes, every STEP seconds; with `window` (start, end),
+    measured only there and 0 before it, so the k-th value is still at k * STEP seconds."""
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 60
     every = max(1, round(fps * STEP))
-    out, prev, i = [], None, 0
-    while cap.grab():
+    out, prev, i, last = [], None, 0, None
+    if window:
+        skip = int(window[0] / STEP)
+        out, i, last = [0.0] * skip, skip * every, window[1] * fps
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+    while (last is None or i <= last) and cap.grab():
         if i % every == 0:
             ok, fr = cap.retrieve()
             if not ok:
@@ -1634,13 +1640,14 @@ GAME_VOICES_KEPT = ("Game voices: NOT left out. This computer could not read the
                     "so the captions may have the game's lines in them.")
 
 
-def without_game_voices(video, words, notes=None):
+def without_game_voices(video, words, notes=None, window=None):
     """Captions carry only the person and people in their Discord or game chat (decision 0010).
-    Returns (people's words, the game's words). Without a reader, `notes` gets a line for the .txt."""
+    Returns (people's words, the game's words). Without a reader, `notes` gets a line for the .txt.
+    window: (start, end) seconds of the video the words are from, so only that part is read."""
     if not words:
         return words, []
     try:
-        screen = gametext.read_screen_text(video)
+        screen = gametext.read_screen_text(video, window=window) if window else gametext.read_screen_text(video)
     except Exception as e:  # without the reader, caption everything and say so
         if WINDOWS:
             log(f"  could not read the game's subtitles ({e.__class__.__name__}): game voices not left out")
@@ -1683,36 +1690,48 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     width, height, duration = probe(src)
     if height > width:
         raise SkipClip("it's a vertical (portrait) copy. Use the normal wide clip, or paste the clip's link")
-    if camfind.has_live_captions(src):
-        raise SkipClip("it has Twitch's subtitles in it")
-    found = camfind.find_cam(src)
-    cam = found["crop"]
-    log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
-    audio = decode_audio(src)
-    # The .txt records the opening that was asked for: a light pass leaves it out only for now.
-    wanted_hook = hook
-    if quick:
-        hook = zoom = level = False
-        heard = transcribe(src, audio, model_name=WHISPER_MODEL, quick=True, language=tune["language"])
-    else:
-        heard = transcribe(src, audio, language=tune["language"])
-    notes = []
-    words, game_words = without_game_voices(src, heard, notes)
-    log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
-    # The game talking still counts as something happening, so the trim looks at everything heard.
-    motion = motion_profile(src) if trim else None
     place = footage_of(info)
-    if place:  # more of the stream than the clip: the clip, and what runs into it and on after it
+    if not place and camfind.has_live_captions(src):  # a clip in its footage was checked by itself (fetch_clip)
+        raise SkipClip("it has Twitch's subtitles in it")
+    audio = decode_audio(src)
+    window = None
+    if place:
+        # More of the stream than the clip: what to keep is decided first, from the sound alone, and the
+        # heavy work (the cam, both listens, the game's subtitles) then looks at that part only. On the
+        # whole stream it took 2.5 times as long, and the cam was looked for in the minute before the clip.
+        cs, ce = place["cs"], place["ce"]
         try:
             speech = speech_parts(audio)
-        except Exception as e:  # the words' times, which hide short pauses, are better than nothing
-            log(f"  could not find the pauses by sound ({e.__class__.__name__}): going by the words")
-            speech = [(w["start"], w["end"]) for w in heard]
-        start, end = plan_span(audio, speech, motion, duration, (place["cs"], place["ce"]), tune["trim_max"], trim)
-        trimmed = max(0.0, start - place["cs"])
-        log(f"  kept: {max(0.0, place['cs'] - start):.1f} s of the stream before the clip, "
-            f"{end - place['ce']:.1f} s after it" + (f", {trimmed:.1f} s off the clip's start" if trimmed else ""))
+        except Exception as e:
+            log(f"  could not find the talking by sound ({e.__class__.__name__}): the clip only, no lead-up or after")
+            speech = []
+        clip_motion = motion_profile(src, (cs, ce)) if trim else None
+        start, end = plan_span(audio, speech, clip_motion, duration, (cs, ce), tune["trim_max"], trim)
+        window = (start, end)
+        trimmed = max(0.0, start - cs)
+        log(f"  kept: {max(0.0, cs - start):.1f} s of the stream before the clip, {end - ce:.1f} s after it"
+            + (f", {trimmed:.1f} s off the clip's start" if trimmed else ""))
+    found = camfind.find_cam(src, window=window) if window else camfind.find_cam(src)
+    cam = found["crop"]
+    log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
+    # The .txt records the opening that was asked for: a light pass leaves it out only for now.
+    wanted_hook = hook
+    a = window[0] if window else 0.0
+    sound = audio[int(a * 16000):int(window[1] * 16000)] if window else audio
+    if quick:
+        hook = zoom = level = False
+        heard = transcribe(src, sound, model_name=WHISPER_MODEL, quick=True, language=tune["language"])
     else:
+        heard = transcribe(src, sound, language=tune["language"])
+    if a:
+        heard = [dict(w, start=w["start"] + a, end=w["end"] + a) for w in heard]
+    notes = []
+    words, game_words = (without_game_voices(src, heard, notes, window=window) if window
+                         else without_game_voices(src, heard, notes))
+    log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
+    # The game talking still counts as something happening, so the trim looks at everything heard.
+    motion = (motion_profile(src, window) if window else motion_profile(src)) if trim else None
+    if not place:
         start, end = plan_trim(audio, heard, motion, duration, tune["trim_max"]) if trim else (0.0, duration)
         trimmed = start
         if start > 0 or end < duration:
@@ -2556,7 +2575,9 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     tune = style.engine(values)
     font = plan.get("caption_font") or caption_font(info)
     chosen = plan_look(plan, info, made_from)
-    found = camfind.find_cam(src)
+    # From the stream around a clip: the cam where this version's parts are, not a minute before them.
+    shown_part = (min(a for a, _ in pieces), max(b for _, b in pieces)) if footage_of(info) else None
+    found = camfind.find_cam(src, window=shown_part) if shown_part else camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
     words = plan_words(plan) if plan.get("words") is not None else caption_words(src, tune["language"])

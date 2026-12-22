@@ -145,7 +145,8 @@ def analyze(s, src, info, directory, names_path):
     for row in rows:
         if row["raw"] and row["end"] <= row["start"]:
             row["end"] = min(duration, round(row["start"] + 0.12, 3))
-    found = s.camfind.find_cam(src)
+    # From the stream around a clip: the cam where the cut is, not a minute before it.
+    found = s.camfind.find_cam(src, window=(start, duration)) if kept else s.camfind.find_cam(src)
     crop = found["crop"] if found.get("face") else None
     moments = []
     if crop:

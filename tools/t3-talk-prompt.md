@@ -14,7 +14,7 @@ First run of this thread:
 4. Read the short's .txt (SHORTS\<name minus .mp4>.txt) and its judging, SCORES[<key>]: the current scores and note, the earlier `rounds`, the `ab` picks and why. Get the clip it was made from and what is said in it:
    PROGRAM source "<name>" "WORK\<id>.mp4" --out-dir "SHORTS"
    PROGRAM transcript "WORK\<id>.mp4" "WORK\<id>.txt"
-   and look at a contact sheet of the short itself.
+   and look at a contact sheet of the short itself. For a Twitch clip the source is usually more than the clip: the stream around it, up to about a minute before and half a minute after. The short's .txt says so in its `Footage:` line: where the clip itself is in the source (`the clip is A-B s of it`) and what the first cut kept (`this short keeps C-D s`). Every time in a plan is in seconds of this source. Start from what the first cut kept. Reach further only for context a viewer needs to follow the moment, and leave out talk about something else. A short with no `Footage:` line was made from the clip alone.
 5. End your turn with a short summary in plain words (what the clip is, its scores and notes so far, what was already tried), then ask what they want changed. Nothing is made yet.
 
 When they answer:

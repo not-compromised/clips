@@ -296,6 +296,14 @@ class ThePlan(unittest.TestCase):
         made = self.plan(muted=[(580.0, 640.0)])
         self.assertEqual([m["clips"] for m in made["keep"]], [["b", "c"], []])
 
+    def test_a_moments_lead_up_and_what_comes_after_stop_at_a_muted_stretch_too(self):
+        first = self.plan()["keep"][0]
+        self.assertLess(first["start"], 566.0)  # with nothing muted it reaches further both ways
+        self.assertGreater(first["end"], 603.0)
+        first = self.plan(muted=[(540.0, 566.0), (603.0, 640.0)])["keep"][0]
+        self.assertEqual(first["clips"], ["a"])
+        self.assertEqual((first["start"], first["end"]), (566.0, 603.0))
+
 
 class TheSound(unittest.TestCase):
     """The person, 2026-12-25: "mixed and mastered professionally ... not too loud, too quiet in any parts"."""
@@ -392,7 +400,31 @@ class TheFinishedSoundIsMeasured(unittest.TestCase):
     def test_the_meter_is_read_for_the_whole_video_and_over_time(self):
         report = videos.sound_report(meter((10, -14.0), (10, -12.5), (10, -20.0)))
         self.assertEqual(report, {"lufs": -14.0, "peak": -1.4, "range": 4.6, "high": 1.5, "low": -6.0,
-                                  "pause": 0.0, "loud": [], "quiet": []})
+                                  "pause": 0.0, "loud": [], "quiet": [], "moments": []})
+
+    def test_a_whole_moment_quieter_than_the_rest_is_named(self):
+        # 9:00 of the first R.E.P.O. video (the review, 2026-12-25): 15 s that never dropped 10 dB under
+        # the rest, so nothing was flagged, but were 4.2 dB quieter from start to end.
+        spans = [(0.0, 20.0), (20.0, 35.0), (35.0, 55.0)]
+        report = videos.sound_report(meter((20, -14.0), (15, -18.5), (20, -14.0)), spans)
+        self.assertEqual(report["moments"], [[0.0, 0.0], [20.0, -4.5], [35.0, 0.0]])
+        self.assertEqual(videos.sound_faults(report), ["the moment at 0:20 is 4.5 dB quieter than the rest"])
+        line = videos.sound_line(report)
+        self.assertIn("Its quietest moment is 4.5 dB under the rest and its loudest 0.0 over", line)
+        self.assertIn("NEEDS A LOOK", line)
+        louder = videos.sound_report(meter((20, -14.0), (15, -10.5), (20, -14.0)), spans)
+        self.assertEqual(videos.sound_faults(louder), ["the moment at 0:20 is 3.5 dB louder than the rest"])
+
+    def test_a_moment_is_measured_by_what_is_heard_in_it_not_by_its_pauses(self):
+        report = videos.sound_report(meter((20, -14.0), (10, -14.0), (5, -40.0), (20, -14.0)),
+                                     [(0.0, 20.0), (20.0, 35.0), (35.0, 55.0)])
+        self.assertEqual(report["moments"][1], [20.0, 0.0])
+
+    def test_a_few_seconds_are_no_measure_of_a_moment(self):
+        report = videos.sound_report(meter((20, -14.0), (6, -20.0), (20, -14.0)),
+                                     [(0.0, 20.0), (20.0, 26.0), (26.0, 46.0)])
+        self.assertEqual([a for a, _ in report["moments"]], [0.0, 26.0])
+        self.assertEqual(videos.sound_faults(report), [])
 
     def test_a_good_video_has_nothing_to_look_at(self):
         report = videos.sound_report(meter())
@@ -461,12 +493,37 @@ class TheLoudestStretchesAreTurnedDown(Stubbed):
         path = os.path.join(self.tmp.name, "mixed.f32")
         tone(42, -20.0).tofile(path)
         self.stub(videos, measure=lambda path, raw=False, gain=None: meter((20, -14.0), (2, -8.0), (20, -14.0)))
-        self.assertEqual(videos.ride(path), 2.5)
+        self.assertEqual(videos.ride(path), (0.0, 2.5))
         out = np.fromfile(path, np.float32).reshape(-1, 2)
         self.assertEqual(len(out), 42 * RATE)
         self.assertAlmostEqual(level_of(out, 18, 21), -22.5, delta=0.1)
         self.assertAlmostEqual(level_of(out, 2, 14), -20.0, delta=0.1)
         self.assertAlmostEqual(level_of(out, 26, 40), -20.0, delta=0.1)
+
+    def test_a_whole_moment_quieter_than_the_rest_is_turned_up_but_never_one_down(self):
+        spans = [(0.0, 20.0), (20.0, 35.0), (35.0, 55.0), (55.0, 61.0), (61.0, 81.0)]
+        heard = meter((20, -14.0), (15, -18.5), (20, -10.0), (6, -25.0), (20, -30.0), whole="-14.0")
+        gains = videos.lift_gains(heard, spans)
+        self.assertEqual(gains[0], 0.0)
+        self.assertAlmostEqual(gains[1], 3.5)                 # to 1 dB under the rest
+        self.assertEqual(gains[2], 0.0)                        # louder than the rest: not turned down here
+        self.assertEqual(gains[3], 0.0)                        # too short to measure
+        self.assertEqual(gains[4], videos.MOMENT_UP)           # and never by more than that
+
+    def test_the_mix_itself_is_turned_up_there_and_only_there(self):
+        path = os.path.join(self.tmp.name, "mixed.f32")
+        tone(55, -20.0).tofile(path)
+        self.stub(videos, measure=lambda path, raw=False, gain=None: meter((20, -14.0), (15, -18.5), (20, -14.0)))
+        self.assertEqual(videos.ride(path, [(0.0, 20.0), (20.0, 35.0), (35.0, 55.0)]), (3.5, 0.0))
+        out = np.fromfile(path, np.float32).reshape(-1, 2)
+        self.assertEqual(len(out), 55 * RATE)
+        self.assertAlmostEqual(level_of(out, 21, 34), -16.5, delta=0.1)
+        self.assertAlmostEqual(level_of(out, 1, 19), -20.0, delta=0.1)
+        self.assertAlmostEqual(level_of(out, 36, 54), -20.0, delta=0.1)
+
+    def test_moments_are_where_their_pieces_are_in_the_video(self):
+        show = [piece(480), piece(600, fade_out=False), piece(300, fade_in=False), piece(1200)]
+        self.assertEqual(videos.moment_spans(show), [(0.0, 8.0), (8.0, 23.0), (23.0, 43.0)])
 
     def test_the_gain_makes_up_for_what_the_limiter_takes(self):
         heard = []
@@ -565,20 +622,32 @@ class Making(Stubbed):
         self.assertIn("Title: R.E.P.O. what: to expect?\n", text)
         self.assertIn("Twitch broadcast: https://www.twitch.tv/videos/123\n", text)
         self.assertIn("Sound: evened and mastered. -14.0 LUFS overall", text)
-        self.assertIn("0:00  opening: 8 s of the best moment", text)
-        self.assertIn("0:08  moment 1: ", text)
+        self.assertIn("Opening: off\n", text)
+        self.assertIn("0:00  moment 1: ", text)
         self.assertEqual(shorts.txt_info(text)["title"], "R.E.P.O. what: to expect?")
 
-    def test_the_opening_plays_first_then_the_moments_in_order_with_sound_exactly_as_long(self):
+    def test_the_moments_play_in_the_order_they_happened_with_sound_exactly_as_long(self):
         videos.make_video("123", self.videos_out)
         made = self.rendered[0]
-        self.assertEqual(len(made["show"]), 3)  # the opening, then two moments
-        self.assertEqual(made["show"][0]["frames"], videos.frames_in(videos.TEASER))
+        self.assertEqual(len(made["show"]), 2)  # the two moments, and no opening: nobody asked for one
         self.assertEqual([round(a) for a, _ in self.fetched], [round(a) for a, _ in sorted(self.fetched)])
-        self.assertEqual([p["stream"] for p in made["show"][1:]], [a for a, _ in self.fetched])
+        self.assertEqual([p["stream"] for p in made["show"]], [a for a, _ in self.fetched])
         pictures = sum(p["frames"] for p in made["show"])
         self.assertEqual(made["sound"], pictures * videos.SAMPLES * 2 * 4)  # two channels of 4-byte samples
         self.assertAlmostEqual(made["gain"], 6.4)  # from -20 to YouTube's -14, and what the limiter takes
+
+    def test_an_opening_asked_for_plays_first_and_the_txt_says_where_everything_then_is(self):
+        out = videos.make_video("123", self.videos_out, opening=True)
+        show = self.rendered[0]["show"]
+        self.assertEqual(len(show), 3)
+        self.assertEqual(show[0]["frames"], videos.frames_in(videos.TEASER))
+        self.assertTrue(1975 - videos.TEASER < show[0]["stream"] < 1995)  # where the voices were raised
+        self.assertEqual(show[0]["file"], show[2]["file"])  # from the best moment, fetched once
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("0:00  opening: 8 s of the best moment", text)
+        self.assertIn("0:08  moment 1: ", text)
+        self.assertNotIn("Opening: off", text)
 
     def test_a_moment_with_a_quiet_middle_is_fetched_once_and_shown_in_two_pieces_that_just_cut(self):
         quiet_middle = talk(0, 574) + talk(590, 3600)  # nobody says anything from 9:34 to 9:50
@@ -586,8 +655,8 @@ class Making(Stubbed):
         out = videos.make_video("123", self.videos_out)
         show = self.rendered[0]["show"]
         self.assertEqual(len(self.fetched), 2)
-        self.assertEqual(len(show), 4)  # the opening, the first moment in two pieces, the second
-        first, second = show[1], show[2]
+        self.assertEqual(len(show), 3)  # the first moment in two pieces, then the second
+        first, second = show[0], show[1]
         self.assertEqual(first["file"], second["file"])
         self.assertEqual((first["fade_in"], first["fade_out"], second["fade_in"], second["fade_out"]),
                          (True, False, False, True))

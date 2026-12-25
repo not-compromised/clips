@@ -56,18 +56,18 @@ TALK_UNDER = 12.0     # dB under the usual talking level where "talk" is a murmu
 JOIN_FADE = 0.01      # seconds the sound fades across a cut inside a moment (the picture just cuts): no click
 PICKS_UP_OVER = 8.0   # things have picked up where, over this many seconds...
 PICKS_UP_SHARE = 0.3  # ...there is something to hear this much of the time
-TEASER = 8.0          # seconds of the best moment shown first, before the video starts from the beginning
+TEASER = 8.0          # seconds of the best moment shown first, when an opening is asked for (see make_video)
 FADE = 0.15           # seconds each moment fades from and to black, so a cut reads as "later", not a glitch
 
 # The sound. The person, 2026-12-25, for every video: "I want the audio levels mixed and mastered
 # professionally. I don't want it sounding too loud, too quiet in any parts." So, in this order: every
 # stretch of talk in every moment is moved toward one speaking level for the whole video (the leveller
 # shorts use, emphasis.level_audio); whatever still stays well above the talk (a blast, a scream into the
-# mic) is brought most of the way back; the mix is then heard through a loudness meter and turned down
-# where 3 seconds of it are still too far over the rest (ride); the whole is set to the loudness YouTube
-# plays at, under a limiter; and the finished file is measured, with the numbers written beside the video
-# (sound_faults). Nothing is turned up where nobody talks: quiet that lasts is cut instead (tightened), so
-# no hiss or game hum is pumped up between sentences.
+# mic) is brought most of the way back; the mix is then heard through a loudness meter, and a whole moment
+# quieter than the rest is turned up, and 3 seconds still too far over the rest are turned down (ride);
+# the whole is set to the loudness YouTube plays at, under a limiter; and the finished file is measured,
+# with the numbers written beside the video (sound_faults). Nothing is turned up between sentences alone:
+# quiet that lasts is cut instead (tightened), so no hiss or game hum is pumped up in the pauses.
 SOUND_RATE = emphasis.RATE  # samples a second of the finished sound, two channels
 SAMPLES = SOUND_RATE // FPS  # of sound for each picture, so sound and picture stay together to the sample
 OVER_TALK = 4.0       # dB above the usual talking level that a sound may stay
@@ -90,6 +90,12 @@ METER_OVER = 3.0      # seconds each of the meter's readings covers: the 3 secon
 METER_STEP = 0.1      # seconds between its readings
 QUIET_UNDER = 10.0    # dB under it that counts as too quiet...
 QUIET_FOR = 6.0       # ...when it lasts this long: a pause between sentences is not a fault
+MOMENT_UNDER = 1.0    # dB under the mix's own loudness that a whole moment may be before it is turned up to it.
+                      # Its talk can be at the right level and the moment still quiet, when little is said in
+                      # it: one of 15 s came out 4.2 dB under the rest, another 2.7 (the review, 2026-12-25)
+MOMENT_UP = 4.0       # dB a moment is turned up by at most. Never down: what is too loud in it is already tamed
+MOMENT_WITHIN = 3.0   # dB a whole moment of a finished video may be off the rest...
+MOMENT_LEAST = 8.0    # ...when it is at least this long: a few seconds are no measure of a moment
 
 VIDEO_LINK = re.compile(r"^(?:(?:https?://)?(?:www\.|m\.)?twitch\.tv/videos/|v)?(\d+)(?:[?#].*)?$", re.I)
 
@@ -446,11 +452,13 @@ def plan(stream, db, speech, sound, minutes=None):
     scale = float(np.percentile(raised, HEAT_FLOOR)) if raised.size else 1.0
     found = clip_moments(stream["clips"], limits)
     found += heat_moments(hot, found, limits)
-    for a, b in stream.get("muted") or []:  # Twitch's silence where it heard music: nothing to show there
-        found = [m for m in found if m["end"] <= a or b <= m["start"]]
+    muted = stream.get("muted") or []  # Twitch's silence where it heard music: nothing of it is shown
+    found = [m for m in found if all(m["end"] <= a or b <= m["start"] for a, b in muted)]
     candidates, busy = [], heard(db, speech)
     for m in found:
-        m = tightened(shaped(m, speech, sound, limits), busy)
+        free = (max([limits[0]] + [b for _, b in muted if b <= m["start"]]),  # its lead-up and what comes
+                min([limits[1]] + [a for a, _ in muted if a >= m["end"]]))    # after stop there too
+        m = tightened(shaped(m, speech, sound, free), busy)
         candidates.append(dict(m, score=score(dict(m, start=m["core"][0], end=m["core"][1]), hot, scale or 1.0)))
     target = aim(limits[1] - limits[0], minutes)
     keep = pick(candidates, target)
@@ -517,7 +525,7 @@ def usual_of(sounds):
     return emphasis.usual_level(chunks) if chunks else None
 
 
-SOUND_FRAME = re.compile(r"t:\s*([\d.]+)\s+TARGET:.*?\bS:\s*(-?[\d.]+)")
+SOUND_FRAME = re.compile(r"t:\s*([\d.]+)\s+TARGET:.*?\bM:\s*(-?[\d.]+)\s+S:\s*(-?[\d.]+)")
 
 
 def stretches(frames, wrong, least, worst):
@@ -543,10 +551,45 @@ def readings(log):
     if not found:
         raise RuntimeError("FFmpeg did not report the sound's loudness")
     lufs = float(found[-1])
-    frames = [(float(t), float(s) - lufs) for t, s in SOUND_FRAME.findall(log) if float(t) >= METER_OVER]
+    frames = [(float(t), float(s) - lufs) for t, _, s in SOUND_FRAME.findall(log) if float(t) >= METER_OVER]
     if not frames:
         raise RuntimeError("FFmpeg did not report the sound's loudness over time")
     return lufs, frames
+
+
+def loudness_between(log, a, b):
+    """The loudness (LUFS) of the sound from a to b seconds, from the meter's 0.4-second readings, worked
+    out as the meter works out the whole's: readings under -70 don't count, nor those more than 10 under
+    the rest of the stretch. None when there is nothing in it to measure."""
+    power = np.array([10 ** (float(m) / 10) for t, m, _ in SOUND_FRAME.findall(log)
+                      if a + 0.4 <= float(t) <= b + 1e-6 and float(m) > -70.0])
+    if not power.size:
+        return None
+    return float(10 * np.log10(power[power > power.mean() / 10].mean()))
+
+
+def moment_spans(show):
+    """(start, end) in seconds of the video of each moment shown, its pieces together (see make_video)."""
+    spans, at = [], 0
+    for p in show:
+        a, at = at, at + p["frames"]
+        if p["fade_in"] or not spans:
+            spans.append([a / FPS, at / FPS])
+        else:
+            spans[-1][1] = at / FPS
+    return [tuple(x) for x in spans]
+
+
+def lift_gains(log, spans):
+    """A gain in dB for each moment of a mix (spans, see moment_spans): one that is, as a whole, more than
+    MOMENT_UNDER under the mix's own loudness is turned up to that, by MOMENT_UP at most. Nothing for one
+    shorter than MOMENT_LEAST, and never down."""
+    lufs = readings(log)[0]
+    gains = []
+    for a, b in spans:
+        level = loudness_between(log, a, b) if b - a >= MOMENT_LEAST else None
+        gains.append(0.0 if level is None else float(np.clip(lufs - MOMENT_UNDER - level, 0.0, MOMENT_UP)))
+    return gains
 
 
 def ride_gains(frames, seconds):
@@ -564,23 +607,33 @@ def ride_gains(frames, seconds):
     return np.convolve(np.pad(gain, size, mode="edge"), np.ones(size) / size, mode="same")[size:-size]
 
 
-def ride(path):
-    """The raw mix at `path` turned down where 3 seconds of it are too far over the rest (ride_gains), in
-    place, a minute at a time. Returns the most it was turned down by, in dB."""
-    lufs, frames = readings(measure(path, raw=True))
-    seconds = os.path.getsize(path) / (8 * SOUND_RATE)
-    gain = ride_gains(frames, seconds)
-    if not (gain < -0.05).any():
-        return 0.0
-    at = np.arange(len(gain)) * METER_STEP * SOUND_RATE
-    sound = np.memmap(path, np.float32, "r+").reshape(-1, 2)
-    size = 60 * SOUND_RATE
-    for k in range(0, len(sound), size):
-        factor = 10 ** (np.interp(np.arange(k, min(len(sound), k + size)), at, gain) / 20)
-        sound[k:k + size] = (sound[k:k + size] * factor[:, None]).astype(np.float32)
-    sound.flush()
-    del sound
-    return round(float(-gain.min()), 1)
+def ride(path, spans=()):
+    """The raw mix at `path` ridden like a fader, in place, by what a loudness meter hears in it: first each
+    whole moment that is quieter than the rest is turned up (lift_gains; spans: the moments, see
+    moment_spans), then wherever 3 seconds are too far over the rest they are turned down (ride_gains), a
+    minute at a time. Returns (the most a moment was turned up, the most a stretch was turned down), dB."""
+    log = measure(path, raw=True)
+    lifts = lift_gains(log, spans)
+    if any(lifts):
+        sound = np.memmap(path, np.float32, "r+").reshape(-1, 2)
+        for (a, b), gain in zip(spans, lifts):
+            if gain:  # a moment starts and ends in a fade, so its gain can start and end there
+                sound[int(round(a * SOUND_RATE)):int(round(b * SOUND_RATE))] *= np.float32(10 ** (gain / 20))
+        sound.flush()
+        del sound
+        log = measure(path, raw=True)
+    _, frames = readings(log)
+    gain = ride_gains(frames, os.path.getsize(path) / (8 * SOUND_RATE))
+    if (gain < -0.05).any():
+        at = np.arange(len(gain)) * METER_STEP * SOUND_RATE
+        sound = np.memmap(path, np.float32, "r+").reshape(-1, 2)
+        size = 60 * SOUND_RATE
+        for k in range(0, len(sound), size):
+            factor = 10 ** (np.interp(np.arange(k, min(len(sound), k + size)), at, gain) / 20)
+            sound[k:k + size] = (sound[k:k + size] * factor[:, None]).astype(np.float32)
+        sound.flush()
+        del sound
+    return round(max(lifts, default=0.0), 1), round(float(-gain.min()), 1) if (gain < -0.05).any() else 0.0
 
 
 def gain_for(path):
@@ -592,12 +645,13 @@ def gain_for(path):
     return gain + float(np.clip(short, 0.0, 1.5))
 
 
-def sound_report(log):
+def sound_report(log, spans=()):
     """What FFmpeg's loudness meter (ebur128=peak=true) heard in a finished video: {"lufs": the whole,
     "peak": its loudest true peak in dB, "range": how far its loud and quiet parts are apart (LU), "high" and
     "low": its loudest and quietest 3 seconds against the whole (dB), "pause": seconds its longest quiet
     stretch lasts, "loud" and "quiet": the stretches that are too loud or too quiet, each (start in the
-    video, seconds, how far over or under the whole)."""
+    video, seconds, how far over or under the whole), "moments": for each moment of at least MOMENT_LEAST
+    (spans, see moment_spans) [its start in the video, how far the whole of it is over or under the rest]."""
     def last(pattern):
         found = re.findall(pattern, log)
         if not found:
@@ -605,9 +659,12 @@ def sound_report(log):
         return float(found[-1])
     lufs, frames = readings(log)
     pauses = stretches(frames, lambda s: s < -QUIET_UNDER, 0.0, min)
+    moments = [[round(a, 1), level] for a, level in ((a, loudness_between(log, a, b)) for a, b in spans
+                                                     if b - a >= MOMENT_LEAST) if level is not None]
     return {"lufs": lufs, "peak": last(r"\bPeak:\s+(-?[\d.]+) dBFS"), "range": last(r"\bLRA:\s+([\d.]+) LU"),
             "high": round(max(s for _, s in frames), 1), "low": round(min(s for _, s in frames), 1),
             "pause": max((seconds for _, seconds, _ in pauses), default=0.0),
+            "moments": [[a, round(level - lufs, 1)] for a, level in moments],
             "loud": stretches(frames, lambda s: s > LOUD_OVER, LOUD_FOR, max),
             "quiet": stretches(frames, lambda s: s < -QUIET_UNDER, QUIET_FOR - METER_OVER, min)}
 
@@ -623,16 +680,23 @@ def sound_faults(report):
         faults.append(f"too loud for {seconds:.0f} s from {clock(start)} ({over:.1f} dB over the rest)")
     for start, seconds, under in report["quiet"]:
         faults.append(f"too quiet for {seconds:.0f} s from {clock(start)} ({-under:.1f} dB under the rest)")
+    for start, off in report["moments"]:
+        if abs(off) > MOMENT_WITHIN:
+            faults.append(f"the moment at {clock(start)} is {abs(off):.1f} dB "
+                          f"{'louder' if off > 0 else 'quieter'} than the rest")
     return faults
 
 
 def sound_line(report):
     """The .txt's Sound line: the measurements, and what needs a look if anything does."""
     faults = sound_faults(report)
+    off = [x for _, x in report["moments"]]
+    moments = (f" Its quietest moment is {max(0.0, -min(off)):.1f} dB under the rest and its loudest "
+               f"{max(0.0, max(off)):.1f} over (more than {MOMENT_WITHIN:.0f} is a fault)." if off else "")
     return (f"Sound: evened and mastered. {report['lufs']:.1f} LUFS overall (YouTube plays at {LOUDNESS:.0f}), "
             f"loudest peak {report['peak']:.1f} dB. Its loudest 3 seconds are {report['high']:.1f} dB over the "
             f"video's own level (more than {LOUD_OVER:.0f} is too loud) and its longest quiet stretch is "
-            f"{report['pause']:.1f} s ({QUIET_FOR:.0f} or more is too quiet)."
+            f"{report['pause']:.1f} s ({QUIET_FOR:.0f} or more is too quiet).{moments}"
             + (" NEEDS A LOOK: " + "; ".join(faults) + "." if faults else ""))
 
 
@@ -726,9 +790,11 @@ def description(stream, made, kept, teaser, sound):
     return "\n".join(lines + rows) + "\n"
 
 
-def make_video(target, out_dir, minutes=None):
+def make_video(target, out_dir, minutes=None, opening=False):
     """One best-moments video of a saved broadcast, into out_dir with its .txt and the moments looked at.
-    Refused while live, or when Twitch can't be asked: it fetches a lot and works the PC hard."""
+    Refused while live, or when Twitch can't be asked: it fetches a lot and works the PC hard.
+    opening: start with TEASER seconds of the best moment. Off unless asked for: nobody asked for one, and
+    picked by its sound alone the first one was a loading screen (the review, 2026-12-25)."""
     video = broadcast_id(target)
     if not video:
         raise RuntimeError("That is not a Twitch broadcast. Give its link (twitch.tv/videos/...) or its number.")
@@ -760,7 +826,7 @@ def make_video(target, out_dir, minutes=None):
             return np.frombuffer(raw, np.float32)
 
         made = plan(stream, db, speech, sound, minutes)
-        kept, teaser = made["keep"], made["teaser"]
+        kept, teaser = made["keep"], made["teaser"] if opening else None
         if not kept:
             raise RuntimeError("No moment worth keeping was found in that broadcast.")
         shorts.log(f"  keeping {len(kept)} of {len(made['candidates'])} moments, "
@@ -768,7 +834,7 @@ def make_video(target, out_dir, minutes=None):
         # The pieces in the order shown. Each: the "file" it is in, where it starts in that file ("at") and
         # in the stream ("stream"), how many pictures long it is ("frames"), and whether a moment starts
         # ("fade_in") or ends ("fade_out") there; a cut inside a moment has neither.
-        show, opening = [], None
+        show, first = [], None
         for i, m in enumerate(kept):
             path = shorts.download_stream(video, m["start"], m["end"], f"{video}.{i}")
             made_files.append(path)
@@ -777,10 +843,10 @@ def make_video(target, out_dir, minutes=None):
                 show.append({"file": path, "at": x - m["start"], "stream": x, "frames": frames_in(min(y, got) - x),
                              "fade_in": k == 0, "fade_out": k == len(m["parts"]) - 1})
                 if teaser and x <= teaser[0] and teaser[1] <= y:
-                    opening = {"file": path, "at": teaser[0] - m["start"], "stream": teaser[0],
+                    first = {"file": path, "at": teaser[0] - m["start"], "stream": teaser[0],
                                "frames": frames_in(TEASER), "fade_in": True, "fade_out": True}
-        if opening:
-            show.insert(0, opening)
+        if first:
+            show.insert(0, first)
         else:
             teaser = None
         shorts.log(f"  fetched {len(kept)} moments; mixing the sound")
@@ -800,11 +866,14 @@ def make_video(target, out_dir, minutes=None):
             for p in show:
                 samples, talk = sound_of(p)
                 evened(samples, talk, usual, p["fade_in"], p["fade_out"]).tofile(f)
-        down = ride(mixed)
+        spans = moment_spans(show)
+        up, down = ride(mixed, spans)
+        if up:
+            shorts.log(f"  turned its quietest moments up by up to {up:.1f} dB")
         if down:
             shorts.log(f"  turned its loudest stretches down by up to {down:.1f} dB")
         render(show, mixed, gain_for(mixed), part)
-        report = sound_report(measure(part))
+        report = sound_report(measure(part), spans)
         for fault in sound_faults(report):
             shorts.log(f"  sound needs a look: {fault}")
         with open(base + ".txt", "w", encoding="utf-8") as f:  # before the video shows up, as with a short
@@ -833,6 +902,8 @@ def cli(argv):
     m.add_argument("broadcast", help="a Twitch broadcast link, or its number")
     m.add_argument("--out", required=True, help="the folder the video goes in")
     m.add_argument("--minutes", type=float, help="how long to aim for; 8 to 20 by the stream's length if left out")
+    m.add_argument("--opening", action="store_true",
+                   help="start with 8 s of the best moment, picked by its sound alone (it may show a loading screen)")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         for b in saved_broadcasts():
@@ -840,7 +911,7 @@ def cli(argv):
                   + ("  (being streamed)" if b["live"] else ""))
         return 0
     try:
-        out = make_video(a.broadcast, a.out, a.minutes)
+        out = make_video(a.broadcast, a.out, a.minutes, a.opening)
     except Exception as e:
         shorts.log(f"  failed: {e}")
         return 1

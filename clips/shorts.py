@@ -677,6 +677,7 @@ def fetch_again(url, slug, place, kept, whole):
         src = None
     if src and silent < MUTED_LEAST:
         return src, place
+    log("  the stream around the clip is " + (f"silent for {silent:.0f} s now" if src else "gone from Twitch"))
     clip = None
     try:
         clip = download(url, slug)
@@ -2759,6 +2760,11 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
         raise SkipClip("it has Twitch's subtitles in it")
     # Without `keep`, a version of a short from the stream keeps what the first cut kept, not all of it.
     pieces = plan_pieces(plan, duration, footage_whole(info))
+    place = footage_of(info)
+    if place and place["gone"] and any(a < place["cs"] - 0.5 or b > place["ce"] + 0.5 for a, b in pieces):
+        raise ValueError(f"The stream around this clip is gone from Twitch or muted now. Only {place['cs']:.1f}-"
+                         f"{place['ce']:.1f} s of the source is left and the rest is a still picture with no sound, "
+                         "so `keep` and `hook` must be inside that.")
     title = plan_title(plan, info)
     # A new version keeps the style its short was made with; the plan's own choices win over it.
     revision, values = style.of_short(info)

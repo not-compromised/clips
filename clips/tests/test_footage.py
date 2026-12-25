@@ -521,6 +521,14 @@ class OnlyTheKeptPartIsWorkedOn(Stubbed):
         self.assertEqual(asked["zooms"], (50, 104, [1.0]))  # heard at 51 s: 1 s into the part looked at
         self.assertEqual(asked["subtitles"], 0)  # the clip itself was checked when it was fetched
 
+    def test_a_plan_cannot_show_the_still_picture_around_a_clip_whose_stream_is_gone(self):
+        self.stub(shorts, probe=lambda p: (1920, 1080, 136.0))
+        place = {"video": "7", "a": 100.0, "b": 236.0, "cs": 68.0, "ce": 98.0, "gone": True}
+        info = {"url": "https://clips.twitch.tv/Abc-123", "footage": shorts.footage_text(place, (50.0, 104.0))}
+        for plan in ({"keep": [[50, 104]]}, {"keep": [[70, 90]], "hook": [60, 62]}):
+            with self.assertRaisesRegex(ValueError, "68.0-98.0 s"):
+                shorts.make_version("src.mp4", plan, info, "PoE.mp4", 2, out_dir=self.out)
+
     def test_a_plan_that_keeps_nothing_named_keeps_what_the_first_cut_kept(self):
         # Review finding, round 2: without `keep`, a version showed all 136 s, the dull minute before the clip too.
         self.assertEqual(shorts.plan_pieces({}, 136.0, (44.0, 104.4)), [[44.0, 104.4]])

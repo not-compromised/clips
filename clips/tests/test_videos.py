@@ -597,7 +597,8 @@ class Making(Stubbed):
                 f.write(b"video")
             return out_file
 
-        self.stub(shorts, is_live=lambda: False, download_stream=download_stream,
+        # No FFmpeg here, as on GitHub: asking where it is fails on a PC without one.
+        self.stub(shorts, is_live=lambda: False, download_stream=download_stream, tool=lambda name: name,
                   probe=lambda path: (1920, 1080, length_of(path)),
                   sound_track=lambda path, a, b: tone(b - a, -24.0),
                   run=lambda args, **kw: type("P", (), {"stdout": b"", "stderr": b""})())

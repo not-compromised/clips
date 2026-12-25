@@ -472,7 +472,7 @@ FOOTAGE_PACE_LIVE = 4  # while live, footage is read at 4 times its own speed (a
 FOOTAGE_LINE = re.compile(r"Twitch broadcast (\d+) from (\d+(?:\.\d+)?) to (\d+(?:\.\d+)?) s; "
                           r"the clip is (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s of it")
 FOOTAGE_KEPT = re.compile(r"this short keeps (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s")
-FOOTAGE_LIMIT = 300.0  # seconds fetching a stretch may take (4 times its length when that is more), then it is
+FOOTAGE_LIMIT = 300.0  # seconds fetching a stretch may take (twice its length when that is more), then it is
                        # stopped: a connection that stalled held the watcher's lock for good (review, 2026-12-25)
 FOOTAGE_HOLE = 0.5     # seconds without picture or sound in it that mean a piece never came. yt-dlp calls that a
                        # success, and the short then started 10 s early with its captions out of step (same review)
@@ -608,7 +608,7 @@ def download_stretch(video, a, b, name):
         run([tool("yt-dlp"), "--no-warnings", "--no-part", "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
              *(["--downloader-args", f"ffmpeg_i:-readrate {FOOTAGE_PACE_LIVE}"] if live else []),
              "-f", "b[format_id!^=portrait]", "-S", "res,fps", "--download-sections", f"*{a:.3f}-{b:.3f}",
-             "-o", out, f"https://www.twitch.tv/videos/{video}"], limit=max(FOOTAGE_LIMIT, 4 * (b - a)))
+             "-o", out, f"https://www.twitch.tv/videos/{video}"], limit=max(FOOTAGE_LIMIT, 2 * (b - a)))
     except BaseException:
         remove(out)
         raise

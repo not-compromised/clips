@@ -472,7 +472,7 @@ class Videos(unittest.TestCase):
               {video: "456", title: "Another", date: "2026-12-24", game: "A game", live: false, length: "2:00:00", here: false, aside: false}]}),
             make_video: say("make"), remake_video: say("remake"), copy: say("copy"), video_auto: say("auto", on => { answer.auto = on; return {ok: true}; }),
             video_score: say("score", (k, n, row, v) => { if (v) it().scores[row] = v; else delete it().scores[row]; return {ok: true}; }),
-            video_note: say("note", (k, n, text) => { if (window.refuse) return {ok: false, error: "Not saved."}; it().note = text; return {ok: true}; }),
+            video_note: say("note", (k, n, text) => { if (window.refuse) return {ok: false, error: "Not saved."}; if (n === it().name) it().note = text; return {ok: true}; }),
             video_finish: say("finish", (k, n, on) => { it().finished = on; return {ok: true}; }),
             video_text: say("text"), video_posted: say("posted", (k, n, on) => { it().posted = on ? "2026-12-25" : null; return {ok: true}; })}};
           S = {categories: ["Moment"], jobs: [], items: [], drops: [], aside: [], log: [], asks: [], stats: {count: 0}, watcher: {on: true}, every: 15, last: "", videos: {todo: 1, newest: {key: "123", name: "A.mp4", title: "A"}}};
@@ -556,7 +556,7 @@ class Videos(unittest.TestCase):
         self.assertEqual(self.page.input_value('[data-box="note"]'), "Too much walking")  # not redrawn under the cursor
         self.page.wait_for_function("asked.some(a => a[0] === 'note' && a[3].endsWith('walking'))")
         self.assertEqual({a[1] for a in self.asked("note")}, {"A.mp4"})
-        self.page.evaluate("document.activeElement.blur(); answer.items[0].note = ''")
+        self.page.evaluate("document.activeElement.blur()")
         self.page.wait_for_function("document.querySelector('[data-box=note]').dataset.name === 'A v2.mp4'")
         self.assertEqual(self.page.input_value('[data-box="note"]'), "")
 

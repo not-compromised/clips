@@ -1,10 +1,13 @@
 """A short of a Twitch clip is made from the stream around the clip, keeping the lead-up and the reaction
 but nothing quiet (the person, 2026-12-22). Same rules as test_clips.py: no internet, no FFmpeg, no speech
 model, no window."""
+import io
+import json
 import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -166,12 +169,12 @@ class FetchingTheStream(Stubbed):
 
         def download_stream(video, a, b, name):
             self.asked.append((video, a, b))
-            if self.stream_gone:
+            if self.stream_gone or self.no_answer:
                 raise RuntimeError("yt-dlp failed: HTTP Error 404")
             return file("stream", self.stream_sound, len(self.stream_sound) / RATE)
 
-        self.stream_gone = False
-        self.stub(shorts, download=lambda url, slug: file("clip", self.clip_sound, 30.0),
+        self.stream_gone = self.no_answer = False
+        self.stub(shorts, broadcast_gone=lambda video: self.stream_gone, download=lambda url, slug: file("clip", self.clip_sound, 30.0),
                   download_stream=download_stream,
                   decode_audio=lambda p: self.files[p][0], probe=lambda p: (1920, 1080, self.files[p][1]),
                   frozen_around=lambda clip, before, total, name: file("held", None, total))
@@ -232,6 +235,57 @@ class FetchingTheStream(Stubbed):
         self.assertEqual(self.left(), ["held"])
         self.assertIn(shorts.FOOTAGE_GONE, shorts.footage_text(again))
 
+    PLACE = {"video": "7", "a": 100.0, "b": 226.5, "cs": 68.25, "ce": 98.25, "gone": False}
+
+    def test_a_remake_whose_fetch_fails_fails_and_is_not_made_from_the_clip(self):
+        # Review, 2026-12-25: any failed fetch counted as "gone", and the lesser short replaced the good one.
+        self.no_answer = True
+        with self.assertRaisesRegex(RuntimeError, "nothing was changed"):
+            shorts.fetch_clip("Abc-123", place=self.PLACE)
+        self.assertEqual(self.left(), [])
+
+        def cannot_ask(video):
+            raise OSError("no network")
+        self.stub(shorts, broadcast_gone=cannot_ask)
+        with self.assertRaisesRegex(RuntimeError, "nothing was changed"):
+            shorts.fetch_clip("Abc-123", place=self.PLACE)
+
+    def test_a_short_that_shows_the_stream_is_not_replaced_once_that_is_gone(self):
+        self.stream_gone = True
+        with self.assertRaisesRegex(RuntimeError, "no longer has the stream"):
+            shorts.fetch_clip("Abc-123", place=self.PLACE, kept=(50.0, 104.0), whole=True)
+        self.assertEqual(self.left(), [])
+
+    def test_a_stream_muted_since_counts_as_gone(self):
+        self.stream_sound[int(60 * RATE):int(90 * RATE)] = 0.0
+        src, again = shorts.fetch_clip("Abc-123", place=self.PLACE, kept=(50.0, 104.0))
+        self.assertTrue(again["gone"])
+        self.assertEqual(self.left(), ["held"])
+        with self.assertRaisesRegex(RuntimeError, "has muted it"):
+            shorts.fetch_clip("Abc-123", place=self.PLACE, kept=(50.0, 104.0), whole=True)
+
+    def test_a_clip_that_was_always_silent_there_is_not_muted(self):
+        self.stream_sound[int(75 * RATE):int(80 * RATE)] = 0.0
+        self.clip_sound = self.stream_sound[int(68.25 * RATE):int(98.25 * RATE)].copy()
+        src, again = shorts.fetch_clip("Abc-123", place=self.PLACE)
+        self.assertEqual((again, self.left()), (self.PLACE, ["stream"]))
+        src, place = shorts.fetch_clip("Abc-123", {"video": {"id": "1"}, "videoOffsetSeconds": 4172})
+        self.assertIsNotNone(place)
+
+    def test_a_stream_half_muted_over_the_clip_is_not_used(self):
+        self.stream_sound[int(70 * RATE):int(80 * RATE)] = 0.0  # still 0.8 alike, over the bar
+        src, place = shorts.fetch_clip("Abc-123", {"video": {"id": "1"}, "videoOffsetSeconds": 4172})
+        self.assertIsNone(place)
+        self.assertEqual(self.left(), ["clip"])
+
+    def test_a_clip_is_not_left_behind_when_its_subtitles_cannot_be_looked_for(self):
+        def fails(p):
+            raise OSError("no frames")
+        self.stub(shorts.camfind, has_live_captions=fails)
+        with self.assertRaises(OSError):
+            shorts.fetch_clip("Abc-123", {})
+        self.assertEqual(self.left(), [])
+
     def test_a_short_from_before_footage_is_remade_from_the_clip_alone(self):
         src, place = shorts.fetch_clip("Abc-123", {"video": {"id": "1"}, "videoOffsetSeconds": 4172}, alone=True)
         self.assertIsNone(place)
@@ -246,7 +300,7 @@ class FetchingWhileLive(Stubbed):
             ran.append(args)
             open(args[args.index("-o") + 1], "w").close()
 
-        self.stub(shorts, run=fake_run, is_live=live, tool=lambda name: os.path.join(self.tmp.name, name))
+        self.stub(shorts, run=fake_run, hole=lambda path: 0.0, is_live=live, tool=lambda name: os.path.join(self.tmp.name, name))
         shorts.download_stream("7", 100.0, 236.0, "Abc-123")
         return ran[0]
 
@@ -261,6 +315,76 @@ class FetchingWhileLive(Stubbed):
         def fails():
             raise OSError("no network")
         self.assertIn("--downloader-args", self.fetch(fails))
+
+
+class AFetchThatGoesWrong(Stubbed):
+    def test_a_tool_that_stalls_is_stopped_with_what_it_started(self):
+        mark = os.path.join(self.tmp.name, "still going")
+        child = f"import time; time.sleep(3); open({mark!r}, 'w').close()"
+        stalled = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
+        began = time.time()
+        with self.assertRaisesRegex(RuntimeError, "was stopped"):
+            shorts.run([sys.executable, "-c", stalled], limit=1.5)
+        self.assertLess(time.time() - began, 20)
+        time.sleep(3)
+        self.assertFalse(os.path.exists(mark))
+
+    def fetch(self, holes):
+        """download_stream with a file each time, `holes` seconds missing from each."""
+        limits = []
+
+        def fake_run(args, limit=None, **kw):
+            limits.append(limit)
+            open(args[args.index("-o") + 1], "w").close()
+        self.stub(shorts, run=fake_run, is_live=lambda: False, tool=lambda name: os.path.join(self.tmp.name, name),
+                  hole=lambda path: holes.pop(0))
+        try:
+            return shorts.download_stream("7", 100.0, 236.0, "Abc-123"), limits
+        except shorts.Damaged:
+            return None, limits
+
+    def left(self):
+        return [n for n in os.listdir(shorts.WORK) if ".stream." in n]
+
+    def test_a_stretch_with_a_piece_missing_is_fetched_once_more_then_refused(self):
+        out, limits = self.fetch([10.0, 0.02])
+        self.assertTrue(os.path.exists(out))
+        self.assertEqual(limits, [shorts.FOOTAGE_LIMIT] * 2)
+        os.remove(out)
+        self.assertEqual(self.fetch([10.0, 10.0])[0], None)
+        self.assertEqual(self.left(), [])
+
+    def test_a_missing_piece_shows_in_the_times_of_the_packets(self):
+        def packets(kinds, end=30.0):
+            return json.dumps({"format": {"duration": str(end)}, "packets": [
+                {"codec_type": kind, "pts_time": str(t)} for kind, times in kinds.items() for t in times]}).encode()
+
+        def seconds(a, b):
+            return [a + k / 10 for k in range(int((b - a) * 10))]
+        for kinds, missing in (({"video": seconds(0, 30), "audio": seconds(0, 30)}, 0.1),
+                               ({"video": seconds(0, 10) + seconds(20, 30), "audio": seconds(0, 30)}, 10.1),
+                               ({"video": seconds(0, 30), "audio": seconds(6.6, 30)}, 6.6),
+                               ({"video": seconds(0, 30), "audio": seconds(0, 20)}, 10.1),
+                               ({"video": seconds(0, 30)}, 30.0)):
+            self.stub(shorts, tool=lambda name: name, run=lambda args, **kw: mock.Mock(stdout=packets(kinds)))
+            self.assertAlmostEqual(shorts.hole("x.mp4"), missing, delta=0.01)
+
+    def test_a_fetch_that_fails_leaves_nothing_behind(self):
+        def fake_run(args, limit=None, **kw):
+            open(args[args.index("-o") + 1], "w").close()
+            raise RuntimeError("yt-dlp failed")
+        self.stub(shorts, run=fake_run, is_live=lambda: False, tool=lambda name: os.path.join(self.tmp.name, name))
+        with self.assertRaises(RuntimeError):
+            shorts.download_stream("7", 100.0, 236.0, "Abc-123")
+        self.assertEqual(self.left(), [])
+
+    def test_an_answer_with_an_error_in_it_does_not_mean_gone(self):
+        answer = {"data": {"video": None}, "errors": [{"message": "service timeout"}]}
+        self.stub(shorts.urllib.request, urlopen=lambda req, timeout=0: io.BytesIO(json.dumps(answer).encode()))
+        with self.assertRaisesRegex(RuntimeError, "service timeout"):
+            shorts.broadcast_gone("7")
+        del answer["errors"]
+        self.assertTrue(shorts.broadcast_gone("7"))
 
 
 class MakingAShortFromFootage(Stubbed):
@@ -426,7 +550,7 @@ class TheWatcherWaitsForTheStreamAfterANewClip(Stubbed):
                 "ts": int(time.time() - made_ago)}
         self.stub(shorts, is_live=lambda: True, last_stream_title=lambda: "", clip_details=lambda slug: {},
                   recent_clips=lambda days=7: [clip],
-                  fetch_clip=lambda slug, details=None, place=None, alone=False: (os.path.join(self.tmp.name, "s"), None),
+                  fetch_clip=lambda slug, details=None, place=None, alone=False, kept=None, whole=False: (os.path.join(self.tmp.name, "s"), None),
                   make_short=lambda *a, **k: made.append(1) or os.path.join(self.out, "s.mp4"))
         open(os.path.join(self.tmp.name, "s"), "w").close()
         shorts.watch_once(quiet=True)
@@ -441,6 +565,20 @@ class TheWatcherWaitsForTheStreamAfterANewClip(Stubbed):
         made, seen = self.check(shorts.FOOTAGE_WAIT + 5)
         self.assertEqual(made, [1])
         self.assertIn("done", seen["Abc-123"])
+
+
+    def test_a_clip_from_the_last_seconds_of_a_stream_gets_another_check(self):
+        # It waited for the next scheduled run, up to 15 minutes away.
+        waits, slept = [True, True, False], []
+        self.stub(shorts, is_live=lambda: False, switched_off=lambda: False, watch_once=lambda days, quiet: waits.pop(0))
+        self.assertTrue(shorts.watch(sleep=slept.append))
+        self.assertEqual((waits, slept), ([], [shorts.LIVE_EVERY] * 2))
+        waits += [True] * 9
+        shorts.watch(sleep=slept.append)
+        self.assertEqual(len(waits), 6)  # and no more than two, whatever the clips say
+
+    def test_a_slow_clock_does_not_hold_a_clip_back(self):
+        self.assertEqual(self.check(-600)[0], [1])
 
 
 class RemakesUseTheSameFootage(Stubbed):
@@ -468,7 +606,7 @@ class RemakesUseTheSameFootage(Stubbed):
     def test_the_command_line_takes_them_through_to_the_fetch(self):
         asked = {}
 
-        def fetch(slug, details=None, place=None, alone=False):
+        def fetch(slug, details=None, place=None, alone=False, kept=None, whole=False):
             asked.update(place=place, alone=alone)
             raise RuntimeError("stop here")
 
@@ -480,9 +618,36 @@ class RemakesUseTheSameFootage(Stubbed):
             shorts.make_one("https://clips.twitch.tv/Abc-123", out_dir=self.out, alone=True)
         self.assertEqual(asked, {"place": None, "alone": True})
 
+    def test_a_remake_that_fails_leaves_the_clip_marked_as_made(self):
+        # Marked as failed, the watcher would have made the clip a second short.
+        def fetch(*a):
+            raise RuntimeError(shorts.FOOTAGE_LATER)
+        done = {"done": "x.mp4", "at": "2026-12-20T00:00:00"}
+        self.stub(shorts, OUT_DIR=self.out, fetch_clip=fetch, clip_details=lambda slug: {"createdAt": "2026-12-20T00:00:00Z"})
+        shorts.mark_seen("Abc-123", done)
+        with self.assertRaises(RuntimeError):
+            shorts.make_one("https://clips.twitch.tv/Abc-123", out_dir=self.out, footage=self.LINE)
+        self.assertEqual(shorts.load_seen()["Abc-123"], done)
+        self.assertEqual(app.why_failed("RuntimeError: " + shorts.FOOTAGE_LATER), shorts.FOOTAGE_LATER)
+        self.assertEqual(app.why_failed("RuntimeError: " + shorts.FOOTAGE_LOST), shorts.FOOTAGE_LOST)
+
+    def test_only_a_short_that_shows_the_stream_is_kept_from_a_remake_without_it(self):
+        self.assertTrue(shorts.shows_around({"footage": self.LINE + ", this short keeps 50.000-104.000 s"}))
+        self.assertFalse(shorts.shows_around({"footage": self.LINE + ", this short keeps 68.000-98.200 s"}))
+        self.assertFalse(shorts.shows_around({}))
+
+    def test_a_reedit_of_a_stream_that_is_gone_keeps_the_clip_and_says_so(self):
+        info = {"url": "https://clips.twitch.tv/Abc-123", "footage": self.LINE + ", this short keeps 50.000-104.000 s"}
+        self.assertEqual(shorts.footage_whole(info), (50.0, 104.0))
+        self.stub(shorts, fetch_clip=lambda slug, details=None, place=None, alone=False, kept=None, whole=False:
+                  (os.path.join(self.tmp.name, "s"), dict(place, gone=True)))
+        shorts.source_of(info)
+        self.assertIn(shorts.FOOTAGE_GONE, info["footage"])
+        self.assertEqual(shorts.footage_whole(info), (68.0, 98.0))  # not 18 s of a still picture first
+
     def test_a_reedit_fetches_the_footage_and_its_version_keeps_the_line(self):
         fetched = []
-        self.stub(shorts, fetch_clip=lambda slug, details=None, place=None, alone=False:
+        self.stub(shorts, fetch_clip=lambda slug, details=None, place=None, alone=False, kept=None, whole=False:
                   fetched.append((place, alone)) or (os.path.join(self.tmp.name, "s"), place))
         shorts.source_of({"url": "https://clips.twitch.tv/Abc-123", "footage": self.LINE})
         shorts.source_of({"url": "https://clips.twitch.tv/Abc-123"})

@@ -107,13 +107,15 @@ def analyze(s, src, info, directory, names_path):
     width, height, duration = s.probe(src)
     if height > width or not s.FINAL_MIN <= duration <= s.MAX_CLIP_SECONDS + 0.05:
         raise ValueError("Choose a horizontal source between 5 and 180 seconds.")
-    if s.camfind.has_live_captions(src):
+    if not s.footage_of(info) and s.camfind.has_live_captions(src):  # as in make_short: the clip was checked by itself
         raise s.SkipClip("it has Twitch's subtitles in it")
     duration = min(180, round(duration, 3))
     start = float(info.get("timeline", "0 0").split()[0])
     if not 0 <= start <= duration - s.FINAL_MIN:
         start = 0
-    kept = s.footage_kept(info)  # a short from the stream around its clip ends where its first cut ended
+    kept = s.footage_whole(info)  # a short from the stream around its clip ends where its first cut ended
+    if kept and s.footage_of(info)["gone"]:
+        start = max(start, kept[0])
     if kept and start + s.FINAL_MIN <= kept[1] < duration:
         duration = round(kept[1], 3)
     warnings = []

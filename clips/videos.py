@@ -996,8 +996,8 @@ def make_video(target, out_dir=None, minutes=None, opening=False, moments=None):
         return make_one_video(target, out_dir or folder(), minutes, opening, moments)
     finally:
         shorts.KEEP_GOING = None
-        making()
         shorts.remove(lock)
+        making()
 
 
 def making(video=None, title=""):
@@ -1008,7 +1008,10 @@ def making(video=None, title=""):
         data["making"] = {"video": video, "title": title,
                           "since": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
     if video or had:
-        save_records(data)
+        try:
+            save_records(data)
+        except OSError as e:  # only what the tab says: never what a video that is made, or one stopped, comes to
+            shorts.log(f"  could not note which video is being made ({e})")
 
 
 def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
@@ -1165,7 +1168,14 @@ def save_records(data):
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, path)
+    for left in reversed(range(10)):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows, while the tab is reading it
+            if not left:
+                raise
+            time.sleep(0.1)
 
 
 def record(video, **said):

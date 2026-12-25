@@ -276,6 +276,7 @@ $("vids").addEventListener("input", e => {
       const now = V.items.find(i => i.key === key && i.name === name); if (now) now[box] = text;
     } else if (r && r.gone) {
       vDrafts.delete(slot);
+      orphans = orphans.filter(o => o.slot !== slot);  // each pause while typing tries again: only the newest words
       orphans.push({slot, key, name, text, field: box, what: box === "note" ? "note" : box === "title" ? "title" : "description", orphan: true});
       keepDrafts(); renderStrip();
     } else showError((r && r.error) || "What you typed didn't save. It is still in the box: change a letter to try again.");

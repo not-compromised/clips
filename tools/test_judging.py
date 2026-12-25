@@ -562,8 +562,10 @@ class Videos(unittest.TestCase):
 
     def test_words_for_a_video_that_is_gone_are_offered_to_copy(self):
         self.page.evaluate("api().video_note = async () => ({ok: false, gone: true, error: 'gone'})")
-        self.page.fill('[data-box="note"]', "Too much walking")
+        self.page.fill('[data-box="note"]', "Too much")
         self.page.wait_for_selector('[data-strip-act="copyorphans"]')
+        self.page.fill('[data-box="note"]', "Too much walking")
+        self.page.wait_for_function("orphans.some(o => o.text === 'Too much walking')")
         self.page.click('[data-strip-act="copyorphans"]')
         self.page.wait_for_function("asked.some(a => a[0] === 'copy')")
         self.assertEqual(self.asked("copy"), [["Too much walking"]])

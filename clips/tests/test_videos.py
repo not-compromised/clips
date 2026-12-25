@@ -781,6 +781,31 @@ class Making(Stubbed):
         with self.assertRaisesRegex(RuntimeError, "none of that broadcast's moments whole"):
             videos.make_video("123", self.videos_out)
 
+    def test_a_made_video_stays_made_when_the_list_cannot_be_written_at_the_end(self):
+        # It counted as failed: an hour later the watcher would have made it again.
+        real = videos.save_records
+
+        def refused(data):
+            if not data.get("making") and not os.path.exists(videos.lock_path()):
+                raise PermissionError(13, "in use")
+            real(data)
+        self.stub(videos, save_records=refused, FOLDER=self.videos_out)
+        self.assertTrue(os.path.isfile(videos.make_video("123")))
+        self.assertIn("done", videos.records()["streams"]["123"])
+        self.assertFalse(os.path.exists(videos.lock_path()))
+
+    def test_the_list_is_written_once_the_tab_lets_go_of_it(self):
+        real, refused = os.replace, []
+
+        def held(a, b):
+            if len(refused) < 3:
+                refused.append(a)
+                raise PermissionError(13, "in use")
+            real(a, b)
+        with mock.patch.object(videos.os, "replace", held):
+            videos.save_records({"auto": False, "streams": {}})
+        self.assertFalse(videos.records()["auto"])
+
     def test_the_window_that_started_it_may_close(self):
         # The next line it logged went to a window no longer there, and the video ended without a word.
         class Closed:
@@ -792,6 +817,10 @@ class Making(Stubbed):
         with mock.patch.object(sys, "stdout", Closed()):
             self.assertTrue(os.path.isfile(videos.make_video("123", self.videos_out)))
             sys.stdout.close()
+        with mock.patch.object(sys, "stdout", Closed()), self.assertRaises(OSError):
+            shorts.log("  failed: you went live")
+        with open(shorts.LOG, encoding="utf-8") as f:
+            self.assertIn("you went live", f.read())  # said in Activity even with nobody there to print it to
 
     def test_what_a_cut_off_video_left_is_cleared_and_nothing_else(self):
         os.makedirs(shorts.WORK, exist_ok=True)
@@ -1038,7 +1067,9 @@ class AfterAStream(Stubbed):
     def test_nothing_is_begun_while_another_video_is_being_made(self):
         self.begin()
         self.stub(shorts, checking=lambda lock=None: lock == videos.lock_path())
-        self.after(lambda video: self.fail("began a second one"), [self.soon("1")])
+        made = []
+        self.after(made.append, [self.soon("1")])
+        self.assertEqual(made, [])
 
     def test_no_room_waits_and_does_not_use_up_a_try(self):
         self.begin(streams={"1": {"failed": "x", "tries": 1, "at": "2026-01-01T00:00:00"}})

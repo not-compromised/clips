@@ -128,16 +128,16 @@ NICENESS = {BELOW_NORMAL: 10, LOWEST: 19}  # the same two levels off Windows
 def log(msg):
     os.makedirs(STATE, exist_ok=True)
     line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
+    if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
+        os.replace(LOG, LOG + ".old")
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
     try:
         print(line, flush=True)
     except OSError:  # the Clips window that started this was closed: a video, minutes of work, goes on without it
         if KEEP_GOING is None:
             raise
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
-        os.replace(LOG, LOG + ".old")
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
 
 
 # Not brought in from the old copy: its locks, and the backup's log, which says what was backed up from

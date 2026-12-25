@@ -190,7 +190,8 @@ class VideoTab:
         """Everything the tab shows but the streams Twitch has (saved_streams)."""
         where = videos.folder()
         problem = ""
-        put_away_older(where, self._busy)
+        with _lock:  # two refreshes at once took a version's files apart
+            put_away_older(where, self._busy)
         try:
             judged = load_judging()
         except (OSError, ValueError):

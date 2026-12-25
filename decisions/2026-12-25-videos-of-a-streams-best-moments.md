@@ -1,7 +1,7 @@
 # A stream's best moments become one video for YouTube
 
 Date: 2026-12-25 (proposed in the Videos pull request; it takes effect only once it is merged and released)
-Covers: clips/videos.py, clips/shorts.py (the `video` command, `encoders`), clips/emphasis.py (`level_gains`' `usual`), the Videos tab (not built yet), Twitch broadcasts, YouTube
+Covers: clips/videos.py, clips/shorts.py (the `video` command, `encoders`), clips/emphasis.py (`level_gains`' `usual`), clips/videotab.py and clips/ui/videos.js (the Videos tab), clips/shorts.py's `watch`, Twitch broadcasts, YouTube
 Builds on: decisions/2026-12-22-shorts-from-the-stream-around-the-clip.md (fetching a stretch of a saved broadcast), decisions/0006-shorts-are-not-posted-automatically.md
 
 The person asked (2026-12-25) for "a similar system that we're doing with the Clips app, but instead of creating short clips, I want to create full-form videos to post to YouTube just from taking my VODs on my Twitch". The channel had no normal videos on YouTube, and Twitch had 14 saved broadcasts, 19 minutes to 10.5 hours long, each kept about two weeks.
@@ -20,7 +20,7 @@ The person asked (2026-12-25) for "a similar system that we're doing with the Cl
 - **What a moment keeps.** The lead-up and what carries on after it, cut at pauses, by the rule shorts use (`plan_span`), but at most 10 s before the clip and 10 s after it: a clip is the half minute before someone pressed Clip, so it already holds most of its lead-up. Kept moments less than 6 s apart play as one.
 - **The quiet inside a moment is cut out.** A clip often starts with 15 to 25 s of nothing (sneaking, walking) before it picks up, and can go dead in the middle. A moment starts 2 s before there is something to hear (talk, or a scream or blast above the talking level; one word alone in the quiet does not count, and neither does a murmur more than 12 dB under the usual talking level) and ends 1.5 s after. Quiet of 5 s or more inside it is cut down to 3.5 s: the picture just cuts, with no fade, and the sound fades for a hundredth of a second so the cut does not click. A moment with nothing to hear in it is never kept. In the first video this cut 9 pauses and left 25 moments in 14 minutes 18 seconds.
 - **How long.** 6% of the stream, between 8 and 20 minutes. The best moments fill it, then play in order.
-- **One game per video**: the game the stream spent longest on (Twitch's chapters). The .txt says what was left out.
+- **One game per video**: the one with the most clipped moments, then the one played longest (Twitch's chapters). At first it was only the one played longest. Of the 14 saved streams 5 had more than one game, and in 3 of those that was not the one clipped most: a stream called "Chained Together" with 3 clips, all of that game, became 8 minutes of Escape from Tarkov that nobody had clipped. A game played under 30 minutes does not count unless there is nothing else. The .txt says what was left out.
 - **No opening.** The video starts at its first moment. The first cut played the 8 seconds with the most raised voices in the best moment before it; picked by sound alone, they were a loading screen and a game-over screen, and nobody had asked for an opening (the review, 2026-12-25). `video make --opening` still makes one, for trying. To come back by default it has to look at the picture, and the person has to want it.
 - **The look**: the stream's own horizontal picture at 1920x1080, 60 pictures a second. Each moment fades from and to black (0.15 s). No captions, zooms or titles on the picture yet: the person judges the plain cut first.
 - **The sound**, in this order:
@@ -35,6 +35,17 @@ The person asked (2026-12-25) for "a similar system that we're doing with the Cl
 - **Stretches Twitch muted** are never shown: a moment whose clip touches one is left out, and a moment's lead-up and aftermath stop at one.
 - **Never while live**, or when Twitch can't be asked: it fetches the stream's sound (about 100 MB an hour) and every kept moment, and renders.
 - **Beside each video**: a `.txt` (title, game, broadcast, what was kept and where each part is in the stream, the sound's measurements) and a `.moments.json` with every moment looked at and its score, for a later re-edit.
+
+## The tab and the making by itself (the agent's picks, 2026-12-25)
+
+- **Four scores**: Moments, Pacing, Sound, Overall. A short's Hook, Framing, Captions and Title have nothing to score in a video with none of them.
+- **A change is made by choosing moments**, not by a T3 task: every moment looked at is already listed beside the video, and leaving one out or putting one in is most of what there is to change. The new version is judged afresh, and the one before moves to `other versions`. Nothing is deleted.
+- **By itself, from the day it arrives**: only streams that end after the first run with this in it. Otherwise the update would make a video of each of the two weeks of streams Twitch has. "Very short streams" are those under an hour. The tab's button makes any of them.
+- **Half an hour after the stream ends**: Twitch mutes music and the last clips are made in that time.
+- **Going live stops a video that is being made**, and it starts over later. Waiting for it to finish would have broken "never while live".
+- **Not on the Clips server**: it encodes on its processor alone, and a video of up to 2 GB would have to be fetched to the PC.
+- **Not in the daily backup**: up to 2 GB a stream is too much for a daily copy to the other PC's disk. The judging is.
+- **The title to paste is the stream's title**, and the description one line with the game and date. Both can be changed in the tab.
 
 ## Turned down
 

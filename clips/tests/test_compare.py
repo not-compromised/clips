@@ -379,7 +379,7 @@ class Experiments(Stubbed):
     def test_full_analysis_uses_both_listens_and_preserves_failed_checks(self):
         from types import SimpleNamespace
 
-        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p: dict(crop=None, face=None))
+        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p, window=None: dict(crop=None, face=None))
         self.stub(shorts, probe=lambda s: (1920, 1080, 12), decode_audio=lambda s: np.ones(16000))
 
         def listen(*args, audit, **kw):

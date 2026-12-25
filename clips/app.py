@@ -600,7 +600,7 @@ def start_video_server():
 
 
 # The sentences the program writes on purpose. Anything else stays in the log.
-OWN_REASONS = ("The source changed", "Choose a local file", "Try again when Twitch", "Choose a horizontal source", "this short has no", "This short changed", "Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
+OWN_REASONS = ("The stream around this clip", "Twitch no longer has the stream", "The source changed", "Choose a local file", "Try again when Twitch", "Choose a horizontal source", "this short has no", "This short changed", "Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
                "Choose a moment after the opening", "There isn't room for a teaser",
                "a moment must be", "the new short was made, but", "Windows wouldn't start")
 

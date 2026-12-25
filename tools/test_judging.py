@@ -445,5 +445,20 @@ class WhatsWorking(unittest.TestCase):
         self.assertEqual(self.page.evaluate("[tab, sel]"), ["todo", "k00"])
 
 
+class WhatAShortTookFromItsStream(unittest.TestCase):
+    def test_a_stream_that_is_gone_is_not_called_quiet(self):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        line = "this short keeps 68.000-98.000 s (0.0 s from before the clip, 0.0 s from after it)"
+        said = lambda text: page.evaluate("text => footageNote({footage: text})", text)  # noqa: E731
+        self.assertIn("Twitch no longer has the stream", said(line + ". This copy: the broadcast is gone from Twitch or muted now"))
+        self.assertIn("Nothing in the stream around the clip", said(line))
+        self.assertIn("9 s from before the clip", said(line.replace("(0.0", "(9.0")))
+
+
 if __name__ == "__main__":
     unittest.main()

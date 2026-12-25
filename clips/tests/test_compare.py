@@ -395,6 +395,12 @@ class Experiments(Stubbed):
             patch.object(editor, "inspect_picture", return_value=[]),
         ):
             data = compare.analyze(shorts, "source", {}, self.directory, str(self.directory / "names.txt"))
+            # Of a stream that is gone only the clip is looked at, and its footage is not asked for Twitch's subtitles.
+            self.stub(shorts.camfind, has_live_captions=lambda p: True)
+            line = ("Twitch broadcast 7 from 100.000 to 112.000 s; the clip is 3.000-10.000 s of it, "
+                    "this short keeps 1.000-11.000 s. This copy: " + shorts.FOOTAGE_GONE)
+            gone = compare.analyze(shorts, "source", {"footage": line}, self.directory, str(self.directory / "names.txt"))
+        self.assertEqual((gone["start"], gone["duration"]), (3.0, 10.0))
         self.assertIn("Game subtitles could not be checked.", data["warnings"])
         self.assertIn("Other listen", data["rows"][0]["issues"][0])
         self.assertIn("Possible missing speech", data["rows"][1]["issues"])

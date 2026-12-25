@@ -445,5 +445,104 @@ class WhatsWorking(unittest.TestCase):
         self.assertEqual(self.page.evaluate("[tab, sel]"), ["todo", "k00"])
 
 
+class Videos(unittest.TestCase):
+    """The Videos tab over a stand-in for Python: what is pressed is what is asked of it."""
+
+    def setUp(self):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1380, "height": 900})
+        self.errors = []
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        self.page.evaluate("""() => {
+          window.asked = [];
+          const moment = (start, on, clips) => ({start, stream: "0:10:00", seconds: 30, clips, in: on, at: on ? 0 : null, score: 2});
+          window.answer = {rows: ["Moments", "Pacing", "Sound", "Overall"], aside: [], auto: true, making: null, trial: false, problem: "", folder: "", trouble: [],
+            items: [{key: "123", name: "A.mp4", path: "", version: 1, file: "", thumb: null, seconds: 600, size: 1e9, made: "2026-12-25T10:00:00",
+              info: {title: "A <b>stream</b>", game: "A game", date: "2026-12-25", stream: "4:00:00", sound: "Sound", fault: "", left_out: ""},
+              moments: [moment(100, true, 1), moment(500, true, 0), moment(900, false, 0)], scores: {}, note: "", finished: false, posted: null, title: "A stream", text: "Words"}]};
+          const say = (name, reply) => async (...args) => { asked.push([name, ...args]); return typeof reply === "function" ? reply(...args) : reply || {ok: true}; };
+          const it = () => answer.items[0];
+          window.pywebview = {api: {
+            state: async () => S, videos: async () => structuredClone(answer),
+            saved_streams: async () => ({ok: true, streams: [{video: "123", title: "A stream", date: "2026-12-25", game: "A game", live: false, length: "4:00:00", here: true, aside: false},
+              {video: "456", title: "Another", date: "2026-12-24", game: "A game", live: false, length: "2:00:00", here: false, aside: false}]}),
+            make_video: say("make"), remake_video: say("remake"), copy: say("copy"), video_auto: say("auto", on => { answer.auto = on; return {ok: true}; }),
+            video_score: say("score", (k, n, row, v) => { if (v) it().scores[row] = v; else delete it().scores[row]; return {ok: true}; }),
+            video_note: say("note", (k, n, text) => { if (window.refuse) return {ok: false, error: "Not saved."}; it().note = text; return {ok: true}; }),
+            video_finish: say("finish", (k, n, on) => { it().finished = on; return {ok: true}; }),
+            video_text: say("text"), video_posted: say("posted", (k, n, on) => { it().posted = on ? "2026-12-25" : null; return {ok: true}; })}};
+          S = {categories: ["Moment"], jobs: [], items: [], drops: [], aside: [], log: [], asks: [], stats: {count: 0}, watcher: {on: true}, every: 15, last: "", videos: {todo: 1, newest: {key: "123", name: "A.mp4", title: "A"}}};
+          restored = true; tab = "videos"; render(true);
+        }""")
+        self.page.wait_for_selector("#vJudge .score")
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def asked(self, name):
+        return [a[1:] for a in self.page.evaluate("asked") if a[0] == name]
+
+    def test_it_is_scored_by_keys_finished_and_ticked_as_posted(self):
+        self.assertEqual(self.page.locator("#vPost").inner_text(), "")
+        for key in "8790":
+            self.page.keyboard.press(key)
+            self.page.wait_for_timeout(60)
+        self.assertEqual(self.asked("score"), [["123", "A.mp4", "Moments", 8], ["123", "A.mp4", "Pacing", 7],
+                                               ["123", "A.mp4", "Sound", 9], ["123", "A.mp4", "Overall", 10]])
+        self.page.click('[data-v="finish"]')
+        self.page.wait_for_selector("#vTitle")
+        self.page.click('[data-v="copy"][data-box="text"]')
+        self.page.click('[data-v="posted"]')
+        self.page.wait_for_selector('[data-v="posted"].done')
+        self.assertEqual((self.asked("copy"), self.asked("posted")), ([["Words"]], [["123", "A.mp4", True]]))
+
+    def test_not_finished_before_every_row_has_a_score(self):
+        self.page.keyboard.press("8")
+        self.page.wait_for_timeout(100)
+        self.page.click('[data-v="finish"]')
+        self.assertEqual(self.asked("finish"), [])
+
+    def test_moments_ticked_and_unticked_make_the_next_version(self):
+        self.assertTrue(self.page.locator('[data-v="remake"]').is_disabled())
+        self.page.click("#vMoments summary")
+        self.page.check('[data-start="900"]')
+        self.page.uncheck('[data-start="500"]')
+        self.assertTrue(self.page.locator('[data-start="900"]').is_visible())  # what was unfolded stays unfolded
+        self.page.click('[data-v="remake"]')
+        self.page.wait_for_function("asked.some(a => a[0] === 'remake')")
+        self.assertEqual(self.asked("remake"), [["123", "A.mp4", [100, 900]]])
+
+    def test_a_note_survives_a_refresh_and_a_save_that_fails(self):
+        self.page.evaluate("window.refuse = true")
+        self.page.fill('[data-box="note"]', "Too much walking")
+        self.page.wait_for_function("asked.some(a => a[0] === 'note')")
+        self.page.evaluate("document.activeElement.blur()")
+        self.page.evaluate("refresh(true)")
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.input_value('[data-box="note"]'), "Too much walking")
+        self.assertIn("Not saved.", self.page.inner_text("#strip"))
+
+    def test_a_stream_without_a_video_gets_one_with_a_press(self):
+        self.page.click('[data-v="make"][data-video="456"]')
+        self.page.wait_for_function("asked.some(a => a[0] === 'make')")
+        self.assertEqual(self.asked("make"), [["456", "Another"]])
+
+    def test_words_from_twitch_are_shown_as_words(self):
+        self.assertEqual(self.page.inner_text("#vHead h2"), "A <b>stream</b>")
+
+    def test_leaving_the_tab_brings_the_shorts_back_and_nothing_scrolls_sideways(self):
+        for width in (1380, 1100, 900):
+            self.page.set_viewport_size({"width": width, "height": 640})
+            self.assertEqual(self.page.evaluate("""() => [...document.querySelectorAll("#vids, #vMain, .vside, .tabs")]
+              .filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.id || e.className)"""), [], width)
+        self.page.click('.tab[data-tab="todo"]')
+        self.assertFalse(self.page.locator("#vids").is_visible())
+        self.assertTrue(self.page.locator("#blank").is_visible())
+
+
 if __name__ == "__main__":
     unittest.main()

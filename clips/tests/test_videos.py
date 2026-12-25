@@ -834,6 +834,7 @@ def saved(video, hours_ago, length=3 * 3600.0, live=False):
 class AfterAStream(Stubbed):
     def setUp(self):
         super().setUp()
+        self.stub(videos, FOLDER=None, RECORDS=None)
         self.data = {"auto": True, "since": (NOW - dt.timedelta(hours=24)).isoformat(), "streams": {}}
 
     def due(self, *broadcasts):
@@ -956,7 +957,8 @@ class TheTab(Stubbed):
     def setUp(self):
         super().setUp()
         self.where = os.path.join(self.tmp.name, "videos to post")
-        self.stub(videos, FOLDER=self.where)
+        self.stub(videos, FOLDER=self.where, RECORDS=None)
+        self.stub(videotab, JUDGING=None)
         self.api = Tab()
 
     def video(self, number="123", version=1, name=None, moments=True):

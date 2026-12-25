@@ -532,6 +532,16 @@ class Videos(unittest.TestCase):
         self.page.wait_for_function("asked.some(a => a[0] === 'make')")
         self.assertEqual(self.asked("make"), [["456", "Another"]])
 
+    def test_a_new_version_is_scored_from_its_first_row(self):
+        for key in "8790":
+            self.page.keyboard.press(key)
+            self.page.wait_for_timeout(60)
+        self.page.evaluate("Object.assign(answer.items[0], {name: 'A v2.mp4', version: 2, scores: {}}); refresh(true)")
+        self.page.wait_for_function("V.items[0].version === 2")
+        self.page.keyboard.press("6")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.asked("score")[-1], ["123", "A v2.mp4", "Moments", 6])
+
     def test_words_from_twitch_are_shown_as_words(self):
         self.assertEqual(self.page.inner_text("#vHead h2"), "A <b>stream</b>")
 

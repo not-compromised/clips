@@ -7,6 +7,7 @@ let V = null;              // the last answer from Python
 let vSel = null;           // broadcast of the video on screen
 let vSrc = "";             // what the player has
 let vCur = 0;              // which score row the number keys fill
+let vShown = "";           // the version on screen: another one starts at its first row without a score
 let vSaved = null;         // the streams Twitch still has: {ok, streams} once asked
 let vAsked = 0;            // when Twitch was last asked for them
 let vAsking = false;
@@ -71,6 +72,7 @@ function drawVideos() {
       V.auto && !V.trial ? "The next one is made by itself after a stream." : ""} To make one now, pick a stream on the left.</p>`);
     return;
   }
+  if (vTickKey(it) !== vShown) { vShown = vTickKey(it); vCur = Math.max(0, V.rows.findIndex(r => !it.scores[r])); }
   if (it.file !== vSrc) { v.src = it.file; vSrc = it.file; }
   if ((it.thumb || "") !== v.getAttribute("poster")) v.setAttribute("poster", it.thumb || "");  // it opens on black
   vHead(it); vMoments(it); vJudge(it); vPost(it);

@@ -503,7 +503,8 @@ class Videos(unittest.TestCase):
     def test_not_finished_before_every_row_has_a_score(self):
         self.page.keyboard.press("8")
         self.page.wait_for_timeout(100)
-        self.page.click('[data-v="finish"]')
+        self.page.click('[data-v="finish"]', force=True)  # it is marked as not ready, and a press can still land on it
+        self.page.wait_for_timeout(100)
         self.assertEqual(self.asked("finish"), [])
 
     def test_moments_ticked_and_unticked_make_the_next_version(self):

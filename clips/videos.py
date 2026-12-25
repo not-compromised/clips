@@ -167,7 +167,7 @@ def ended(created, length):
 def saved_broadcasts():
     """The channel's broadcasts Twitch still has, newest first."""
     d = shorts.gql('query{ user(login:"%s"){ videos(first:50, type:ARCHIVE, sort:TIME){ edges{ node{ '
-                   'id title lengthSeconds createdAt status game{ name } } } } } }' % shorts.CHANNEL)
+                   'id title lengthSeconds createdAt status game{ name } } } } } }' % shorts.CHANNEL, strict=True)
     return [{"video": n["id"], "title": n["title"] or "", "length": float(n["lengthSeconds"] or 0),
              "date": local_date(n["createdAt"]), "game": (n.get("game") or {}).get("name") or "",
              "ended": ended(n["createdAt"], float(n["lengthSeconds"] or 0)), "live": n.get("status") == "RECORDING"}
@@ -180,7 +180,7 @@ def clips_of(video):
     while True:
         d = shorts.gql('query{ video(id:"%s"){ clips(first:100%s){ pageInfo{ hasNextPage } edges{ cursor node{ '
                        'slug title durationSeconds videoOffsetSeconds curator{ login } } } } } }'
-                       % (video, f', after:"{after}"' if after else ""))
+                       % (video, f', after:"{after}"' if after else ""), strict=True)
         page = ((d.get("video") or {}).get("clips")) or {}
         edges = page.get("edges") or []
         for e in edges:
@@ -200,10 +200,10 @@ def about(video):
     d = shorts.gql('query{ video(id:"%s"){ id title lengthSeconds createdAt status game{ name } '
                    'muteInfo{ mutedSegmentConnection{ nodes{ offset duration } } } '
                    'moments(momentRequestType: VIDEO_CHAPTER_MARKERS){ edges{ node{ positionMilliseconds '
-                   'durationMilliseconds description type } } } } }' % video)
+                   'durationMilliseconds description type } } } } }' % video, strict=True)
     v = d.get("video")
     if not v:
-        raise NothingToKeep("Twitch has no saved broadcast with that number. It keeps a broadcast about two weeks.")
+        raise RuntimeError("Twitch has no saved broadcast with that number. It keeps a broadcast about two weeks.")
     length = float(v["lengthSeconds"] or 0)
     chapters = [{"start": n["positionMilliseconds"] / 1000, "game": n.get("description") or "",
                  "end": min(length, (n["positionMilliseconds"] + n["durationMilliseconds"]) / 1000)}
@@ -470,12 +470,14 @@ def pick(moments, target):
     return joined(kept)
 
 
-def joined(kept):
+def joined(kept, left_out=()):
     """Moments in the order they happened. Ones that run into each other, or are less than KEEP_JOIN apart,
-    are one with what is between them. No second of the stream is in it twice, however they overlap."""
+    are one with what is between them, unless a moment left out by hand is there. No second of the stream is in
+    it twice, however they overlap."""
     out = []
     for m in sorted(kept, key=lambda m: m["start"]):
-        if out and m["start"] <= out[-1]["end"] + KEEP_JOIN:
+        if out and (m["start"] <= out[-1]["end"] or m["start"] <= out[-1]["end"] + KEEP_JOIN
+                    and not any(x["start"] < m["start"] and x["end"] > out[-1]["end"] for x in left_out)):
             last = out[-1]
             between = [(last["end"], m["start"])] if m["start"] > last["end"] else []
             out[-1] = dict(last, end=max(last["end"], m["end"]), clips=last["clips"] + m["clips"],
@@ -508,7 +510,7 @@ def chosen(candidates, starts):
             kept.append(m)
     if not kept:
         raise RuntimeError("Choose at least one moment for the video.")
-    return joined(kept)
+    return joined(kept, [m for m in candidates if m["parts"] and m not in kept])
 
 
 def is_in(moment, kept):
@@ -831,21 +833,28 @@ def render(show, sound_file, gain, out_file):
     inputs = [x for p in show for x in ("-ss", f"{p['at']:.3f}", "-t", f"{p['frames'] / FPS + 0.5:.3f}",
                                         "-i", os.path.abspath(p["file"]))]
     inputs += ["-f", "f32le", "-ar", str(SOUND_RATE), "-ac", "2", "-i", os.path.abspath(sound_file)]
-    common = ["-filter_complex", graph(show), "-map", "[v]", "-map", f"{len(show)}:a",
+    # In a file: with some 85 pieces the command is longer than Windows takes.
+    graph_file = os.path.abspath(sound_file) + ".graph"
+    with open(graph_file, "w", encoding="utf-8") as f:
+        f.write(graph(show))
+    common = ["-/filter_complex", graph_file, "-map", "[v]", "-map", f"{len(show)}:a",
               "-af", mastering(gain),
               "-r", str(FPS), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
-    last = None
-    for enc in shorts.encoders():
-        try:
-            shorts.run([shorts.tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + ["-f", "mp4", out_file])
-            return out_file
-        except WentLive:  # not the encoder's fault: the next one is not tried
-            raise
-        except RuntimeError as e:
-            last = e
-            if os.path.exists(out_file):
-                os.remove(out_file)
-    raise last
+    try:
+        last = None
+        for enc in shorts.encoders():
+            try:
+                shorts.run([shorts.tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + ["-f", "mp4", out_file])
+                return out_file
+            except WentLive:  # not the encoder's fault: the next one is not tried
+                raise
+            except RuntimeError as e:
+                last = e
+                if os.path.exists(out_file):
+                    os.remove(out_file)
+        raise last
+    finally:
+        shorts.remove(graph_file)
 
 
 def mastering(gain):
@@ -950,7 +959,7 @@ def read_about(path):
     """What the .txt beside a video says: {"video": the broadcast, "version", "title", "game", "date", "stream",
     "sound", "fault": what NEEDS A LOOK in its sound}."""
     try:
-        with open(os.path.splitext(path)[0] + ".txt", encoding="utf-8") as f:
+        with open(os.path.splitext(path)[0] + ".txt", encoding="utf-8", errors="replace") as f:
             text = f.read()
     except OSError:
         text = ""
@@ -987,10 +996,19 @@ def make_video(target, out_dir=None, minutes=None, opening=False, moments=None):
         return make_one_video(target, out_dir or folder(), minutes, opening, moments)
     finally:
         shorts.KEEP_GOING = None
-        try:
-            os.remove(lock)
-        except OSError:
-            pass
+        making()
+        shorts.remove(lock)
+
+
+def making(video=None, title=""):
+    """Tells the window which video is being made, also one it started itself before it was closed; None: none."""
+    data = records()
+    had = data.pop("making", None)
+    if video:
+        data["making"] = {"video": video, "title": title,
+                          "since": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    if video or had:
+        save_records(data)
 
 
 def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
@@ -1021,6 +1039,7 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
         raise WentLive("That broadcast is still being streamed.")
     chapter = main_chapter(stream, min(moments) if looked_at else None)
     shorts.log(f"video of {video}: {stream['title']} ({clock(stream['length'])}, {len(stream['clips'])} clips)")
+    making(video, stream["title"])
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(shorts.WORK, exist_ok=True)
     clear_leftovers(out_dir)
@@ -1055,9 +1074,14 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
         # The pieces in the order shown. Each: the "file" it is in, where it starts in that file ("at") and
         # in the stream ("stream"), how many pictures long it is ("frames"), and whether a moment starts
         # ("fade_in") or ends ("fade_out") there; a cut inside a moment has neither.
-        show, first = [], None
+        show, first, whole = [], None, []
         for i, m in enumerate(kept):
-            path = shorts.download_stream(video, m["start"], m["end"], f"{video}.{i}")
+            try:
+                path = shorts.download_stream(video, m["start"], m["end"], f"{video}.{i}")
+            except shorts.Damaged as e:  # one moment less, not no video
+                shorts.log(f"  left out the moment at {clock(m['start'])}: {e}")
+                continue
+            whole.append(m)
             made_files.append(path)
             got = m["start"] + shorts.probe(path)[2]
             for k, (x, y) in enumerate(m["parts"]):
@@ -1066,6 +1090,9 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
                 if teaser and x <= teaser[0] and teaser[1] <= y:
                     first = {"file": path, "at": teaser[0] - m["start"], "stream": teaser[0],
                                "frames": frames_in(TEASER), "fade_in": True, "fade_out": True}
+        kept = whole
+        if not kept:
+            raise RuntimeError("Twitch gave none of that broadcast's moments whole. Try again later.")
         if first:
             show.insert(0, first)
         else:
@@ -1182,8 +1209,6 @@ def after_stream():
     if not waiting:
         return None
     b = waiting[0]
-    save_records(dict(records(), making={"video": b["video"], "title": b["title"],
-                                         "since": now.isoformat(timespec="seconds")}))
     try:
         out = make_video(b["video"])
         shorts.log(f"  ready: {out}")
@@ -1200,10 +1225,6 @@ def after_stream():
         tries = (data["streams"].get(b["video"]) or {}).get("tries", 0) + 1
         shorts.log(f"  the video failed (try {tries} of {shorts.MAX_TRIES}): {e}")
         record(b["video"], failed=str(e)[:500], tries=tries)
-    finally:
-        left = records()
-        left.pop("making", None)
-        save_records(left)
     return None
 
 

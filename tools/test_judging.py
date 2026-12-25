@@ -532,6 +532,69 @@ class Videos(unittest.TestCase):
         self.page.wait_for_function("asked.some(a => a[0] === 'make')")
         self.assertEqual(self.asked("make"), [["456", "Another"]])
 
+    def another(self):
+        """A second video, not scored yet, as the first."""
+        self.page.evaluate("answer.items.push({...structuredClone(answer.items[0]), key: '456', name: 'B.mp4'}); refresh(true)")
+        self.page.wait_for_selector('#vList [data-key="456"]')
+
+    def test_a_note_never_shows_or_saves_under_another_video(self):
+        self.another()
+        self.page.fill('[data-box="note"]', "Too much walking")
+        self.page.click('#vList [data-key="456"]')
+        self.page.wait_for_function("vSel === '456'")
+        self.assertEqual(self.page.input_value('[data-box="note"]'), "")
+        self.page.type('[data-box="note"]', "Good")
+        self.page.wait_for_function("asked.filter(a => a[0] === 'note').length === 2")
+        self.assertEqual(self.asked("note"), [["123", "A.mp4", "Too much walking"], ["456", "B.mp4", "Good"]])
+
+    def test_a_note_typed_while_the_next_version_lands_is_saved_for_the_one_it_is_about(self):
+        self.page.click('[data-box="note"]')
+        self.page.keyboard.type("Too much ")
+        self.page.evaluate("Object.assign(answer.items[0], {name: 'A v2.mp4', version: 2, note: ''}); refresh(true)")
+        self.page.wait_for_function("V.items[0].version === 2")
+        self.page.keyboard.type("walking")
+        self.assertEqual(self.page.input_value('[data-box="note"]'), "Too much walking")  # not redrawn under the cursor
+        self.page.wait_for_function("asked.some(a => a[0] === 'note' && a[3].endsWith('walking'))")
+        self.assertEqual({a[1] for a in self.asked("note")}, {"A.mp4"})
+        self.page.evaluate("document.activeElement.blur(); answer.items[0].note = ''")
+        self.page.wait_for_function("document.querySelector('[data-box=note]').dataset.name === 'A v2.mp4'")
+        self.assertEqual(self.page.input_value('[data-box="note"]'), "")
+
+    def test_words_for_a_video_that_is_gone_are_offered_to_copy(self):
+        self.page.evaluate("api().video_note = async () => ({ok: false, gone: true, error: 'gone'})")
+        self.page.fill('[data-box="note"]', "Too much walking")
+        self.page.wait_for_selector('[data-strip-act="copyorphans"]')
+        self.page.click('[data-strip-act="copyorphans"]')
+        self.page.wait_for_function("asked.some(a => a[0] === 'copy')")
+        self.assertEqual(self.asked("copy"), [["Too much walking"]])
+
+    def test_digits_in_a_note_are_not_scores_and_a_held_key_scores_once(self):
+        self.page.click('[data-box="note"]')
+        self.page.keyboard.type("Cut 10 seconds at 4")
+        self.page.evaluate("document.activeElement.blur()")
+        self.assertEqual(self.asked("score"), [])
+        self.page.keyboard.down("8")
+        self.page.keyboard.down("8")
+        self.page.keyboard.down("8")
+        self.page.keyboard.up("8")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.asked("score"), [["123", "A.mp4", "Moments", 8]])
+
+    def test_an_answer_from_before_a_score_does_not_take_it_back(self):
+        self.page.evaluate("""() => { const stale = structuredClone(answer), real = api().videos; let first = true;
+          api().videos = async () => { if (!first) return real(); first = false; await new Promise(done => { window.letGo = done; }); return stale; };
+          window.slow = renderVideos(); }""")
+        self.page.keyboard.press("8")
+        self.page.wait_for_function("asked.some(a => a[0] === 'score')")
+        self.page.evaluate("async () => { letGo(); await slow; }")
+        self.assertEqual(self.page.evaluate("V.items[0].scores.Moments"), 8)
+
+    def test_a_refused_make_can_be_pressed_again(self):
+        self.page.evaluate("api().make_video = async () => ({ok: false, error: 'Not now.'})")
+        self.page.click('[data-v="make"][data-video="456"]')
+        self.page.wait_for_function("document.getElementById('strip').innerText.includes('Not now.')")
+        self.assertFalse(self.page.locator('[data-v="make"][data-video="456"]').is_disabled())
+
     def test_a_new_version_is_scored_from_its_first_row(self):
         for key in "8790":
             self.page.keyboard.press(key)
@@ -553,6 +616,21 @@ class Videos(unittest.TestCase):
         self.page.click('.tab[data-tab="todo"]')
         self.assertFalse(self.page.locator("#vids").is_visible())
         self.assertTrue(self.page.locator("#blank").is_visible())
+
+
+class WhatAShortTookFromItsStream(unittest.TestCase):
+    def test_a_stream_that_is_gone_is_not_called_quiet(self):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        page = browser.new_page()
+        page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        line = "this short keeps 68.000-98.000 s (0.0 s from before the clip, 0.0 s from after it)"
+        said = lambda text: page.evaluate("text => footageNote({footage: text})", text)  # noqa: E731
+        self.assertIn("Twitch no longer has the stream", said(line + ". This copy: the broadcast is gone from Twitch or muted now"))
+        self.assertIn("Nothing in the stream around the clip", said(line))
+        self.assertIn("9 s from before the clip", said(line.replace("(0.0", "(9.0")))
 
 
 if __name__ == "__main__":

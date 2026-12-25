@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -741,6 +742,57 @@ class Making(Stubbed):
             videos.make_video("123", self.videos_out)
         self.assertEqual(self.fetched, [])
 
+    def test_while_it_is_made_every_tool_asks_whether_they_went_live_and_the_lock_says_who_makes_it(self):
+        seen = {}
+
+        def sound(video):
+            with open(videos.lock_path()) as f:
+                seen.update(lock=f.read(), asks=shorts.KEEP_GOING, making=videos.records().get("making"))
+            raise videos.WentLive("You went live")
+        self.stub(videos, fetch_sound=sound)
+        with self.assertRaises(videos.WentLive):
+            videos.make_video("123", self.videos_out)
+        self.assertEqual(seen["lock"], str(os.getpid()))
+        self.assertTrue(callable(seen["asks"]))
+        self.assertEqual((seen["making"]["video"], seen["making"]["title"]), ("123", "R.E.P.O. what: to expect?"))
+        self.assertNotIn("making", videos.records())
+        self.assertFalse(os.path.exists(videos.lock_path()))
+
+    def test_a_video_made_into_the_folder_is_noted_so_its_stream_gets_no_second_one(self):
+        self.stub(videos, FOLDER=self.videos_out)
+        out = videos.make_video("123")
+        self.assertEqual(videos.records()["streams"]["123"]["done"], os.path.basename(out))
+
+    def test_a_moment_twitch_gives_with_a_piece_missing_is_left_out_and_the_rest_made(self):
+        whole = shorts.download_stream
+
+        def damaged(video, a, b, name):
+            if name.endswith(".0"):
+                raise shorts.Damaged("Twitch gave the broadcast with 10.0 s missing")
+            return whole(video, a, b, name)
+        self.stub(shorts, download_stream=damaged)
+        out = videos.make_video("123", self.videos_out)
+        self.assertEqual(len(videos.read_moments(out)["kept"]), 1)
+        self.assertEqual(len(videos.read_moments(out)["candidates"]), 2)
+
+        def all_damaged(*a):
+            raise shorts.Damaged("missing")
+        self.stub(shorts, download_stream=all_damaged)
+        with self.assertRaisesRegex(RuntimeError, "none of that broadcast's moments whole"):
+            videos.make_video("123", self.videos_out)
+
+    def test_the_window_that_started_it_may_close(self):
+        # The next line it logged went to a window no longer there, and the video ended without a word.
+        class Closed:
+            def write(self, text):
+                raise BrokenPipeError(32, "Broken pipe")
+
+            def flush(self):
+                pass
+        with mock.patch.object(sys, "stdout", Closed()):
+            self.assertTrue(os.path.isfile(videos.make_video("123", self.videos_out)))
+            sys.stdout.close()
+
     def test_what_a_cut_off_video_left_is_cleared_and_nothing_else(self):
         os.makedirs(shorts.WORK, exist_ok=True)
         os.makedirs(self.videos_out)
@@ -780,7 +832,51 @@ class Making(Stubbed):
         self.assertEqual(self.fetched, [])
 
 
+class ChoosingByHand(unittest.TestCase):
+    def test_a_moment_left_out_does_not_come_back_between_two_that_are_close(self):
+        def at(a, b):
+            return {"start": a, "end": b, "parts": [(a, b)], "score": 1.0, "clips": [], "core": (a, b)}
+        looked_at = [at(0.0, 20.0), at(21.0, 24.0), at(25.0, 40.0)]
+        self.assertEqual([m["parts"] for m in videos.chosen(looked_at, [0.0, 25.0])], [[(0.0, 20.0)], [(25.0, 40.0)]])
+        self.assertEqual(len(videos.chosen(looked_at, [0.0, 21.0, 25.0])), 1)
+
+
 class StoppingWhenLive(Stubbed):
+    def test_many_short_tools_in_a_row_ask_too(self):
+        def live():
+            raise videos.WentLive("You went live")
+        self.stub(shorts, KEEP_GOING=live)
+        with self.assertRaises(videos.WentLive):
+            shorts.run([sys.executable, "-c", "pass"])
+
+    def test_a_tool_of_a_video_that_runs_long_asks_while_it_runs(self):
+        asked = []
+
+        def live():
+            asked.append(1)
+            if len(asked) > 1:
+                raise videos.WentLive("You went live")
+        self.stub(shorts, KEEP_GOING=live)
+        began = time.time()
+        with self.assertRaises(videos.WentLive):
+            shorts.run([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.assertLess(time.time() - began, 30)
+
+    def test_a_long_command_goes_through_a_file(self):
+        ran = []
+
+        def run(args, **kw):
+            ran.append(args)
+            with open(args[args.index("-/filter_complex") + 1], encoding="utf-8") as f:
+                self.assertIn("concat", f.read())
+        self.stub(shorts, run=run, encoders=lambda: [["-c:v", "a"]], tool=lambda name: name)
+        show = [{"file": "C:/Users/someone/AppData/Local/Clips data/work/2967507716.99.stream.123456.mp4", "at": 1.0,
+                 "stream": 0.0, "frames": 60, "fade_in": True, "fade_out": True}] * 120
+        mixed = os.path.join(self.tmp.name, "x.f32")
+        videos.render(show, mixed, 0.0, os.path.join(self.tmp.name, "o.mp4"))
+        self.assertLess(len(" ".join(ran[0])), 32767)
+        self.assertFalse(os.path.exists(mixed + ".graph"))
+
     def test_twitch_is_asked_now_and_then_and_live_raises(self):
         now, asked = [0.0], []
         self.stub(shorts, is_live=lambda: asked.append(now[0]) or now[0] >= 60)
@@ -834,7 +930,7 @@ class StoppingWhenLive(Stubbed):
         self.stub(shorts, run=run, encoders=lambda: [["-c:v", "a"], ["-c:v", "b"]], tool=lambda name: name)
         show = [{"file": "x.mp4", "at": 0.0, "stream": 0.0, "frames": 60, "fade_in": True, "fade_out": True}]
         with self.assertRaises(videos.WentLive):
-            videos.render(show, "x.f32", 0.0, os.path.join(self.tmp.name, "o.mp4"))
+            videos.render(show, os.path.join(self.tmp.name, "x.f32"), 0.0, os.path.join(self.tmp.name, "o.mp4"))
         self.assertEqual(len(tried), 1)
 
 
@@ -925,6 +1021,24 @@ class AfterAStream(Stubbed):
             raise videos.NothingToKeep("No moment worth keeping")
         self.after(nothing, [self.soon("1")])
         self.assertIn("skipped", videos.records()["streams"]["1"])
+
+    def test_a_broadcast_twitch_gives_no_answer_about_is_tried_again(self):
+        # An empty answer was taken for "gone": no video, no second try, and nothing said in the tab.
+        self.stub(shorts, gql=lambda query, strict=False: {"video": None})
+        with self.assertRaises(RuntimeError) as e:
+            videos.about("1")
+        self.assertNotIsInstance(e.exception, videos.NothingToKeep)
+        self.begin()
+
+        def gone(video):
+            raise e.exception
+        self.after(gone, [self.soon("1")])
+        self.assertEqual(videos.records()["streams"]["1"]["tries"], 1)
+
+    def test_nothing_is_begun_while_another_video_is_being_made(self):
+        self.begin()
+        self.stub(shorts, checking=lambda lock=None: lock == videos.lock_path())
+        self.after(lambda video: self.fail("began a second one"), [self.soon("1")])
 
     def test_no_room_waits_and_does_not_use_up_a_try(self):
         self.begin(streams={"1": {"failed": "x", "tries": 1, "at": "2026-01-01T00:00:00"}})
@@ -1052,6 +1166,77 @@ class TheTab(Stubbed):
         after(os.path.join(self.where, new))
         self.assertEqual(sorted(os.listdir(self.where)), ["A stream v2.moments.json", "A stream v2.mp4", "A stream v2.txt", "other versions"])
         self.assertEqual(len(os.listdir(os.path.join(self.where, "other versions"))), 3)
+
+    def test_a_version_left_behind_goes_to_the_older_ones_later(self):
+        self.video()
+        new = self.video(version=2)
+        self.api.busy.add("video:123")
+        self.api.videos()
+        self.assertEqual(len([n for n in os.listdir(self.where) if n.endswith(".mp4")]), 2)
+        self.api.busy.clear()
+        self.assertEqual([i["name"] for i in self.api.videos()["items"]], [new])
+        self.assertTrue(self.api.video_aside("123", new)["ok"])
+        self.assertEqual(self.api.videos()["items"], [])  # version 1 does not come back
+
+    def test_a_note_still_being_typed_when_the_new_version_lands_stays_with_the_old_one(self):
+        old = self.video()
+        self.api.video_score("123", old, "Moments", 5)
+        new = self.video(version=2)
+        self.api.videos()
+        self.assertTrue(self.api.video_note("123", old, "Too much walking")["ok"])
+        self.assertEqual(self.api.videos()["items"][0]["note"], "")
+        with open(videotab.judging_path(), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["123"]["versions"]["1"]["note"], "Too much walking")
+        self.assertTrue(self.api.video_score("123", old, "Moments", 5)["gone"])
+        self.assertTrue(self.api.video_note("123", new, "Better")["ok"])
+        self.assertTrue(self.api.video_note("123", "Never.mp4", "x")["gone"])
+
+    def test_a_video_the_player_holds_for_a_moment_still_moves(self):
+        name, real, refused = self.video(), os.rename, []
+
+        def held(a, b):
+            if len(refused) < 2:
+                refused.append(a)
+                raise PermissionError(13, "in use")
+            real(a, b)
+        self.stub(videotab.time, sleep=lambda s: None)
+        self.stub(videotab.os, rename=held)
+        self.assertTrue(self.api.video_aside("123", name)["ok"])
+
+    def test_a_video_that_cannot_move_whole_stays_whole(self):
+        name, real = self.video(), os.rename
+
+        def held(a, b):
+            if a.endswith(".moments.json"):
+                raise PermissionError(13, "in use")
+            real(a, b)
+        self.stub(videotab.time, sleep=lambda s: None)
+        self.stub(videotab.os, rename=held)
+        self.assertFalse(self.api.video_aside("123", name)["ok"])
+        self.assertEqual(len([n for n in os.listdir(self.where) if n.startswith("A stream")]), 3)
+
+    def test_a_file_that_cannot_be_read_never_takes_the_window_with_it(self):
+        good = self.video()
+        self.video(number="456", name="Other.mp4")
+        with open(os.path.join(self.where, "Other.txt"), "wb") as f:
+            f.write(b"Title: caf\xe9\nTwitch broadcast: https://www.twitch.tv/videos/456\n")
+        with open(os.path.join(self.where, "Other.moments.json"), "w") as f:
+            f.write('{"kept": [1], "candidates": [{"start": 2}]}')
+        self.assertEqual(self.api.video_count()["todo"], 2)
+        self.assertEqual({i["name"]: len(i["moments"]) for i in self.api.videos()["items"]}, {good: 2, "Other.mp4": 0})
+
+        def refused(*a):
+            raise PermissionError(13, "in use")
+        self.stub(videotab, load_judging=refused)
+        self.assertEqual(self.api.video_count()["todo"], 2)
+        self.assertTrue(self.api.videos()["problem"])
+
+    def test_an_old_failure_is_no_longer_said(self):
+        now = dt.datetime.now()
+        videos.save_records({"auto": True, "streams": {
+            "1": {"failed": "x", "tries": 1, "at": now.isoformat()},
+            "2": {"failed": "x", "tries": 3, "at": (now - dt.timedelta(days=5)).isoformat()}}})
+        self.assertEqual([t["video"] for t in self.api.videos()["trouble"]], ["1"])
 
     def test_a_stream_with_a_video_or_one_being_made_is_not_made_twice(self):
         self.video()

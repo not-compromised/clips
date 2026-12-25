@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 
 import shorts
@@ -18,8 +19,10 @@ JUDGING = None  # where the videos' judging is kept; None: video-judging.json in
 TITLE_MOST = 100  # letters YouTube takes in a title
 SAID_WHY = ("Not while live", "You went live", "Twitch stopped answering", "That broadcast is still",
             "Twitch has no saved broadcast", "No moment worth", "There isn't enough room", "Another video is",
-            "The list of moments", "That video's moments", "Choose at least one moment")
-GONE = {"ok": False, "error": "That video isn't in the folder any more."}
+            "Twitch gave none of", "The list of moments", "That video's moments", "Choose at least one moment")
+GONE = {"ok": False, "gone": True, "error": "That video isn't in the folder any more."}
+
+TROUBLE_DAYS = 3  # how long the tab says that a stream's video didn't work by itself
 
 _lock = threading.Lock()
 
@@ -64,6 +67,18 @@ def in_folder(where):
     return out
 
 
+def put_away_older(where, busy):
+    """Versions with a newer one beside them go to "other versions": the one before a remake, when the player held
+    it or the window was closed before it was moved."""
+    newest = in_folder(where)
+    for name in os.listdir(where) if os.path.isdir(where) else []:
+        if name.lower().endswith(".mp4") and not name.endswith(".part.mp4"):
+            info = videos.read_about(os.path.join(where, name))
+            now = newest.get(info["video"])
+            if now and info["version"] < now[0] and not busy("video:" + info["video"]):
+                move(name, where, os.path.join(where, shorts.OTHER_VERSIONS), tries=1)
+
+
 def paste(info):
     """The title and description to start from on YouTube, which takes no < or >."""
     def plain(text):
@@ -82,7 +97,13 @@ def paste(info):
 def moments_of(path):
     """Every moment looked at for a video, in the order they happened, as the window lists them: where it is in
     the stream, whether it is in the video and where there, how long it is shown, and why it was looked at."""
-    data = videos.read_moments(path)
+    try:
+        return listed(videos.read_moments(path))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):  # changed by hand: the video still shows
+        return []
+
+
+def listed(data):
     kept = data.get("kept") or []
     at, starts = videos.TEASER if data.get("teaser") else 0.0, []
     for k in kept:
@@ -102,8 +123,9 @@ def moments_of(path):
     return out
 
 
-def move(name, src, dst):
-    """A video with its .txt and list of moments into another folder, never onto anything there."""
+def move(name, src, dst, tries=10):
+    """A video with its .txt and list of moments into another folder, never onto anything there. The player may
+    hold the video for a moment."""
     stem = os.path.splitext(name)[0]
     if os.path.basename(name) != name or not os.path.isfile(os.path.join(src, name)):
         return dict(GONE)
@@ -114,9 +136,15 @@ def move(name, src, dst):
     moved = []
     try:
         for ext in (".mp4", ".txt", ".moments.json"):  # the video first: it is the one a player may still hold
-            if os.path.isfile(os.path.join(src, stem + ext)):
-                os.rename(os.path.join(src, stem + ext), os.path.join(dst, free + ext))
-                moved.append(ext)
+            for left in reversed(range(tries)) if os.path.isfile(os.path.join(src, stem + ext)) else ():
+                try:
+                    os.rename(os.path.join(src, stem + ext), os.path.join(dst, free + ext))
+                    moved.append(ext)
+                    break
+                except OSError:
+                    if not left:
+                        raise
+                    time.sleep(0.3)
     except OSError:
         for ext in moved:
             os.rename(os.path.join(dst, free + ext), os.path.join(src, stem + ext))
@@ -141,10 +169,13 @@ class VideoTab:
 
     def video_count(self):
         """For the tab itself, with every refresh: how many wait to be judged, and the newest one."""
-        found = in_folder(videos.folder())
+        try:
+            found = in_folder(videos.folder())
+        except OSError:  # the shorts come in the same answer, and never wait for a videos folder
+            found = {}
         try:
             judged = load_judging()
-        except ValueError:
+        except (OSError, ValueError):
             judged = {}
         newest = max(found.items(), key=lambda kv: kv[1][3].st_mtime_ns, default=None)
         return {"todo": sum(not self._entry(judged, k, v[0]).get("finished") for k, v in found.items()),
@@ -159,9 +190,10 @@ class VideoTab:
         """Everything the tab shows but the streams Twitch has (saved_streams)."""
         where = videos.folder()
         problem = ""
+        put_away_older(where, self._busy)
         try:
             judged = load_judging()
-        except ValueError:
+        except (OSError, ValueError):
             judged, problem = {}, "The videos' scores can't be read, so nothing is saved over them. Ask an agent in T3 to look at video-judging.json."
         items = []
         for key, (version, name, info, st) in in_folder(where).items():
@@ -182,10 +214,12 @@ class VideoTab:
         making = kept.get("making") if shorts.checking(videos.lock_path()) else None
         aside = os.path.join(where, shorts.ASIDE)
         put_away = [{"name": v[1], "title": v[2]["title"], "date": v[2]["date"]} for v in in_folder(aside).values()]
+        since = (dt.datetime.now() - dt.timedelta(days=TROUBLE_DAYS)).isoformat()
         return {"rows": ROWS, "items": items, "aside": put_away, "auto": kept["auto"], "making": making,
                 "trial": self._trial(), "problem": problem, "folder": where,
                 "trouble": [{"video": v, "why": e.get("waits") or e.get("failed"), "waits": bool(e.get("waits"))}
-                            for v, e in kept["streams"].items() if e.get("waits") or e.get("failed")]}
+                            for v, e in kept["streams"].items()
+                            if (e.get("waits") or e.get("failed")) and e.get("at", "") >= since]}
 
     def saved_streams(self):
         """The streams Twitch still has, newest first, each with whether its video is here."""
@@ -236,28 +270,40 @@ class VideoTab:
                                and (videos.records().get("making") or {}).get("video") == video):
             return {"ok": False, "error": "That video is already being made."}
 
-        def after(ready):
+        def after(ready):  # one still held by the player goes later (put_away_older)
             if replaces and ready:
-                moved = move(replaces, videos.folder(), os.path.join(videos.folder(), shorts.OTHER_VERSIONS))
-                if not moved["ok"]:
-                    return "Made. The version before it was still playing, so it stays in the folder too."
+                move(replaces, videos.folder(), os.path.join(videos.folder(), shorts.OTHER_VERSIONS))
             return None
         return {"ok": True, "job": self._start(label, [*self._shorts(), "video", "make", video, "--out", videos.folder(), *args],
                                                after, key)}
 
-    def _judge(self, key, name, change):
-        """One change to a video's judging, only while that file is the version on screen."""
+    @staticmethod
+    def _version(key, name, older):
+        """Which version of a broadcast's video a file is: the one on screen or, if `older`, one before it."""
+        where = videos.folder()
+        here = in_folder(where).get(key)
+        if here and here[1] == name:
+            return here[0]
+        for folder in (where, os.path.join(where, shorts.OTHER_VERSIONS)) if older else ():
+            path = os.path.join(folder, os.path.basename(name))
+            if os.path.isfile(path) and videos.read_about(path)["video"] == key:
+                return videos.read_about(path)["version"]
+        return None
+
+    def _judge(self, key, name, change, older=False):
+        """One change to a video's judging. older: also of a version that has a newer one, for words typed while
+        that one came."""
         with _lock:
-            here = in_folder(videos.folder()).get(key)
-            if not here or here[1] != name:
+            version = self._version(key, name, older)
+            if version is None:
                 return dict(GONE)
             try:
                 data = load_judging()
-            except ValueError:
+            except (OSError, ValueError):
                 return {"ok": False, "error": "The videos' scores can't be read, so this wasn't saved."}
             entry = data.setdefault(key, {})
-            mine = entry.setdefault("versions", {}).setdefault(str(here[0]), {})
-            problem = change(entry, mine, str(here[0]))
+            mine = entry.setdefault("versions", {}).setdefault(str(version), {})
+            problem = change(entry, mine, str(version))
             if problem:
                 return {"ok": False, "error": problem}
             entry["updated"] = dt.datetime.now().isoformat(timespec="seconds")
@@ -276,7 +322,7 @@ class VideoTab:
         return self._judge(key, name, change)
 
     def video_note(self, key, name, text):
-        return self._judge(key, name, lambda entry, mine, version: mine.update(note=str(text)))
+        return self._judge(key, name, lambda entry, mine, version: mine.update(note=str(text)), older=True)
 
     def video_finish(self, key, name, on):
         def change(entry, mine, version):
@@ -299,7 +345,7 @@ class VideoTab:
     def video_text(self, key, name, field, text):
         if field not in ("title", "text"):
             return {"ok": False, "error": "Unknown box."}
-        return self._judge(key, name, lambda entry, mine, version: entry.update({field: str(text)}))
+        return self._judge(key, name, lambda entry, mine, version: entry.update({field: str(text)}), older=True)
 
     def video_aside(self, key, name):
         if self._busy("video:" + key):

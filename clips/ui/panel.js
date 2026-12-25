@@ -189,7 +189,8 @@ function footageNote(info) {
   if (!m) return "";
   const before = Number(m[1]), after = Number(m[2]);
   const took = [before >= 0.5 ? `${Math.round(before)} s from before the clip` : "", after >= 0.5 ? `${Math.round(after)} s from after it` : ""].filter(Boolean);
-  const text = took.length ? `More of the stream, for context: ${took.join(" and ")}.` : "The stream around the clip went quiet, so the short is the clip itself.";
+  const text = (info.footage || "").includes("the broadcast is gone from Twitch") ? "Twitch no longer has the stream around the clip, so this one is made from the clip itself."
+    : took.length ? `More of the stream, for context: ${took.join(" and ")}.` : "Nothing in the stream around the clip was worth adding, so the short is the clip itself.";
   return `<div class="row"><span class="hint grow">${esc(text)}</span></div>`;
 }
 

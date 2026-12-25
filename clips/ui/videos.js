@@ -19,6 +19,7 @@ const V_STREAMS_EVERY = 5 * 60000;
 
 const vItem = () => V && V.items.find(i => i.key === vSel);
 const vSlot = (it, box) => `${it.key}|${it.name}|${box}`;
+const vMine = (it, box) => `data-key="${esc(it.key)}" data-name="${esc(it.name)}" data-slot="${esc(vSlot(it, box))}"`;  // whose words a box holds
 const vText = (it, box) => vDrafts.get(vSlot(it, box)) ?? it[box];
 const vLength = n => { const s = Math.round(n || 0); return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : mmss(s); };
 const vScored = it => V.rows.every(r => it.scores[r]);
@@ -91,7 +92,7 @@ function vAuto() {
 
 function vJobs() {
   const cards = S.jobs.filter(j => (j.key || "").startsWith("video:") && jobShown(j)).reverse().map(jobCard);
-  if (V.making) cards.unshift(`<div class="job running"><div class="top"><b>Video: ${esc(V.making.title)}</b><span class="nowrap">${esc(age(V.making.since))}</span></div><span>Being made in the background. It stops if you go live.</span></div>`);
+  if (V.making && !vJob(V.making.video)) cards.unshift(`<div class="job running"><div class="top"><b>Video: ${esc(V.making.title)}</b><span class="nowrap">${esc(age(V.making.since))}</span></div><span>Being made in the background. It stops if you go live.</span></div>`);
   V.trouble.forEach(t => cards.push(`<div class="job failed"><span>${t.waits ? `A stream's video is waiting: ${esc(t.why)}` : "A stream's video didn't work by itself. Make it from the list below."}</span></div>`));
   put("vJobs", cards.join(""));
 }
@@ -170,7 +171,7 @@ function vJudge(it) {
   }
   const left = V.rows.filter(r => !it.scores[r]);
   vPut("vJudge", `<div class="box"><h3>Judge it<span class="keytip">keys 1–9, 0 = 10</span></h3><div class="scores">${vRows(it)}</div>
-    <textarea class="note" data-box="note" rows="3" placeholder="What works, what doesn't (optional)" aria-label="Note on this video">${esc(vText(it, "note"))}</textarea>
+    <textarea class="note" data-box="note" ${vMine(it, "note")} rows="3" placeholder="What works, what doesn't (optional)" aria-label="Note on this video">${esc(vText(it, "note"))}</textarea>
     <button class="btn wide ${left.length ? "" : "primary"}" data-v="finish" aria-disabled="${!!left.length}">${left.length ? `Finished · still to score: ${left.join(", ")}` : "Finished: ready to post"}</button></div>`);
 }
 
@@ -178,9 +179,9 @@ function vPost(it) {
   if (!it.finished) { vPut("vPost", ""); return; }
   vPut("vPost", `<div class="box"><h3>For YouTube</h3>
     <label class="flabel" for="vTitle">Title <span id="vCount">${vText(it, "title").length} of 100</span></label>
-    <div class="row field"><input class="grow" id="vTitle" data-box="title" maxlength="100" value="${esc(vText(it, "title"))}"><button class="btn" data-v="copy" data-box="title">Copy</button></div>
+    <div class="row field"><input class="grow" id="vTitle" data-box="title" ${vMine(it, "title")} maxlength="100" value="${esc(vText(it, "title"))}"><button class="btn" data-v="copy" data-box="title">Copy</button></div>
     <label class="flabel" for="vText">Description</label>
-    <textarea id="vText" data-box="text" rows="6">${esc(vText(it, "text"))}</textarea>
+    <textarea id="vText" data-box="text" ${vMine(it, "text")} rows="6">${esc(vText(it, "text"))}</textarea>
     <div class="row"><button class="btn" data-v="copy" data-box="text">Copy description</button></div>
     <p class="hint">Nothing is uploaded from here. Put the file on YouTube yourself, then tick it.</p>
     <button class="btn wide ${it.posted ? "done" : ""}" data-v="posted" aria-pressed="${!!it.posted}">${it.posted ? `✓ On YouTube since ${esc(day(it.posted))}` : "I posted it on YouTube"}</button></div>`);
@@ -209,7 +210,7 @@ const V_ACTS = {
   ask: () => { vSaved = null; vAsked = 0; drawVideos(); askStreams(); },
   folder: async () => { const r = await api().video_reveal(null); if (!r.ok) showError(r.error); },
   pick: async d => { await flush(); vSel = d.key; vCur = 0; vOpen = false; document.activeElement.blur(); drawVideos(); $("vMain").scrollTop = 0; },
-  make: async (d, b) => { b.disabled = true; const r = await api().make_video(d.video, d.title); showError(r.ok ? "" : r.error); await refresh(true); },
+  make: async (d, b) => { b.disabled = true; const r = await api().make_video(d.video, d.title); b.disabled = r.ok; showError(r.ok ? "" : r.error); await refresh(true); },
   restore: async d => { const r = await save(() => api().video_restore(d.name)); showError(r.ok ? "" : r.error); refresh(true); },
   reveal: async (d, b, it) => { const r = await api().video_reveal(it.name); if (!r.ok) showError(r.error); },
   aside: async (d, b, it) => {
@@ -263,9 +264,9 @@ $("vids").addEventListener("change", e => {
 });
 $("vMoments").addEventListener("toggle", e => { if (e.target.matches("details")) vOpen = e.target.open; }, true);
 $("vids").addEventListener("input", e => {
-  const it = vItem(), box = e.target.dataset.box;
-  if (!it || !box) return;
-  const slot = vSlot(it, box), {key, name} = it, text = e.target.value;
+  // The box says whose words these are: a new version can land while he types about the one before it.
+  const {box, slot, key, name} = e.target.dataset, text = e.target.value;
+  if (!box) return;
   vDrafts.set(slot, text);
   if (box === "title") $("vCount").textContent = `${text.length} of 100`;
   later("video|" + slot, async () => {
@@ -273,12 +274,20 @@ $("vids").addEventListener("input", e => {
     if (r && r.ok) {
       if (vDrafts.get(slot) === text) vDrafts.delete(slot);
       const now = V.items.find(i => i.key === key && i.name === name); if (now) now[box] = text;
+    } else if (r && r.gone) {
+      vDrafts.delete(slot);
+      orphans.push({slot, key, name, text, field: box, what: box === "note" ? "note" : box === "title" ? "title" : "description", orphan: true});
+      keepDrafts(); renderStrip();
     } else showError((r && r.error) || "What you typed didn't save. It is still in the box: change a letter to try again.");
   });
+});
+$("vids").addEventListener("focusout", e => {  // done typing about a version that has a newer one: show that one
+  const slot = e.target.dataset.slot, it = vItem();
+  if (slot && it && slot !== vSlot(it, e.target.dataset.box)) setTimeout(drawVideos);
 });
 document.addEventListener("keydown", e => {
   const it = tab === "videos" && vItem();
   if (!it || it.finished || e.ctrlKey || e.altKey || e.metaKey || $("cuts")?.open || $("mystyle")?.open || $("maker")?.open || e.target.matches("input, textarea, select")) return;
-  if (/^[0-9]$/.test(e.key)) { e.preventDefault(); vScore(it, V.rows[vCur], e.key === "0" ? 10 : +e.key); }
+  if (/^[0-9]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) vScore(it, V.rows[vCur], e.key === "0" ? 10 : +e.key); }
   else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.target.matches("video")) { e.preventDefault(); vCur = (vCur + (e.key === "ArrowDown" ? 1 : V.rows.length - 1)) % V.rows.length; drawVideos(); }
 });

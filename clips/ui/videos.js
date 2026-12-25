@@ -67,7 +67,7 @@ function drawVideos() {
   const v = $("vVideo");
   if (!it) {
     if (vSrc) { v.removeAttribute("src"); v.load(); vSrc = ""; }
-    put("vBlank", `<h2>No videos yet</h2><p>A video is one stream's best moments, 8 to 20 minutes long, with the quiet parts cut out and the sound evened. ${
+    put("vBlank", `<h2>No videos yet</h2><p>A video is one stream's best moments, up to 20 minutes long, with the quiet parts cut out and the sound evened. ${
       V.auto && !V.trial ? "The next one is made by itself after a stream." : ""} To make one now, pick a stream on the left.</p>`);
     return;
   }

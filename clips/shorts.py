@@ -194,13 +194,46 @@ def tool(name):
     raise RuntimeError(f"{name} is not installed")
 
 
+KEEP_GOING = None  # while a video is made: called every few seconds a tool runs, and raises to stop it
+
+
 def run(args, **kw):
     kw.setdefault("capture_output", True)
-    p = subprocess.run(args, creationflags=NO_WINDOW, **kw)
+    p = run_watched(args, KEEP_GOING, **kw) if KEEP_GOING else subprocess.run(args, creationflags=NO_WINDOW, **kw)
     if p.returncode != 0:
         err = p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
         raise RuntimeError(f"{os.path.basename(args[0])} failed: {err.strip()[-800:]}")
     return p
+
+
+def run_watched(args, keep_going, capture_output=True, every=5, **kw):
+    """subprocess.run, asking keep_going every few seconds. When it raises, the tool is stopped with
+    everything it started (yt-dlp starts FFmpeg), and the exception goes on."""
+    pipe = subprocess.PIPE if capture_output else None
+    p = subprocess.Popen(args, stdout=pipe, stderr=pipe, creationflags=NO_WINDOW, start_new_session=not WINDOWS, **kw)
+    while True:
+        try:
+            out, err = p.communicate(timeout=every)
+            return subprocess.CompletedProcess(args, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            try:
+                keep_going()
+            except BaseException:
+                stop_tree(p)
+                raise
+
+
+def stop_tree(p):
+    """End a tool and what it started."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/pid", str(p.pid), "/t", "/f"], capture_output=True, creationflags=NO_WINDOW)
+    else:
+        try:
+            os.killpg(p.pid, 9)
+        except OSError:
+            pass
+    p.kill()
+    p.communicate()
 
 
 def set_priority(level):
@@ -2100,6 +2133,19 @@ def switched_off():
     return p.returncode == 0 and '"Disabled"' in p.stdout
 
 
+def videos_after_stream():
+    """Offline, with the new shorts made: the video of a stream that ended (videos.after_stream). "live" when
+    the person went live meanwhile, so the minute checks start again."""
+    if SERVER:
+        return None
+    try:
+        import videos
+        return videos.after_stream()
+    except Exception as e:  # the shorts never wait on it
+        log(f"the stream's video could not be looked at: {e}")
+        return None
+
+
 def watch(days=7, sleep=time.sleep):
     """What the scheduled run does every 15 minutes: one check, then, while live, another every
     minute until the stream ends, so a clip made on stream is a short within a few minutes. Only one
@@ -2117,7 +2163,8 @@ def watch(days=7, sleep=time.sleep):
         except Exception:
             live = False  # can't tell: the next scheduled run, at most 15 minutes away, tries again
         if not live:
-            return not failed
+            if videos_after_stream() != "live":
+                return not failed
         if switched_off():
             log("watcher switched off: no more checks every minute")
             return not failed

@@ -238,6 +238,7 @@ function put(id, html) {
 
 // The installed build carries its own notes, so they work offline after an automatic restart.
 const highlights = [
+  "Videos: a stream's best moments become one long video for YouTube, by itself after you go offline or from any stream Twitch still has.",
   "What's working, beside the three steps, shows whether your shorts are getting better and what you keep asking for.",
   "Try another cut compares a new edit with the original. Keep either one.",
   "In Activity, choose how much editing to do while live. Full quality stays on by default.",
@@ -270,12 +271,14 @@ function renderStrip() {
 
 // In the sidebar, so the video never shrinks while something is being made.
 function renderJobs() {
-  const now = Date.now();
-  put("jobs", S.jobs.filter(j => {
-    if (j.state !== "done" || j.note) return true;  // running, failed, skipped, or a done one with something to read
-    if (!doneSeen.has(j.id)) doneSeen.set(j.id, now);
-    return now - doneSeen.get(j.id) < 12000;
-  }).reverse().map(j => {
+  put("jobs", S.jobs.filter(jobShown).reverse().map(jobCard).join(""));
+}
+function jobShown(j) {
+  if (j.state !== "done" || j.note) return true;  // running, failed, skipped, or a done one with something to read
+  if (!doneSeen.has(j.id)) doneSeen.set(j.id, Date.now());
+  return Date.now() - doneSeen.get(j.id) < 12000;
+}
+function jobCard(j) {
     const word = j.state === "done" ? "✓ " : j.state === "skipped" ? "Skipped: " : "";
     const running = j.state === "running";
     const line = running ? `${j.step ? `Step ${j.step} of 4: ` : ""}${esc(j.line)}`
@@ -283,7 +286,6 @@ function renderJobs() {
     const bar = running ? `<div class="bar"><i style="width:${Math.max(8, j.step * 25)}%"></i></div>` : "";
     const buttons = running ? "" : `<div class="row">${j.state === "failed" && !j.again && /^Not added/.test(j.line) ? `<button class="btn" data-addfile="1">Add file…</button>` : ""}${j.state === "failed" && j.again ? `<button class="btn" data-retry="${esc(j.id)}">Try again</button>` : ""}<button class="btn quiet" data-dismiss="${esc(j.id)}">Dismiss</button></div>`;
     return `<div class="job ${j.state}"><div class="top"><b>${word}${esc(j.label)}</b>${running ? `<span class="nowrap">${secs(j.seconds) || "0:00"}</span>` : ""}</div><span>${line}</span>${bar}${buttons}</div>`;
-  }).join(""));
 }
 
 function renderActivity() {
@@ -840,11 +842,12 @@ document.querySelectorAll(".tab").forEach(b => b.onclick = async () => {
   await flush(); tab = b.dataset.tab; sel = null; pinned = null; scoresOpen = null; fixOpen = null; finishing = null; side = "A"; armed = null; whyDraft = {key: null, text: ""}; filter = "all"; panelError = null; b.blur(); render(true);
 });
 
-$("jobs").addEventListener("click", async e => {
+const jobClick = async e => {
   if (e.target.dataset.dismiss) { await api().dismiss_job(e.target.dataset.dismiss); refresh(); }
   else if (e.target.dataset.addfile) { $("choose").click(); }
   else if (e.target.dataset.retry) { e.target.disabled = true; const r = await api().retry_job(e.target.dataset.retry); showError(r.ok ? "" : r.error); refresh(); }
-});
+};
+$("jobs").addEventListener("click", jobClick);
 $("strip").addEventListener("click", async e => {
   const d = e.target.dataset;
   if (d.confirm) {

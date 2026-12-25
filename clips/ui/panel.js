@@ -378,7 +378,7 @@ function render(force) {
   const items = list();
   if (!items.some(i => i.key === sel)) { sel = items.length ? items[0].key : null; cur = firstUnscored(selected()); }
   look(sel);
-  renderTop(); renderStrip(); renderJobs(); renderList(); renderShort(force); renderActivity(); renderWW(force);
+  renderTop(); renderStrip(); renderJobs(); renderList(); renderShort(force); renderActivity(); renderWW(force); renderVideos(force);
   const asked = (S.asks || [])[0];
   if (asked && asked.id !== shownAsk) {
     shownAsk = asked.id;

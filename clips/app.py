@@ -30,6 +30,8 @@ import style  # noqa: E402
 import insights  # noqa: E402
 import serverlink  # noqa: E402
 import updates  # noqa: E402
+import videos  # noqa: E402
+import videotab  # noqa: E402
 
 TASK = "Inviser clip watcher"
 BACKUP_TASK = "Inviser clips backup"  # backup.py, the daily copy to the stream PC
@@ -324,6 +326,10 @@ PLAIN_LOG = (
     (r"from your server: (.+)", lambda m: "From your server: " + os.path.splitext(m[1])[0]),
     (r"can't reach your server", lambda m: "Can't reach your server"),
     (r"your server has not answered since (\S+ \S+)", lambda m: f"Your server has been away since {m[1]}: this PC makes new shorts"),
+    (r"video of \d+: (.+) \(\S+, \d+ clips\)", lambda m: f"Started the video of your stream: {m[1]}"),
+    (r"the video waits: (.+)", lambda m: f"Your stream's video waits: {m[1]}"),
+    (r"no video: (.+)", lambda m: f"No video from that stream: {m[1]}"),
+    (r"the video failed \(try (\d+) of (\d+)\)", lambda m: f"Your stream's video didn't work (try {m[1]} of {m[2]})"),
     (r"your server answers again", lambda m: "Your server answers again: it makes new shorts"),
 )
 
@@ -439,7 +445,8 @@ def make_thumb(path, ident):
         cap.release()
     os.makedirs(thumb_dir(), exist_ok=True)
     if ok:
-        jpg = cv2.imencode(".jpg", cv2.resize(frame, (135, 240), interpolation=cv2.INTER_AREA))[1]
+        size = (240, 135) if frame.shape[1] > frame.shape[0] else (135, 240)  # a stream's video, or a short
+        jpg = cv2.imencode(".jpg", cv2.resize(frame, size, interpolation=cv2.INTER_AREA))[1]
         np.asarray(jpg).tofile(os.path.join(thumb_dir(), ident + ".jpg"))  # any folder name, accents and all
     with open(os.path.join(thumb_dir(), ident + ".json"), "w", encoding="utf-8") as f:
         json.dump({"seconds": round(seconds, 1)}, f)
@@ -544,6 +551,8 @@ class VideoHandler(http.server.BaseHTTPRequestHandler):
                 return
         elif name.startswith(PREVIEW + "/") and re.fullmatch(r"[^/\\:]+\.mp4", name[len(PREVIEW) + 1:]):
             path = os.path.join(shorts.OUT_DIR, PREVIEW, name[len(PREVIEW) + 1:])
+        elif name.startswith("videos/") and re.fullmatch(r"[^/\\:]+\.mp4", name[len("videos/"):]):
+            path = os.path.join(videos.folder(), name[len("videos/"):])
         elif "/" in name or "\\" in name or ":" in name or not name.lower().endswith(".mp4"):
             self.send_error(404)
             return
@@ -602,7 +611,7 @@ def start_video_server():
 # The sentences the program writes on purpose. Anything else stays in the log.
 OWN_REASONS = ("The source changed", "Choose a local file", "Try again when Twitch", "Choose a horizontal source", "this short has no", "This short changed", "Twitch has no clip at that link", "Twitch gave no clip to download", "only Twitch clip links",
                "Choose a moment after the opening", "There isn't room for a teaser",
-               "a moment must be", "the new short was made, but", "Windows wouldn't start")
+               "a moment must be", "the new short was made, but", "Windows wouldn't start") + videotab.SAID_WHY
 
 
 def why_failed(last):
@@ -623,9 +632,22 @@ def why_failed(last):
     return "something went wrong in the program. Try once more; if it happens again, ask an agent in T3 to look at the log."
 
 
-class Api:
+class Api(videotab.VideoTab):
     def __init__(self):
         self._installed_version = updates.current() if shorts.INSTALLED else ""
+
+    # What the Videos tab needs of the window (videotab.VideoTab).
+    def _trial(self):
+        return TRIAL
+
+    def _thumb(self, path, name, stamp):
+        return thumb_for(path, name, stamp)
+
+    def _port(self):
+        return VIDEO_PORT
+
+    def _shorts(self):
+        return SHORTS
 
     def state(self):
         out_dir = shorts.OUT_DIR
@@ -713,7 +735,7 @@ class Api:
         return {"watcher": task_state(), "every": EVERY_MINUTES, "log": log_tail(), "last": last_check_line(),
                 "style": {"revision": mine["revision"], "problem": mine["problem"]},
                 "items": items, "categories": CATEGORIES, "jobs": jobs, "folder": out_dir, "drops": drops,
-                "stats": stats(scores), "aside": aside, "trial": TRIAL, "update": updates.ready(),
+                "stats": stats(scores), "aside": aside, "videos": self.video_count(), "trial": TRIAL, "update": updates.ready(),
                 "installedVersion": self._installed_version,
                 "maker": serverlink.summary(link_paths(), TRIAL, self._installed_version),
                 "asks": [{"id": k, "text": v["text"], "key": v["key"]} for k, v in _asks.items()]}
@@ -940,7 +962,9 @@ class Api:
         return {"ok": True}
 
     STEPS = (("making one:", 1, "Getting the clip"), ("cam:", 2, "Writing captions"),
-             ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"))
+             ("captions:", 3, "Making the video"), ("ready:", 4, "Finishing"),
+             ("video of", 1, "Listening to the stream"), ("keeping", 2, "Getting the best moments"),
+             ("fetched", 3, "Evening the sound and making the video"))
 
     def _job(self, label, args, after=None, key=None, compare=False, in_turn=True):
         """in_turn: wait for the make before it (each takes about 2 GB). Asking the server doesn't wait: it
@@ -2022,6 +2046,9 @@ def use_folder(out_dir):
     REEDITS = os.path.join(os.path.abspath(out_dir), "reedits.json")
     shorts.OUT_DIR = os.path.abspath(out_dir)
     SCORES = OLD_SCORES = os.path.join(shorts.OUT_DIR, "scores.json")  # never the real ones
+    videos.FOLDER = os.path.join(shorts.OUT_DIR, "videos to post")
+    videos.RECORDS = os.path.join(shorts.OUT_DIR, "videos.json")
+    videotab.JUDGING = os.path.join(shorts.OUT_DIR, "video-judging.json")
 
 
 def fresh_page_cache(storage):

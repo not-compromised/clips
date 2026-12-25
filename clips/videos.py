@@ -1,20 +1,25 @@
 """A stream's best moments as one horizontal video, to post on YouTube by hand.
 
     shorts.py video list                       the channel's saved broadcasts on Twitch
-    shorts.py video make <broadcast> --out <folder> [--minutes N]
+    shorts.py video make <broadcast> [--out <folder>] [--minutes N] [--moments 812.5,2204]
                                                one video of that broadcast's best moments, in order
 
-<broadcast> is a Twitch broadcast link (twitch.tv/videos/123) or its number. The video and a .txt of what
-is in it go into <folder>. Nothing is posted. Never made while live. See ..\\notes\\clips.md, "Videos".
+<broadcast> is a Twitch broadcast link (twitch.tv/videos/123) or its number. The video, a .txt of what is in
+it and a .moments.json of every moment looked at go into <folder> ("videos to post" if left out). --moments
+makes the next version of a video already there from the moments named, by where each starts in the stream.
+The watcher makes one after every stream (after_stream). Nothing is posted. Never made while live, and
+stopped when the person goes live. See ..\\notes\\clips.md, "Videos".
 """
 import argparse
 import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import numpy as np
 
@@ -97,7 +102,44 @@ MOMENT_UP = 4.0       # dB a moment is turned up by at most. Never down: what is
 MOMENT_WITHIN = 3.0   # dB a whole moment of a finished video may be off the rest...
 MOMENT_LEAST = 8.0    # ...when it is at least this long: a few seconds are no measure of a moment
 
+FOLDER = None         # where the videos go; None: "videos to post" beside "shorts to post" (folder())
+RECORDS = None        # which streams have their video, and the switch (records()); None: videos.json in the state folder
+ROOM = 10 * 10 ** 9   # bytes free before one is made: up to 3 GB of video, and 2 to 3 GB of work files
+LEAST_STREAM = 60 * 60.0  # seconds: a shorter stream gets no video by itself ("very short streams are skipped").
+                      # The person's saved streams were 2 and 19 minutes or 1.5 hours and more (2026-12-25)
+LEAST_GAME = 30 * 60.0   # seconds a game is played before its clips decide what the video is of (main_chapter)
+SETTLE = dt.timedelta(minutes=30)  # after a stream ends, before its video: Twitch mutes music and the last
+                      # clips are made in that time
+RETRY_AFTER = dt.timedelta(hours=1)
+ASK_LIVE = 30         # seconds between asking Twitch whether the person went live while one is made
+UNSURE_MOST = 6       # times in a row Twitch may not answer that before the making stops
+
 VIDEO_LINK = re.compile(r"^(?:(?:https?://)?(?:www\.|m\.)?twitch\.tv/videos/|v)?(\d+)(?:[?#].*)?$", re.I)
+
+
+def folder():
+    return FOLDER or os.path.join(os.path.dirname(shorts.OUT_DIR), "videos to post")
+
+
+def records_path():
+    return RECORDS or os.path.join(shorts.STATE, "videos.json")
+
+
+def lock_path():
+    """One video at a time on this PC, from the window, a trial or the watcher."""
+    return os.path.join(shorts.STATE, "video.lock")
+
+
+class WentLive(RuntimeError):
+    """The person is live, or it can't be told: no video now, and it doesn't count as a try."""
+
+
+class NothingToKeep(RuntimeError):
+    """The stream has no moment worth a video. Trying again would find the same."""
+
+
+class NotNow(RuntimeError):
+    """Something on this PC is in the way (no room, another video being made): not a try either."""
 
 
 def broadcast_id(text):
@@ -118,13 +160,17 @@ def local_date(created):
     return dt.datetime.fromisoformat(created.replace("Z", "+00:00")).astimezone().date().isoformat()
 
 
+def ended(created, length):
+    return dt.datetime.fromisoformat(created.replace("Z", "+00:00")) + dt.timedelta(seconds=length)
+
+
 def saved_broadcasts():
     """The channel's broadcasts Twitch still has, newest first."""
     d = shorts.gql('query{ user(login:"%s"){ videos(first:50, type:ARCHIVE, sort:TIME){ edges{ node{ '
-                   'id title lengthSeconds createdAt status game{ name } } } } } }' % shorts.CHANNEL)
+                   'id title lengthSeconds createdAt status game{ name } } } } } }' % shorts.CHANNEL, strict=True)
     return [{"video": n["id"], "title": n["title"] or "", "length": float(n["lengthSeconds"] or 0),
              "date": local_date(n["createdAt"]), "game": (n.get("game") or {}).get("name") or "",
-             "live": n.get("status") == "RECORDING"}
+             "ended": ended(n["createdAt"], float(n["lengthSeconds"] or 0)), "live": n.get("status") == "RECORDING"}
             for n in (e["node"] for e in ((d["user"] or {}).get("videos") or {}).get("edges") or [])]
 
 
@@ -134,7 +180,7 @@ def clips_of(video):
     while True:
         d = shorts.gql('query{ video(id:"%s"){ clips(first:100%s){ pageInfo{ hasNextPage } edges{ cursor node{ '
                        'slug title durationSeconds videoOffsetSeconds curator{ login } } } } } }'
-                       % (video, f', after:"{after}"' if after else ""))
+                       % (video, f', after:"{after}"' if after else ""), strict=True)
         page = ((d.get("video") or {}).get("clips")) or {}
         edges = page.get("edges") or []
         for e in edges:
@@ -154,7 +200,7 @@ def about(video):
     d = shorts.gql('query{ video(id:"%s"){ id title lengthSeconds createdAt status game{ name } '
                    'muteInfo{ mutedSegmentConnection{ nodes{ offset duration } } } '
                    'moments(momentRequestType: VIDEO_CHAPTER_MARKERS){ edges{ node{ positionMilliseconds '
-                   'durationMilliseconds description type } } } } }' % video)
+                   'durationMilliseconds description type } } } } }' % video, strict=True)
     v = d.get("video")
     if not v:
         raise RuntimeError("Twitch has no saved broadcast with that number. It keeps a broadcast about two weeks.")
@@ -171,10 +217,21 @@ def about(video):
             "chapters": chapters or [{"start": 0.0, "end": length, "game": game}]}
 
 
-def main_chapter(stream):
-    """The game the stream spent longest on. A video is of one game: its title names one, and moments of
-    another game at the end would be a different video."""
-    return max(stream["chapters"], key=lambda c: c["end"] - c["start"])
+def main_chapter(stream, around=None):
+    """The game a video is of: the one with the most clipped moments, and of those the one played longest.
+    One game, because its title names one, and moments of another at the end would be a different video. Clips
+    first, because they say where the best moments are: the longest game alone skipped the clipped one in 3 of
+    the 5 saved streams with more than one game (2026-12-25). A game played under LEAST_GAME comes last.
+    around: a second of the stream, for the game played then (a video made again stays with its game)."""
+    if around is not None:
+        for c in stream["chapters"]:
+            if c["start"] <= around < c["end"]:
+                return c
+
+    def worth(c):
+        long = c["end"] - c["start"]
+        return long >= LEAST_GAME, len(clip_moments(stream["clips"], (c["start"], c["end"]))), long
+    return max(stream["chapters"], key=worth)
 
 
 # ---------------------------------------------------------------- listening to the whole stream
@@ -210,6 +267,8 @@ def sound_profile(path, start=0.0, end=None):
                              creationflags=shorts.NO_WINDOW)
         try:
             while True:
+                if shorts.KEEP_GOING:
+                    shorts.KEEP_GOING()
                 raw = p.stdout.read(size)
                 audio = np.frombuffer(raw[:len(raw) // 4 * 4], np.float32)
                 if audio.size >= win:
@@ -223,7 +282,12 @@ def sound_profile(path, start=0.0, end=None):
                 at += audio.size / RATE
                 if len(raw) < size:
                     break
-        finally:
+        except BaseException:
+            p.kill()
+            p.stdout.close()
+            p.wait()
+            raise
+        else:
             p.stdout.close()
             if p.wait() != 0:
                 errors.seek(0)
@@ -403,17 +467,56 @@ def pick(moments, target):
         if m["parts"] and total + shown(m) <= target + 20:
             kept.append(m)
             total += shown(m)
+    return joined(kept)
+
+
+def joined(kept, left_out=()):
+    """Moments in the order they happened. Ones that run into each other, or are less than KEEP_JOIN apart,
+    are one with what is between them, unless a moment left out by hand is there. No second of the stream is in
+    it twice, however they overlap."""
     out = []
     for m in sorted(kept, key=lambda m: m["start"]):
-        if out and m["start"] <= out[-1]["end"] + KEEP_JOIN:
+        if out and (m["start"] <= out[-1]["end"] or m["start"] <= out[-1]["end"] + KEEP_JOIN
+                    and not any(x["start"] < m["start"] and x["end"] > out[-1]["end"] for x in left_out)):
             last = out[-1]
-            joined = last["parts"][:-1] + [(last["parts"][-1][0], max(last["end"], m["parts"][0][1]))] + m["parts"][1:]
-            out[-1] = dict(last, end=max(last["end"], m["end"]), clips=last["clips"] + m["clips"], parts=joined,
-                           score=max(last["score"], m["score"]),
+            between = [(last["end"], m["start"])] if m["start"] > last["end"] else []
+            out[-1] = dict(last, end=max(last["end"], m["end"]), clips=last["clips"] + m["clips"],
+                           parts=united([*last["parts"], *between, *m["parts"]]), score=max(last["score"], m["score"]),
                            core=(last["core"][0], max(last["core"][1], m["core"][1])))
         else:
             out.append(m)
     return out
+
+
+def united(parts):
+    """Stretches [(start, end)] in order, with the ones that touch or overlap made one."""
+    out = []
+    for a, b in sorted(tuple(p) for p in parts):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def chosen(candidates, starts):
+    """The moments the person ticked, by where each starts in the stream, joined as a video's are."""
+    kept = []
+    for t in starts:
+        m = next((m for m in candidates if abs(m["start"] - t) < 0.01 and m["parts"]), None)
+        if not m:
+            raise RuntimeError("That video's moments have changed. Open the Videos tab again and choose once more.")
+        if m not in kept:
+            kept.append(m)
+    if not kept:
+        raise RuntimeError("Choose at least one moment for the video.")
+    return joined(kept, [m for m in candidates if m["parts"] and m not in kept])
+
+
+def is_in(moment, kept):
+    """True when a moment looked at is shown in the video made of `kept`."""
+    return bool(moment["parts"]) and any(k["start"] - 0.01 <= moment["start"] and moment["end"] <= k["end"] + 0.01
+                                         for k in kept)
 
 
 def teaser_of(kept, lift, speech, step=STEP):
@@ -730,19 +833,28 @@ def render(show, sound_file, gain, out_file):
     inputs = [x for p in show for x in ("-ss", f"{p['at']:.3f}", "-t", f"{p['frames'] / FPS + 0.5:.3f}",
                                         "-i", os.path.abspath(p["file"]))]
     inputs += ["-f", "f32le", "-ar", str(SOUND_RATE), "-ac", "2", "-i", os.path.abspath(sound_file)]
-    common = ["-filter_complex", graph(show), "-map", "[v]", "-map", f"{len(show)}:a",
+    # In a file: with some 85 pieces the command is longer than Windows takes.
+    graph_file = os.path.abspath(sound_file) + ".graph"
+    with open(graph_file, "w", encoding="utf-8") as f:
+        f.write(graph(show))
+    common = ["-/filter_complex", graph_file, "-map", "[v]", "-map", f"{len(show)}:a",
               "-af", mastering(gain),
               "-r", str(FPS), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
-    last = None
-    for enc in shorts.encoders():
-        try:
-            shorts.run([shorts.tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + ["-f", "mp4", out_file])
-            return out_file
-        except RuntimeError as e:
-            last = e
-            if os.path.exists(out_file):
-                os.remove(out_file)
-    raise last
+    try:
+        last = None
+        for enc in shorts.encoders():
+            try:
+                shorts.run([shorts.tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + ["-f", "mp4", out_file])
+                return out_file
+            except WentLive:  # not the encoder's fault: the next one is not tried
+                raise
+            except RuntimeError as e:
+                last = e
+                if os.path.exists(out_file):
+                    os.remove(out_file)
+        raise last
+    finally:
+        shorts.remove(graph_file)
 
 
 def mastering(gain):
@@ -760,7 +872,7 @@ def measure(path, raw=False, gain=None):
     return p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else p.stderr
 
 
-def description(stream, made, kept, teaser, sound):
+def description(stream, made, kept, teaser, sound, version=1):
     """The .txt beside a video: what it is, what is in it and where each part is in the stream. sound: its
     Sound line."""
     at = TEASER if teaser else 0.0
@@ -777,22 +889,136 @@ def description(stream, made, kept, teaser, sound):
     lines = [f"Title: {stream['title']}", f"Game: {chapter['game'] or stream['game'] or 'not known'}",
              f"Twitch broadcast: https://www.twitch.tv/videos/{stream['video']}",
              f"Streamed: {stream['date']}", f"Stream length: {clock(stream['length'])}",
-             f"Video length: {clock(at)}", "Version: 1",
+             f"Video length: {clock(at)}", f"Version: {version}",
              "Kept: " + ", ".join(f"{x:.3f}-{y:.3f}" for m in kept for x, y in m["parts"]),
              "Opening: " + (f"{teaser[0]:.3f}-{teaser[1]:.3f}" if teaser else "off")]
     others = [c for c in stream["chapters"] if c is not chapter]
     if others:
         lines.append("Left out: " + ", ".join(f"{clock(c['end'] - c['start'])} of {c['game'] or 'another game'}"
-                                               for c in others) + ". A video is of one game.")
+                                               for c in others).rstrip(".") + ". A video is of one game.")
     lines += [sound, "", "In it:"]
     if teaser:
         lines.append(f"{clock(0)}  opening: {TEASER:.0f} s of the best moment, from {clock(teaser[0])} of the stream")
     return "\n".join(lines + rows) + "\n"
 
 
-def make_video(target, out_dir, minutes=None, opening=False):
+def staying_offline(ask_every=ASK_LIVE, clock_now=time.monotonic):
+    """What shorts.KEEP_GOING is while a video is made: every ask_every seconds it asks Twitch, and raises
+    WentLive once the person is live, or once Twitch has not answered UNSURE_MOST times in a row."""
+    last, unsure = [clock_now()], [0]
+
+    def check():
+        if clock_now() - last[0] < ask_every:
+            return
+        last[0] = clock_now()
+        try:
+            live = shorts.is_live()
+        except Exception:
+            unsure[0] += 1
+            if unsure[0] >= UNSURE_MOST:
+                raise WentLive("Twitch stopped answering, so it can't be told whether you're live. Try again later.")
+            return
+        unsure[0] = 0
+        if live:
+            raise WentLive("You went live, so the video was stopped. Try again when you're offline.")
+    return check
+
+
+def clear_leftovers(out_dir):
+    """What a video that was cut off left behind (the PC was switched off after the stream): up to 3 GB. Only
+    called with lock_path() held, so none of it is in use."""
+    for where, left in ((shorts.WORK, r"\d+\.(?:sound|mixed|\d+\.stream)\.\d+\..*"), (out_dir, r".*\.part\.mp4")):
+        for name in os.listdir(where) if os.path.isdir(where) else []:
+            if re.fullmatch(left, name):
+                try:
+                    os.remove(os.path.join(where, name))
+                except OSError:
+                    pass
+
+
+def enough_room(out_dir):
+    for where in (shorts.WORK, out_dir):
+        free = shutil.disk_usage(where).free
+        if free < ROOM:
+            raise NotNow(f"There isn't enough room for a video: {free / 1e9:.0f} GB free where {ROOM / 1e9:.0f} GB "
+                         "is needed. Make some room and try again.")
+
+
+def made_already(where, video):
+    """The videos made of a broadcast that are in a folder: [(version, name)], newest version last."""
+    out = []
+    for name in os.listdir(where) if os.path.isdir(where) else []:
+        if name.lower().endswith(".mp4") and not name.endswith(".part.mp4"):
+            info = read_about(os.path.join(where, name))
+            if info["video"] == video:
+                out.append((info["version"], name))
+    return sorted(out)
+
+
+def read_about(path):
+    """What the .txt beside a video says: {"video": the broadcast, "version", "title", "game", "date", "stream",
+    "sound", "fault": what NEEDS A LOOK in its sound}."""
+    try:
+        with open(os.path.splitext(path)[0] + ".txt", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+
+    def line(key):
+        m = re.search(rf"^{key}: (.*)$", text, re.M)
+        return m.group(1).strip() if m else ""
+    sound, _, fault = line("Sound").partition(" NEEDS A LOOK: ")
+    return {"video": line("Twitch broadcast").rsplit("/", 1)[-1], "title": line("Title"), "game": line("Game"),
+            "version": int(line("Version")) if line("Version").isdigit() else 1, "date": line("Streamed"),
+            "stream": line("Stream length"), "sound": sound, "fault": fault, "left_out": line("Left out")}
+
+
+def read_moments(path):
+    """The .moments.json beside a video, or {} when it has none that can be read."""
+    try:
+        with open(os.path.splitext(path)[0] + ".moments.json", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def make_video(target, out_dir=None, minutes=None, opening=False, moments=None):
+    """One video at a time: make_one_video with lock_path() held, stopped if the person goes live."""
+    os.makedirs(shorts.STATE, exist_ok=True)
+    lock = lock_path()
+    if shorts.checking(lock):
+        raise NotNow("Another video is being made. Try again when it's done.")
+    with open(lock, "w") as f:
+        f.write(str(os.getpid()))
+    shorts.KEEP_GOING = staying_offline()
+    try:
+        return make_one_video(target, out_dir or folder(), minutes, opening, moments)
+    finally:
+        shorts.KEEP_GOING = None
+        shorts.remove(lock)
+        making()
+
+
+def making(video=None, title=""):
+    """Tells the window which video is being made, also one it started itself before it was closed; None: none."""
+    data = records()
+    had = data.pop("making", None)
+    if video:
+        data["making"] = {"video": video, "title": title,
+                          "since": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    if video or had:
+        try:
+            save_records(data)
+        except OSError as e:  # only what the tab says: never what a video that is made, or one stopped, comes to
+            shorts.log(f"  could not note which video is being made ({e})")
+
+
+def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
     """One best-moments video of a saved broadcast, into out_dir with its .txt and the moments looked at.
     Refused while live, or when Twitch can't be asked: it fetches a lot and works the PC hard.
+    moments: where the moments the person chose start in the stream, for the next version of a video already
+    in out_dir; the moments are the ones looked at for that video.
     opening: start with TEASER seconds of the best moment. Off unless asked for: nobody asked for one, and
     picked by its sound alone the first one was a loading screen (the review, 2026-12-25)."""
     video = broadcast_id(target)
@@ -803,14 +1029,27 @@ def make_video(target, out_dir, minutes=None, opening=False):
     except Exception:
         live = True
     if live:
-        raise RuntimeError("Not while live. Try again when Twitch confirms you are offline.")
+        raise WentLive("Not while live. Try again when Twitch confirms you are offline.")
+    before = made_already(out_dir, video)
+    looked_at = None
+    if moments is not None:
+        looked_at = read_moments(os.path.join(out_dir, before[-1][1])).get("candidates") if before else None
+        if not looked_at:
+            raise RuntimeError("The list of moments beside that video is gone. Make the video again from its stream.")
+        chosen(looked_at, moments)
     stream = about(video)
     if stream["live"]:
-        raise RuntimeError("That broadcast is still being streamed.")
-    chapter = main_chapter(stream)
+        raise WentLive("That broadcast is still being streamed.")
+    chapter = main_chapter(stream, min(moments) if looked_at else None)
     shorts.log(f"video of {video}: {stream['title']} ({clock(stream['length'])}, {len(stream['clips'])} clips)")
+    making(video, stream["title"])
     os.makedirs(out_dir, exist_ok=True)
-    out_file = shorts.unique_path(out_dir, shorts.safe_name(f"{stream['title']} ({stream['date']})"), ".mp4")
+    os.makedirs(shorts.WORK, exist_ok=True)
+    clear_leftovers(out_dir)
+    enough_room(out_dir)
+    version = before[-1][0] + 1 if before else 1
+    name = f"{shorts.safe_name(stream['title'])} ({stream['date']})" + (f" v{version}" if version > 1 else "")
+    out_file = shorts.unique_path(out_dir, name, ".mp4")
     base = os.path.splitext(out_file)[0]
     part, mixed = base + ".part.mp4", os.path.join(shorts.WORK, f"{video}.mixed.{os.getpid()}.f32")
     made_files = [part, mixed]
@@ -825,18 +1064,27 @@ def make_video(target, out_dir, minutes=None, opening=False):
                               "-i", sound_file, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"]).stdout
             return np.frombuffer(raw, np.float32)
 
-        made = plan(stream, db, speech, sound, minutes)
+        if looked_at:
+            made = {"keep": chosen(looked_at, moments), "teaser": None, "chapter": chapter, "target": None,
+                    "candidates": looked_at}
+        else:
+            made = plan(stream, db, speech, sound, minutes)
         kept, teaser = made["keep"], made["teaser"] if opening else None
         if not kept:
-            raise RuntimeError("No moment worth keeping was found in that broadcast.")
+            raise NothingToKeep("No moment worth keeping was found in that broadcast.")
         shorts.log(f"  keeping {len(kept)} of {len(made['candidates'])} moments, "
                    f"{clock(sum(shown(m) for m in kept))} in all")
         # The pieces in the order shown. Each: the "file" it is in, where it starts in that file ("at") and
         # in the stream ("stream"), how many pictures long it is ("frames"), and whether a moment starts
         # ("fade_in") or ends ("fade_out") there; a cut inside a moment has neither.
-        show, first = [], None
+        show, first, whole = [], None, []
         for i, m in enumerate(kept):
-            path = shorts.download_stream(video, m["start"], m["end"], f"{video}.{i}")
+            try:
+                path = shorts.download_stream(video, m["start"], m["end"], f"{video}.{i}")
+            except shorts.Damaged as e:  # one moment less, not no video
+                shorts.log(f"  left out the moment at {clock(m['start'])}: {e}")
+                continue
+            whole.append(m)
             made_files.append(path)
             got = m["start"] + shorts.probe(path)[2]
             for k, (x, y) in enumerate(m["parts"]):
@@ -845,6 +1093,9 @@ def make_video(target, out_dir, minutes=None, opening=False):
                 if teaser and x <= teaser[0] and teaser[1] <= y:
                     first = {"file": path, "at": teaser[0] - m["start"], "stream": teaser[0],
                                "frames": frames_in(TEASER), "fade_in": True, "fade_out": True}
+        kept = whole
+        if not kept:
+            raise RuntimeError("Twitch gave none of that broadcast's moments whole. Try again later.")
         if first:
             show.insert(0, first)
         else:
@@ -877,11 +1128,13 @@ def make_video(target, out_dir, minutes=None, opening=False):
         for fault in sound_faults(report):
             shorts.log(f"  sound needs a look: {fault}")
         with open(base + ".txt", "w", encoding="utf-8") as f:  # before the video shows up, as with a short
-            f.write(description(stream, made, kept, teaser, sound_line(report)))
+            f.write(description(stream, made, kept, teaser, sound_line(report), version))
         with open(base + ".moments.json", "w", encoding="utf-8") as f:
             json.dump({"video": video, "target": made["target"], "teaser": teaser, "kept": kept, "sound": report,
                        "candidates": made["candidates"]}, f, indent=1)
         os.replace(part, out_file)
+        if os.path.abspath(out_dir) == os.path.abspath(folder()):
+            record(video, done=os.path.basename(out_file))
         return out_file
     finally:
         for path in made_files:
@@ -889,6 +1142,100 @@ def make_video(target, out_dir, minutes=None, opening=False):
                 os.remove(path)
             except OSError:
                 pass
+
+
+# ---------------------------------------------------------------- after every stream
+
+def records():
+    """{"auto": whether a stream gets its video by itself, "since": when that began, "streams": {broadcast:
+    {"done": file | "skipped": why | "failed": why, "tries", "at"}}, "making": what the watcher is on}."""
+    try:
+        with open(records_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault("auto", True)
+    if not isinstance(data.get("streams"), dict):
+        data["streams"] = {}
+    return data
+
+
+def save_records(data):
+    path = records_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+    for left in reversed(range(10)):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows, while the tab is reading it
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
+def record(video, **said):
+    data = records()
+    data["streams"][video] = dict(said, at=dt.datetime.now().isoformat(timespec="seconds"))
+    save_records(data)
+
+
+def due(broadcasts, data, now):
+    """The streams whose video is still to be made by itself, the oldest first: Twitch lets go of that one
+    first. Only streams that ended after this began, so an update never sets off a video of each of the two
+    weeks of streams Twitch has. now: with its time zone."""
+    since = dt.datetime.fromisoformat(data["since"]).astimezone()
+    out = []
+    for b in broadcasts:
+        had = data["streams"].get(b["video"]) or {}
+        if b["live"] or b["length"] < LEAST_STREAM or b["ended"] < since or now - b["ended"] < SETTLE:
+            continue
+        if had.get("done") or had.get("skipped") or had.get("tries", 0) >= shorts.MAX_TRIES:
+            continue
+        if had.get("failed") and now - dt.datetime.fromisoformat(had["at"]).astimezone() < RETRY_AFTER:
+            continue
+        out.append(b)
+    return sorted(out, key=lambda b: b["ended"])
+
+
+def after_stream():
+    """The watcher, once the person is offline and the new shorts are made: the video of one stream that
+    ended, if one is due. "live" when they went live meanwhile, else None. One a run: the next is 15 minutes
+    later, after another look for new clips."""
+    data = records()
+    if not data["auto"]:
+        return None
+    now = dt.datetime.now().astimezone()
+    if not data.get("since"):  # the first run with this in it: from here on
+        data["since"] = now.isoformat(timespec="seconds")
+        save_records(data)
+    if shorts.checking(lock_path()):
+        return None
+    waiting = due(saved_broadcasts(), data, now)
+    if not waiting:
+        return None
+    b = waiting[0]
+    try:
+        out = make_video(b["video"])
+        shorts.log(f"  ready: {out}")
+    except WentLive as e:
+        shorts.log(f"  the video waits: {e}")
+        return "live"
+    except NotNow as e:
+        shorts.log(f"  the video waits: {e}")
+        record(b["video"], waits=str(e), tries=(data["streams"].get(b["video"]) or {}).get("tries", 0))
+    except NothingToKeep as e:
+        shorts.log(f"  no video: {e}")
+        record(b["video"], skipped=str(e))
+    except Exception as e:
+        tries = (data["streams"].get(b["video"]) or {}).get("tries", 0) + 1
+        shorts.log(f"  the video failed (try {tries} of {shorts.MAX_TRIES}): {e}")
+        record(b["video"], failed=str(e)[:500], tries=tries)
+    return None
 
 
 # ---------------------------------------------------------------- the command line
@@ -900,10 +1247,12 @@ def cli(argv):
     sub.add_parser("list", help="the channel's saved broadcasts")
     m = sub.add_parser("make", help="one video of a broadcast's best moments")
     m.add_argument("broadcast", help="a Twitch broadcast link, or its number")
-    m.add_argument("--out", required=True, help="the folder the video goes in")
+    m.add_argument("--out", help='the folder the video goes in; "videos to post" if left out')
     m.add_argument("--minutes", type=float, help="how long to aim for; 8 to 20 by the stream's length if left out")
     m.add_argument("--opening", action="store_true",
                    help="start with 8 s of the best moment, picked by its sound alone (it may show a loading screen)")
+    m.add_argument("--moments", help="the next version of a video already in the folder, of these moments: where each "
+                                     "starts in the stream, in seconds, with commas between")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         for b in saved_broadcasts():
@@ -911,7 +1260,8 @@ def cli(argv):
                   + ("  (being streamed)" if b["live"] else ""))
         return 0
     try:
-        out = make_video(a.broadcast, a.out, a.minutes, a.opening)
+        moments = [float(x) for x in a.moments.split(",") if x.strip()] if a.moments is not None else None
+        out = make_video(a.broadcast, a.out, a.minutes, a.opening, moments)
     except Exception as e:
         shorts.log(f"  failed: {e}")
         return 1

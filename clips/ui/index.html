@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="mystyle.css">
 <link rel="stylesheet" href="ww.css">
 <link rel="stylesheet" href="server.css">
+<link rel="stylesheet" href="videos.css">
 </head>
 <body>
 <header>
@@ -32,10 +33,12 @@
 
 <main>
   <aside>
-    <nav class="tabs" role="tablist" aria-label="The three steps a short goes through, and what's working">
+    <nav class="tabs" role="tablist" aria-label="The three steps a short goes through, the videos of whole streams, and what's working">
       <button class="tab" role="tab" data-tab="todo"><span class="step">1</span>To judge <span class="count" id="nTodo">0</span></button>
       <button class="tab" role="tab" data-tab="judged"><span class="step">2</span>Judged <span class="count" id="nJudged">0</span></button>
       <button class="tab" role="tab" data-tab="posted"><span class="step">3</span>Posted <span class="count" id="nPosted">0</span></button>
+      <span class="tabbreak" aria-hidden="true"></span>
+      <button class="tab vidtab" role="tab" data-tab="videos">Videos <span class="count" id="nVideos"></span></button>
       <button class="tab wwtab" role="tab" data-tab="ww">What's working</button>
     </nav>
     <div class="listhead" id="listhead"></div>
@@ -68,6 +71,24 @@
 
   <div class="blank" id="blank"></div>
   <section class="ww" id="ww" aria-label="What's working"></section>
+  <section class="vids" id="vids" aria-label="Videos of whole streams">
+    <div class="vside">
+      <div id="vAuto"></div>
+      <div class="vjobs" id="vJobs" aria-live="polite"></div>
+      <ul class="vlist" id="vList"></ul>
+      <div id="vStreams"></div>
+      <div id="vFoot"></div>
+    </div>
+    <div class="vmain" id="vMain" hidden>
+      <div class="vleft">
+        <video id="vVideo" controls preload="metadata" playsinline></video>
+        <div id="vHead"></div>
+        <div id="vMoments"></div>
+      </div>
+      <div class="vright"><div id="vJudge"></div><div id="vPost"></div></div>
+    </div>
+    <div class="vblank" id="vBlank"></div>
+  </section>
 </main>
 
 <div class="activity" id="activity" hidden></div>
@@ -80,6 +101,7 @@
 <script src="panel.js"></script>
 <script src="app.js"></script>
 <script src="ww.js"></script>
+<script src="videos.js"></script>
 <dialog id="cuts" aria-labelledby="cutTitle"></dialog>
 <script src="cuts.js"></script>
 <dialog id="mystyle" aria-labelledby="msTitle"></dialog>

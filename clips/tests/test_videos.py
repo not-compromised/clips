@@ -86,6 +86,22 @@ class WhichBroadcast(unittest.TestCase):
         s = stream(chapters=[{"start": 0, "end": 2800, "game": "R.E.P.O."}, {"start": 2800, "end": 3600, "game": "PoE"}])
         self.assertEqual(videos.main_chapter(s)["game"], "R.E.P.O.")
 
+    def test_a_video_is_of_the_game_that_was_clipped_before_the_one_played_longest(self):
+        def clip(start):
+            return {"slug": f"s{start}", "title": "", "by": "", "start": float(start), "end": start + 30.0}
+        games = [{"start": 0, "end": 4500, "game": "Chained Together"}, {"start": 4500, "end": 11000, "game": "Tarkov"},
+                 {"start": 11000, "end": 11600, "game": "A look at PoE"}]
+        s = stream(length=11600.0, chapters=games, clips=[clip(100), clip(900), clip(5000)])
+        self.assertEqual(videos.main_chapter(s)["game"], "Chained Together")
+        # three clips of one moment are one moment, and ten minutes of a game make no video of it
+        s["clips"] = [clip(100), clip(105), clip(110), clip(5000), clip(11100), clip(11200), clip(11300)]
+        self.assertEqual(videos.main_chapter(s)["game"], "Tarkov")
+        # a video made again stays with the game its moments are in, whatever was clipped since
+        self.assertEqual(videos.main_chapter(s, around=100.0)["game"], "Chained Together")
+
+    def test_a_short_stream_of_one_game_still_has_its_game(self):
+        self.assertEqual(videos.main_chapter(stream(length=1100.0))["game"], "A game")
+
 
 class WhereTheVoicesRise(unittest.TestCase):
     def test_raised_voices_make_heat_and_game_noise_alone_makes_none(self):

@@ -107,6 +107,7 @@ RECORDS = None        # which streams have their video, and the switch (records(
 ROOM = 10 * 10 ** 9   # bytes free before one is made: up to 3 GB of video, and 2 to 3 GB of work files
 LEAST_STREAM = 60 * 60.0  # seconds: a shorter stream gets no video by itself ("very short streams are skipped").
                       # The person's saved streams were 2 and 19 minutes or 1.5 hours and more (2026-12-25)
+LEAST_GAME = 30 * 60.0   # seconds a game is played before its clips decide what the video is of (main_chapter)
 SETTLE = dt.timedelta(minutes=30)  # after a stream ends, before its video: Twitch mutes music and the last
                       # clips are made in that time
 RETRY_AFTER = dt.timedelta(hours=1)
@@ -216,10 +217,21 @@ def about(video):
             "chapters": chapters or [{"start": 0.0, "end": length, "game": game}]}
 
 
-def main_chapter(stream):
-    """The game the stream spent longest on. A video is of one game: its title names one, and moments of
-    another game at the end would be a different video."""
-    return max(stream["chapters"], key=lambda c: c["end"] - c["start"])
+def main_chapter(stream, around=None):
+    """The game a video is of: the one with the most clipped moments, and of those the one played longest.
+    One game, because its title names one, and moments of another at the end would be a different video. Clips
+    first, because they say where the best moments are: the longest game alone skipped the clipped one in 3 of
+    the 5 saved streams with more than one game (2026-12-25). A game played under LEAST_GAME comes last.
+    around: a second of the stream, for the game played then (a video made again stays with its game)."""
+    if around is not None:
+        for c in stream["chapters"]:
+            if c["start"] <= around < c["end"]:
+                return c
+
+    def worth(c):
+        long = c["end"] - c["start"]
+        return long >= LEAST_GAME, len(clip_moments(stream["clips"], (c["start"], c["end"]))), long
+    return max(stream["chapters"], key=worth)
 
 
 # ---------------------------------------------------------------- listening to the whole stream
@@ -874,7 +886,7 @@ def description(stream, made, kept, teaser, sound, version=1):
     others = [c for c in stream["chapters"] if c is not chapter]
     if others:
         lines.append("Left out: " + ", ".join(f"{clock(c['end'] - c['start'])} of {c['game'] or 'another game'}"
-                                               for c in others) + ". A video is of one game.")
+                                               for c in others).rstrip(".") + ". A video is of one game.")
     lines += [sound, "", "In it:"]
     if teaser:
         lines.append(f"{clock(0)}  opening: {TEASER:.0f} s of the best moment, from {clock(teaser[0])} of the stream")
@@ -1007,7 +1019,7 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
     stream = about(video)
     if stream["live"]:
         raise WentLive("That broadcast is still being streamed.")
-    chapter = main_chapter(stream)
+    chapter = main_chapter(stream, min(moments) if looked_at else None)
     shorts.log(f"video of {video}: {stream['title']} ({clock(stream['length'])}, {len(stream['clips'])} clips)")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(shorts.WORK, exist_ok=True)

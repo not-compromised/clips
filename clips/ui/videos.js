@@ -72,6 +72,7 @@ function drawVideos() {
     return;
   }
   if (it.file !== vSrc) { v.src = it.file; vSrc = it.file; }
+  if ((it.thumb || "") !== v.getAttribute("poster")) v.setAttribute("poster", it.thumb || "");  // it opens on black
   vHead(it); vMoments(it); vJudge(it); vPost(it);
 }
 

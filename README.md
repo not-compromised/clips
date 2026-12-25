@@ -47,6 +47,8 @@ clips\.venv\Scripts\pythonw.exe clips\app.py
 
 To make one short without the window: `clips\.venv\Scripts\python.exe clips\shorts.py make <clip link> --title "..."`. Finished shorts go to `Videos\shorts to post`, each with a text file of what to paste.
 
+To make one horizontal video of a saved Twitch broadcast's best moments (8 to 20 minutes, for YouTube): `clips\.venv\Scripts\python.exe clips\shorts.py video list` shows the broadcasts Twitch still has, and `clips\.venv\Scripts\python.exe clips\shorts.py video make <broadcast link> --out <folder>` makes the video with a text file of what is in it. It has no tab in the window yet (`notes/clips.md`, "Videos").
+
 On a PC without the installed Clips, `tools\release-clips.ps1` installs a separate copy in `%USERPROFILE%\apps\clips`. It tests the newest commit first, then points the Start menu's "Clips" at that copy. The copy keeps its own data in `state\`, so editing this folder never touches the copy in use. It expects this folder to sit directly in your user folder, such as `%USERPROFILE%\clips`.
 
 ## Working together

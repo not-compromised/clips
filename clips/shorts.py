@@ -10,6 +10,8 @@
     shorts.py words <video> <out.json>    the caption words the program would use, with times
     shorts.py style show | set <setting> <value> | reset | undo
                              My style: what every new short starts from (see style.py)
+    shorts.py video list | make <broadcast> --out <folder>
+                             a saved broadcast's best moments as one horizontal video (see videos.py)
 
 Finished shorts go to Videos\\shorts to post, each with a .txt beside it.
 Nothing is posted anywhere. See ..\\notes\\clips.md.
@@ -1473,16 +1475,9 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
             sound += ["-af", LEVEL_AUDIO]
     common = ["-filter_complex", graph, "-map", "[v]"] + sound + [
         "-r", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
-    encoders = [
-        ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
-         "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
-        ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
-    ]
-    if not has_nvidia():
-        encoders = encoders[1:]
     tmp = out_file + ".part.mp4"
     last = None
-    for enc in encoders:
+    for enc in encoders():
         try:
             run([tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + [tmp], cwd=WORK)
             os.replace(tmp, out_file)
@@ -1497,6 +1492,17 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
 def has_nvidia():
     """Whether NVENC is worth a try: always on Windows (the gaming PC), elsewhere only with NVIDIA's driver."""
     return WINDOWS or os.path.exists("/dev/nvidiactl")
+
+
+def encoders():
+    """FFmpeg's picture settings to try in turn, for a short or a video: the graphics card first where
+    there is one, then the processor."""
+    both = [
+        ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+         "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
+        ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
+    ]
+    return both if has_nvidia() else both[1:]
 
 
 def sound_track(src, start, end):
@@ -2802,6 +2808,11 @@ def main():
     if sys.argv[1:2] == ["server"]:
         import server
         sys.exit(server.cli(sys.argv[2:]))
+    sub.add_parser("video", help="a stream's best moments as one video: video list | make <broadcast> --out <folder>",
+                   add_help=False)
+    if sys.argv[1:2] == ["video"]:
+        import videos
+        sys.exit(videos.cli(sys.argv[2:]))
     a = ap.parse_args()
     if a.cmd == "watch":
         if a.once:

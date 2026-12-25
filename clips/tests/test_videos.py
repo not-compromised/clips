@@ -1,0 +1,631 @@
+"""A saved broadcast's best moments become one horizontal video for YouTube (the person, 2026-12-25), with
+its sound evened and mastered so no part is too loud or too quiet. Same rules as test_clips.py: no
+internet, no FFmpeg, no speech model, no window."""
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np  # noqa: E402
+
+import emphasis  # noqa: E402
+import shorts  # noqa: E402
+import videos  # noqa: E402
+from test_features import Stubbed  # noqa: E402
+
+STEP = videos.STEP
+RATE = videos.SOUND_RATE
+
+
+def talk(start, end, every=0.8):
+    """Steady talk, as the speech detector finds it: a stretch every `every` seconds, each 0.5 s long."""
+    out, t = [], start
+    while t + 0.5 <= end:
+        out.append((t, t + 0.5))
+        t += every
+    return out
+
+
+def levels(seconds, quiet=-50.0):
+    return np.full(int(seconds / STEP), quiet, np.float32)
+
+
+def put(db, start, end, level):
+    db[int(start / STEP):int(end / STEP)] = level
+    return db
+
+
+def clip(end, slug, length=30.0):
+    return {"slug": slug, "title": "", "by": "someone", "start": end - length, "end": end}
+
+
+def stream(length=3600.0, clips=(), chapters=None, muted=()):
+    return {"video": "123", "title": "A stream", "length": length, "date": "2026-12-22", "game": "A game",
+            "live": False, "muted": list(muted), "clips": list(clips),
+            "chapters": chapters or [{"start": 0.0, "end": length, "game": "A game"}]}
+
+
+def silence(a, b):
+    return np.zeros(int((b - a) * videos.RATE), np.float32)
+
+
+def tone(seconds, db, rate=RATE):
+    """Two channels of a steady sound at `db` (as emphasis.frame_db measures it)."""
+    t = np.arange(int(seconds * rate)) / rate
+    wave = np.sqrt(2) * 10 ** (db / 20) * np.sin(2 * np.pi * 220 * t)
+    return np.stack([wave, wave], axis=1).astype(np.float32)
+
+
+def level_of(samples, a, b, rate=RATE):
+    """The loudness of seconds a to b, in dB."""
+    return float(np.median(emphasis.frame_db(samples[int(a * rate):int(b * rate)], rate)))
+
+
+class WhichBroadcast(unittest.TestCase):
+    def test_a_broadcast_is_named_by_its_link_or_its_number(self):
+        for text in ("https://www.twitch.tv/videos/2965603702", "twitch.tv/videos/2965603702?t=1h2m",
+                     "v2965603702", " 2965603702 "):
+            self.assertEqual(videos.broadcast_id(text), "2965603702", text)
+
+    def test_a_clip_link_or_a_channel_is_not_a_broadcast(self):
+        for text in ("https://www.twitch.tv/inviserlive/clip/SomeClip-abc", "https://www.twitch.tv/inviserlive",
+                     "", None, "videos"):
+            self.assertIsNone(videos.broadcast_id(text), text)
+
+    def test_times_read_as_youtube_writes_them(self):
+        self.assertEqual(videos.clock(75), "1:15")
+        self.assertEqual(videos.clock(3725.9), "1:02:05")
+
+    def test_a_video_is_of_the_game_played_longest(self):
+        s = stream(chapters=[{"start": 0, "end": 2800, "game": "R.E.P.O."}, {"start": 2800, "end": 3600, "game": "PoE"}])
+        self.assertEqual(videos.main_chapter(s)["game"], "R.E.P.O.")
+
+
+class WhereTheVoicesRise(unittest.TestCase):
+    def test_raised_voices_make_heat_and_game_noise_alone_makes_none(self):
+        db = put(levels(600, -30.0), 300, 320, -12.0)  # voices raised for 20 s
+        put(db, 450, 470, -12.0)                       # the game just as loud, nobody talking
+        speech = talk(0, 440) + talk(480, 600)
+        hot, lift = videos.heat(db, speech)
+        self.assertGreater(hot[int(310 / STEP)], 5.0)
+        self.assertEqual(float(hot[int(460 / STEP)]), 0.0)
+        self.assertEqual(float(lift[int(100 / STEP)]), 0.0)  # ordinary talk is not raised
+
+    def test_a_loud_game_after_a_quiet_one_has_its_own_usual_level(self):
+        db = np.concatenate([levels(1800, -35.0), levels(1800, -20.0)])
+        hot, _ = videos.heat(db, talk(0, 3600))
+        self.assertLess(float(hot[int(2700 / STEP)]), 0.5)  # the second game's ordinary talk is not a moment
+
+    def test_a_laugh_that_goes_on_is_hotter_than_one_shout(self):
+        db = put(put(levels(600, -30.0), 100, 101, -10.0), 300, 315, -15.0)
+        hot, _ = videos.heat(db, talk(0, 600))
+        self.assertGreater(hot[int(307 / STEP)], hot[int(100 / STEP)])
+
+
+class WhichMoments(unittest.TestCase):
+    def test_clips_made_seconds_apart_are_one_moment(self):
+        found = videos.clip_moments([clip(412, "a"), clip(418, "b"), clip(572, "c")])
+        self.assertEqual([(m["start"], m["end"], m["clips"]) for m in found],
+                         [(382.0, 418.0, ["a", "b"]), (542.0, 572.0, ["c"])])
+
+    def test_a_clip_of_another_game_is_left_out(self):
+        found = videos.clip_moments([clip(400, "a"), clip(3000, "b")], within=(0.0, 2800.0))
+        self.assertEqual([m["clips"] for m in found], [["a"]])
+
+    def test_a_hot_stretch_nobody_clipped_is_found_but_not_one_beside_a_clip(self):
+        db = put(put(levels(1800, -30.0), 500, 520, -12.0), 1200, 1220, -12.0)
+        hot, _ = videos.heat(db, talk(0, 1800))
+        clipped = videos.clip_moments([clip(525, "a")])
+        found = videos.heat_moments(hot, clipped)
+        self.assertEqual(len(found), 1)
+        self.assertAlmostEqual((found[0]["start"] + found[0]["end"]) / 2, 1210, delta=3)
+        self.assertEqual(found[0]["clips"], [])
+
+    def test_a_clipped_moment_outscores_any_unclipped_one(self):
+        # The quietest clip of the R.E.P.O. stream (2026-12-25) against its loudest unclipped stretch, which
+        # was 2.2 times the stream's own scale: ordinary talk, said loudly.
+        hot = put(put(np.zeros(3600, np.float32), 1200, 1220, 4.37), 100, 110, 2.0)
+        clipped = videos.score({"start": 495.0, "end": 525.0, "clips": ["a"]}, hot, 2.0)
+        loud = videos.score({"start": 1200.0, "end": 1220.0, "clips": []}, hot, 2.0)
+        self.assertGreater(clipped, loud)
+        self.assertGreater(loud, videos.score({"start": 100.0, "end": 110.0, "clips": []}, hot, 2.0))
+        twice = videos.score({"start": 495.0, "end": 525.0, "clips": ["a", "b"]}, hot, 2.0)
+        self.assertGreater(twice, clipped)
+
+
+class WhatAMomentKeeps(unittest.TestCase):
+    LIMITS = (0.0, 3600.0)
+
+    def shaped(self, speech, moment=(1000.0, 1030.0), limits=LIMITS):
+        return videos.shaped({"start": moment[0], "end": moment[1], "clips": ["a"]}, speech, silence, limits)
+
+    def test_talk_that_never_stops_brings_only_a_little_lead_up_from_a_sentences_start(self):
+        speech = talk(900.0, 1100.0)
+        m = self.shaped(speech)
+        self.assertGreaterEqual(m["start"], 1000.0 - videos.LEAD_MOST - 0.01)
+        self.assertLess(m["start"], 1000.0 - videos.LEAD_MOST + 1.5)
+        self.assertTrue(any(abs(m["start"] + shorts.CONTEXT_LEAD - a) < 0.01 for a, _ in speech))
+        self.assertLessEqual(m["end"], 1030.0 + videos.AFTER_MOST)
+        self.assertGreater(m["end"], 1030.0 + videos.AFTER_MOST - 1.5)
+
+    def test_quiet_around_the_moment_is_not_kept(self):
+        m = self.shaped(talk(1002.0, 1028.0))
+        self.assertEqual((m["start"], m["end"]), (1000.0, 1030.0))
+        self.assertEqual(m["core"], (1000.0, 1030.0))
+
+    def test_it_never_leaves_the_game_it_is_in(self):
+        m = self.shaped(talk(900.0, 1100.0), limits=(995.0, 1033.0))
+        self.assertEqual((m["start"], m["end"]), (995.0, 1033.0))
+
+
+def heard_in(moment, *spans):
+    """What there is to hear, step by step, for a stream of an hour: only the (start, end) spans."""
+    busy = np.zeros(int(3600 / STEP), bool)
+    for a, b in spans:
+        busy[int(a / STEP):int(b / STEP)] = True
+    return videos.tightened({"start": moment[0], "end": moment[1], "clips": ["a"]}, busy)
+
+
+class WhatIsCutOutOfAMoment(unittest.TestCase):
+    """The person, 2026-12-25: "the quiet parts cut out", and no part of a video too quiet."""
+    MOMENT = (1000.0, 1040.0)
+
+    def test_a_quiet_lead_in_is_cut_to_two_seconds_before_it_picks_up(self):
+        # A clip is the half minute before someone pressed Clip: 20 s of sneaking, then the scream.
+        m = heard_in(self.MOMENT, (1020, 1040))
+        self.assertEqual(m["parts"], [(1018.0, 1040.0)])
+        self.assertEqual((m["start"], m["end"]), (1018.0, 1040.0))
+
+    def test_quiet_of_five_seconds_or_more_in_the_middle_is_cut_down(self):
+        m = heard_in(self.MOMENT, (1000, 1010), (1018, 1040))
+        self.assertEqual(m["parts"], [(1000.0, 1011.5), (1016.0, 1040.0)])
+        self.assertAlmostEqual(videos.shown(m), 35.5)
+
+    def test_a_pause_of_four_seconds_stays(self):
+        m = heard_in(self.MOMENT, (1000, 1010), (1014, 1040))
+        self.assertEqual(m["parts"], [(1000.0, 1040.0)])
+
+    def test_one_word_in_the_quiet_is_not_things_picking_up(self):
+        m = heard_in(self.MOMENT, (1005, 1005.5), (1020, 1040))
+        self.assertEqual(m["parts"], [(1018.0, 1040.0)])
+
+    def test_a_moment_with_nothing_to_hear_has_no_parts(self):
+        self.assertEqual(heard_in(self.MOMENT)["parts"], [])
+        self.assertEqual(heard_in(self.MOMENT, (1005, 1005.5))["parts"], [])
+
+    def test_talk_counts_as_something_to_hear_and_so_does_a_scream_but_not_the_game_alone(self):
+        db = put(put(levels(600, -45.0), 100, 130, -30.0), 300, 310, -12.0)
+        busy = videos.heard(db, talk(100, 130) + talk(308, 312))
+        self.assertTrue(busy[int(110 / STEP)])       # someone talks
+        self.assertTrue(busy[int(308.5 / STEP)])     # a scream
+        self.assertFalse(busy[int(302 / STEP)])      # the game as loud, nobody near it talking
+        self.assertFalse(busy[int(200 / STEP)])      # nothing
+
+    def test_a_murmur_far_under_the_talking_level_is_not_something_to_hear(self):
+        # 36:56 of the R.E.P.O. stream (2026-12-25): a second of "talk" 12 to 18 dB under the rest at the
+        # start of a pause made the pause look 4 s long. It was 5.5 s, and stayed in.
+        db = put(put(levels(600, -45.0), 100, 130, -30.0), 130, 131, -43.0)
+        busy = videos.heard(db, [(100.0, 131.0)])
+        self.assertTrue(busy[int(129 / STEP)])
+        self.assertFalse(busy[int(130.5 / STEP)])
+        quieter = videos.heard(put(db.copy(), 110, 120, -40.0), [(100.0, 131.0)])
+        self.assertTrue(quieter[int(115 / STEP)])  # someone talking quietly still counts
+
+
+class WhichMomentsMakeTheVideo(unittest.TestCase):
+    def moment(self, start, length, score, parts=None):
+        return {"start": start, "end": start + length, "clips": [], "score": score, "core": (start, start + length),
+                "parts": [(start, start + length)] if parts is None else parts}
+
+    def test_the_best_fill_the_video_and_play_in_the_order_they_happened(self):
+        found = [self.moment(100, 60, 1.0), self.moment(900, 60, 3.0), self.moment(500, 60, 2.0),
+                 self.moment(1500, 60, 0.5)]
+        kept = videos.pick(found, 120)
+        self.assertEqual([m["start"] for m in kept], [500, 900])
+
+    def test_one_too_long_to_fit_is_passed_over_for_a_shorter_one(self):
+        found = [self.moment(100, 60, 3.0), self.moment(500, 90, 2.0), self.moment(900, 40, 1.0)]
+        kept = videos.pick(found, 100)
+        self.assertEqual([m["start"] for m in kept], [100, 900])
+
+    def test_a_moment_counts_for_what_is_shown_of_it(self):
+        # 90 s of stream with 50 s of quiet cut out of it fits where a full 90 s would not
+        cut = self.moment(500, 90, 2.0, parts=[(500, 520), (570, 590)])
+        kept = videos.pick([self.moment(100, 60, 3.0), cut], 100)
+        self.assertEqual([m["start"] for m in kept], [100, 500])
+
+    def test_a_moment_with_nothing_to_hear_is_never_kept(self):
+        kept = videos.pick([self.moment(100, 60, 9.0, parts=[]), self.moment(500, 60, 1.0)], 600)
+        self.assertEqual([m["start"] for m in kept], [500])
+
+    def test_moments_seconds_apart_play_as_one_with_what_is_between_them(self):
+        # 27:10-27:45 and 27:47-28:35 of the R.E.P.O. stream (2026-12-25): a fade over 2 s of the same fight
+        a, b = self.moment(100, 40, 2.0), self.moment(142, 30, 1.0)
+        a["clips"], b["clips"] = ["x"], ["y"]
+        kept = videos.pick([a, b, self.moment(180, 30, 1.5)], 600)
+        self.assertEqual([(m["start"], m["end"], m["clips"], m["parts"]) for m in kept],
+                         [(100, 172, ["x", "y"], [(100, 172)]), (180, 210, [], [(180, 210)])])
+
+    def test_a_stream_gets_8_to_20_minutes_by_its_length(self):
+        self.assertEqual(videos.aim(3600), 8 * 60)
+        self.assertAlmostEqual(videos.aim(4 * 3600), 14.4 * 60)
+        self.assertEqual(videos.aim(10 * 3600), 20 * 60)
+        self.assertEqual(videos.aim(3600, minutes=5), 300)
+
+    def test_the_opening_is_from_one_part_never_across_a_cut(self):
+        lift = np.zeros(int(3600 / STEP), np.float32)
+        lift[int(103 / STEP):int(105 / STEP)] = 15.0   # the loudest, in a part too short for an opening
+        lift[int(130 / STEP):int(136 / STEP)] = 6.0
+        best = self.moment(100, 50, 3.0, parts=[(100, 106), (120, 150)])
+        a, b = videos.teaser_of([best, self.moment(900, 60, 1.0)], lift, [])
+        self.assertAlmostEqual(b - a, videos.TEASER)
+        self.assertTrue(120 <= a and b <= 150)
+        self.assertTrue(a <= 130 and b >= 136)
+        self.assertIsNone(videos.teaser_of([self.moment(100, 50, 3.0, parts=[(100, 106), (120, 127)])], lift, []))
+
+
+class ThePlan(unittest.TestCase):
+    def plan(self, **changes):
+        db = put(put(put(levels(3600, -30.0), 590, 600, -12.0), 1975, 1995, -10.0), 2600, 2620, -12.0)
+        s = stream(clips=[clip(600, "a"), clip(2000, "b"), clip(2006, "c"), clip(3300, "poe")],
+                   chapters=[{"start": 0.0, "end": 2800.0, "game": "R.E.P.O."},
+                             {"start": 2800.0, "end": 3600.0, "game": "Path of Exile 2"}], **changes)
+        return videos.plan(s, db, talk(0, 3600), silence)
+
+    def test_clipped_moments_and_a_loud_unclipped_one_are_kept_in_order(self):
+        made = self.plan()
+        self.assertEqual([m["clips"] for m in made["keep"]], [["a"], ["b", "c"], []])
+        self.assertAlmostEqual(sum(made["keep"][2]["core"]) / 2, 2610, delta=3)
+        self.assertEqual(made["chapter"]["game"], "R.E.P.O.")
+
+    def test_nothing_of_the_other_game_is_in_it(self):
+        self.assertFalse([m for m in self.plan()["candidates"] if m["end"] > 2800])
+
+    def test_the_opening_is_eight_seconds_of_the_best_moment(self):
+        made = self.plan()
+        a, b = made["teaser"]
+        best = made["keep"][1]  # clipped twice
+        self.assertAlmostEqual(b - a, videos.TEASER)
+        self.assertTrue(best["start"] <= a and b <= best["end"])
+        self.assertTrue(a < 1995 and b > 1975)  # where the voices were raised
+
+    def test_a_stretch_twitch_muted_is_never_shown(self):
+        made = self.plan(muted=[(580.0, 640.0)])
+        self.assertEqual([m["clips"] for m in made["keep"]], [["b", "c"], []])
+
+
+class TheSound(unittest.TestCase):
+    """The person, 2026-12-25: "mixed and mastered professionally ... not too loud, too quiet in any parts"."""
+
+    def test_a_quiet_moment_and_a_loud_one_end_near_the_same_talking_level(self):
+        quiet, loud = (tone(20, -34.0), [(0.0, 20.0)]), (tone(20, -12.0), [(0.0, 20.0)])
+        ordinary = (tone(40, -22.0), [(0.0, 40.0)])
+        usual = videos.usual_of([quiet, ordinary, loud])
+        self.assertAlmostEqual(usual, -22.0, delta=0.5)
+        out = [level_of(videos.evened(s, t, usual), 2, 18) for s, t in (quiet, ordinary, loud)]
+        self.assertLess(max(out) - min(out), 5.0)  # they were 22 dB apart
+        self.assertAlmostEqual(out[1], -22.0, delta=0.5)
+
+    def test_ordinary_talk_is_not_turned_down_for_the_screams_after_it(self):
+        # A moment that is talk and then screams (2026-12-25): matching the whole moment to the others
+        # turned its talk down 9 dB with the screams.
+        sound = np.concatenate([tone(15, -22.0), tone(10, -6.0)])
+        out = videos.evened(sound, [(0.0, 25.0)], -22.0)
+        self.assertAlmostEqual(level_of(out, 2, 12), -22.0, delta=0.5)
+        self.assertLess(level_of(out, 17, 23), -22.0 + videos.OVER_TALK + 1.5)
+
+    def test_inside_a_moment_a_shout_comes_down_and_a_mumble_comes_up(self):
+        sound = np.concatenate([tone(10, -22.0), tone(4, -8.0), tone(10, -22.0), tone(4, -34.0), tone(10, -22.0)])
+        out = videos.evened(sound, [(0.0, 38.0)], -22.0)
+        self.assertLess(level_of(out, 11, 13), -8.0 - 6)   # the shout: at least 6 dB down
+        self.assertGreater(level_of(out, 25, 27), -34.0 + 6)  # the mumble: at least 6 dB up
+        self.assertAlmostEqual(level_of(out, 2, 8), -22.0, delta=0.5)  # ordinary talk left alone
+
+    def test_a_blast_between_sentences_does_not_stay_far_above_the_talk(self):
+        sound = np.concatenate([tone(10, -22.0), tone(3, -2.0), tone(10, -22.0)])
+        out = videos.evened(sound, [(0.0, 9.5), (13.5, 23.0)], -22.0)
+        self.assertLess(level_of(out, 10.5, 12.5), -22.0 + videos.OVER_TALK + 2.5)  # it was 20 dB over
+        self.assertGreater(level_of(out, 10.5, 12.5), -22.0)  # still louder than the talk: it is a blast
+
+    def test_quiet_game_sound_between_sentences_is_not_turned_up(self):
+        sound = np.concatenate([tone(10, -22.0), tone(5, -45.0), tone(10, -22.0)])
+        out = videos.evened(sound, [(0.0, 10.0), (15.0, 25.0)], -22.0)
+        self.assertLess(level_of(out, 11, 14), -44.0)
+
+    def test_each_piece_fades_in_and_out_like_its_picture(self):
+        out = videos.evened(tone(5, -20.0), [(0.0, 5.0)], -20.0)
+        self.assertEqual(float(np.abs(out[0]).max()), 0.0)
+        self.assertLess(float(np.abs(out[-1]).max()), 1e-6)
+        self.assertEqual(len(out), 5 * RATE)
+
+    def test_a_cut_inside_a_moment_does_not_fade_the_sound(self):
+        sound = tone(5, -20.0)
+        whole, early = float(np.abs(sound).max()), slice(int(0.02 * RATE), int(0.1 * RATE))
+        late = slice(len(sound) - int(0.1 * RATE), len(sound) - int(0.02 * RATE))
+        out = videos.faded(sound, fade_in=False, fade_out=False)
+        self.assertGreater(float(np.abs(out[early]).max()), 0.95 * whole)
+        self.assertGreater(float(np.abs(out[late]).max()), 0.95 * whole)
+        self.assertLess(float(np.abs(out[0]).max()), 0.01)   # but no click either
+        self.assertLess(float(np.abs(out[-1]).max()), 0.01)
+        self.assertLess(float(np.abs(videos.faded(sound)[early]).max()), 0.75 * whole)
+
+    def test_with_nobody_talking_the_sound_is_left_as_it_was(self):
+        sound = tone(5, -20.0)
+        self.assertIsNone(videos.usual_of([(sound, [])]))
+        self.assertAlmostEqual(level_of(videos.evened(sound, [], None), 1, 4), -20.0, delta=0.2)
+
+
+READING = ("[Parsed_ebur128_0 @ 000001d2] t: {t:<10.6g} TARGET:-23 LUFS    M:{s:6.1f} S:{s:6.1f}     I: -14.3 LUFS"
+           "       LRA:   1.0 LU  FTPK:  -3.2  -3.1 dBFS  TPK:  -1.9  -2.0 dBFS\n")
+SUMMARY = """[Parsed_ebur128_0 @ 000001d2] Summary:
+
+  Integrated loudness:
+    I:         {whole} LUFS
+    Threshold: -24.4 LUFS
+
+  Loudness range:
+    LRA:         4.6 LU
+    Threshold: -34.4 LUFS
+    LRA low:   -18.0 LUFS
+    LRA high:  -13.4 LUFS
+
+  True peak:
+    Peak:       {peak} dBFS
+"""
+
+
+def meter(*parts, whole="-14.0", peak="-1.4"):
+    """What FFmpeg's loudness meter prints for a sound whose 3-second readings are `parts`, each (seconds,
+    level), one after the other: a reading every 0.1 s. 30 s at -14 when no parts are given."""
+    lines, n = [], 0
+    for seconds, level in parts or [(30, -14.0)]:
+        for _ in range(int(round(seconds * 10))):
+            n += 1
+            lines.append(READING.format(t=n / 10, s=level))
+    return "".join(lines) + SUMMARY.format(whole=whole, peak=peak)
+
+
+class TheFinishedSoundIsMeasured(unittest.TestCase):
+    def test_the_meter_is_read_for_the_whole_video_and_over_time(self):
+        report = videos.sound_report(meter((10, -14.0), (10, -12.5), (10, -20.0)))
+        self.assertEqual(report, {"lufs": -14.0, "peak": -1.4, "range": 4.6, "high": 1.5, "low": -6.0,
+                                  "pause": 0.0, "loud": [], "quiet": []})
+
+    def test_a_good_video_has_nothing_to_look_at(self):
+        report = videos.sound_report(meter())
+        self.assertEqual(videos.sound_faults(report), [])
+        line = videos.sound_line(report)
+        self.assertIn("-14.0 LUFS overall", line)
+        self.assertIn("loudest peak -1.4 dB", line)
+        self.assertNotIn("NEEDS A LOOK", line)
+
+    def test_seconds_much_louder_than_the_rest_are_named_with_where_they_are(self):
+        report = videos.sound_report(meter((70, -14.0), (2, -7.9), (20, -14.0)))
+        self.assertEqual(report["loud"], [(67.1, 4.9, 6.1)])
+        self.assertEqual(videos.sound_faults(report), ["too loud for 5 s from 1:07 (6.1 dB over the rest)"])
+        self.assertIn("NEEDS A LOOK", videos.sound_line(report))
+
+    def test_half_a_second_of_it_is_not_a_fault(self):
+        report = videos.sound_report(meter((70, -14.0), (0.5, -7.9), (20, -14.0)))
+        self.assertEqual(videos.sound_faults(report), [])
+        self.assertEqual(report["high"], 6.1)
+
+    def test_a_stretch_too_quiet_for_too_long_is_named_with_where_it_is(self):
+        report = videos.sound_report(meter((70, -14.0), (4, -31.0), (20, -14.0)))
+        self.assertEqual(report["quiet"], [(67.1, 6.9, -17.0)])
+        self.assertEqual(videos.sound_faults(report), ["too quiet for 7 s from 1:07 (17.0 dB under the rest)"])
+
+    def test_a_pause_between_sentences_is_not_a_fault_and_its_length_is_told(self):
+        report = videos.sound_report(meter((70, -14.0), (1.5, -31.0), (20, -14.0)))
+        self.assertEqual(videos.sound_faults(report), [])
+        self.assertEqual(report["pause"], 4.4)
+        self.assertIn("its longest quiet stretch is 4.4 s (6 or more is too quiet)", videos.sound_line(report))
+
+    def test_a_video_too_loud_overall_or_peaking_is_named(self):
+        faults = videos.sound_faults(videos.sound_report(meter((30, -11.0), whole="-11.0", peak="-0.2")))
+        self.assertEqual(len(faults), 2)
+        self.assertIn("-11.0 LUFS", faults[0])
+        self.assertIn("-0.2 dB", faults[1])
+
+    def test_a_meter_that_says_nothing_is_an_error_not_a_pass(self):
+        with self.assertRaises(RuntimeError):
+            videos.sound_report("no loudness here")
+        with self.assertRaises(RuntimeError):
+            videos.sound_report(SUMMARY.format(whole="-14.0", peak="-1.4"))  # the whole, but nothing over time
+
+
+class TheLoudestStretchesAreTurnedDown(Stubbed):
+    """A scream tamed by its level can still read 6 dB over the video on a loudness meter (2026-12-25), so
+    the mix is heard through the meter and turned down where 3 seconds of it are too far over the rest."""
+
+    def test_three_seconds_too_far_over_come_down_by_what_they_are_over_and_nothing_else_moves(self):
+        _, frames = videos.readings(meter((20, -14.0), (2, -8.0), (20, -14.0)))
+        gain = videos.ride_gains(frames, 42.0)
+        at = lambda t: float(gain[int(round(t / videos.METER_STEP))])  # noqa: E731
+        down = videos.RIDE_OVER - 6.0
+        for t in (17.2, 19.0, 21.9):  # the 3 seconds before each reading that was over
+            self.assertAlmostEqual(at(t), down, places=6)
+        for t in (5.0, 16.0, 23.5, 40.0):
+            self.assertEqual(at(t), 0.0)
+        self.assertLessEqual(float(gain.max()), 0.0)  # never up
+        self.assertLess(float(np.abs(np.diff(gain)).max()), -down / 8)  # slid, not jumped
+
+    def test_a_mix_with_nothing_too_loud_is_not_touched(self):
+        _, frames = videos.readings(meter((40, -14.0), (5, -11.0), (20, -30.0)))
+        self.assertFalse(videos.ride_gains(frames, 65.0).any())
+
+    def test_the_mix_itself_is_turned_down_there(self):
+        path = os.path.join(self.tmp.name, "mixed.f32")
+        tone(42, -20.0).tofile(path)
+        self.stub(videos, measure=lambda path, raw=False, gain=None: meter((20, -14.0), (2, -8.0), (20, -14.0)))
+        self.assertEqual(videos.ride(path), 2.5)
+        out = np.fromfile(path, np.float32).reshape(-1, 2)
+        self.assertEqual(len(out), 42 * RATE)
+        self.assertAlmostEqual(level_of(out, 18, 21), -22.5, delta=0.1)
+        self.assertAlmostEqual(level_of(out, 2, 14), -20.0, delta=0.1)
+        self.assertAlmostEqual(level_of(out, 26, 40), -20.0, delta=0.1)
+
+    def test_the_gain_makes_up_for_what_the_limiter_takes(self):
+        heard = []
+
+        def measure(path, raw=False, gain=None):
+            heard.append(gain)
+            return meter(whole="-20.0" if gain is None else "-14.4")
+        self.stub(videos, measure=measure)
+        self.assertAlmostEqual(videos.gain_for("mixed.f32"), 6.4)
+        self.assertEqual(heard, [None, 6.0])
+
+
+def piece(frames, fade_in=True, fade_out=True, file="a.mp4", at=0.0):
+    return {"file": file, "at": at, "stream": 100.0 + at, "frames": frames, "fade_in": fade_in, "fade_out": fade_out}
+
+
+class ThePicture(unittest.TestCase):
+    def test_each_piece_is_cut_to_its_exact_pictures_and_all_are_joined_in_order(self):
+        g = videos.graph([piece(480), piece(3000), piece(2400)])
+        self.assertEqual(g.count("trim=end_frame="), 3)
+        self.assertIn("[0:v]fps=60,", g)
+        self.assertIn("trim=end_frame=480,", g)
+        self.assertIn("fade=t=out:st=7.850:d=0.15[v0];", g)
+        self.assertTrue(g.endswith("[v0][v1][v2]concat=n=3:v=1:a=0[v]"))
+        self.assertIn("scale=1920:1080", g)
+
+    def test_a_moment_fades_from_and_to_black_but_a_cut_inside_it_just_cuts(self):
+        chains = videos.graph([piece(600, fade_out=False), piece(900, fade_in=False)]).split(";")
+        self.assertIn("fade=t=in", chains[0])
+        self.assertNotIn("fade=t=out", chains[0])
+        self.assertNotIn("fade=t=in", chains[1])
+        self.assertIn("fade=t=out", chains[1])
+
+    def test_a_piece_is_never_longer_in_pictures_than_its_file(self):
+        self.assertEqual(videos.frames_in(8.0), 480)
+        self.assertEqual(videos.frames_in(45.2166), 2712)
+
+
+class Making(Stubbed):
+    """make_video with Twitch, FFmpeg and the speech detector stood in for."""
+
+    def setUp(self):
+        super().setUp()
+        self.videos_out = os.path.join(self.tmp.name, "videos")
+        self.fetched, self.rendered = [], []
+        self.db = db = put(put(levels(3600, -30.0), 590, 600, -12.0), 1975, 1995, -10.0)
+        s = stream(clips=[clip(600, "a"), clip(2000, "b")])
+        s["title"] = "R.E.P.O. what: to expect?"
+
+        def fetch_sound(video):
+            path = os.path.join(shorts.WORK, "sound.mp4")
+            os.makedirs(shorts.WORK, exist_ok=True)
+            open(path, "wb").close()
+            return path
+
+        def download_stream(video, a, b, name):
+            path = os.path.join(shorts.WORK, f"{name}.mp4")
+            with open(path, "w") as f:
+                f.write(f"{a} {b}")
+            self.fetched.append((a, b))
+            return path
+
+        def length_of(path):
+            with open(path) as f:
+                a, b = (float(x) for x in f.read().split())
+            return b - a
+
+        def render(show, sound_file, gain, out_file):
+            self.rendered.append({"show": show, "sound": os.path.getsize(sound_file), "gain": gain})
+            with open(out_file, "wb") as f:
+                f.write(b"video")
+            return out_file
+
+        self.stub(shorts, is_live=lambda: False, download_stream=download_stream,
+                  probe=lambda path: (1920, 1080, length_of(path)),
+                  sound_track=lambda path, a, b: tone(b - a, -24.0),
+                  run=lambda args, **kw: type("P", (), {"stdout": b"", "stderr": b""})())
+        self.stub(videos, about=lambda video: s, fetch_sound=fetch_sound,
+                  sound_profile=lambda path, a, b: (db, talk(0, 3600)), render=render,
+                  measure=self.measure)
+
+    def measure(self, path, raw=False, gain=None):
+        """The mix reads -20 before it is mastered, -14.4 under the limiter, and the finished video -14."""
+        whole = -14.0 if not raw else -20.0 if gain is None else -14.4
+        return meter((30, whole), whole=f"{whole:.1f}")
+
+    def test_the_video_lands_with_its_txt_and_the_work_files_are_gone(self):
+        out = videos.make_video("https://www.twitch.tv/videos/123", self.videos_out)
+        self.assertEqual(sorted(os.listdir(self.videos_out)),
+                         ["R.E.P.O. what to expect (2026-12-22).moments.json",
+                          "R.E.P.O. what to expect (2026-12-22).mp4", "R.E.P.O. what to expect (2026-12-22).txt"])
+        self.assertEqual(os.path.basename(out), "R.E.P.O. what to expect (2026-12-22).mp4")
+        self.assertEqual(os.listdir(shorts.WORK), [])
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("Title: R.E.P.O. what: to expect?\n", text)
+        self.assertIn("Twitch broadcast: https://www.twitch.tv/videos/123\n", text)
+        self.assertIn("Sound: evened and mastered. -14.0 LUFS overall", text)
+        self.assertIn("0:00  opening: 8 s of the best moment", text)
+        self.assertIn("0:08  moment 1: ", text)
+        self.assertEqual(shorts.txt_info(text)["title"], "R.E.P.O. what: to expect?")
+
+    def test_the_opening_plays_first_then_the_moments_in_order_with_sound_exactly_as_long(self):
+        videos.make_video("123", self.videos_out)
+        made = self.rendered[0]
+        self.assertEqual(len(made["show"]), 3)  # the opening, then two moments
+        self.assertEqual(made["show"][0]["frames"], videos.frames_in(videos.TEASER))
+        self.assertEqual([round(a) for a, _ in self.fetched], [round(a) for a, _ in sorted(self.fetched)])
+        self.assertEqual([p["stream"] for p in made["show"][1:]], [a for a, _ in self.fetched])
+        pictures = sum(p["frames"] for p in made["show"])
+        self.assertEqual(made["sound"], pictures * videos.SAMPLES * 2 * 4)  # two channels of 4-byte samples
+        self.assertAlmostEqual(made["gain"], 6.4)  # from -20 to YouTube's -14, and what the limiter takes
+
+    def test_a_moment_with_a_quiet_middle_is_fetched_once_and_shown_in_two_pieces_that_just_cut(self):
+        quiet_middle = talk(0, 574) + talk(590, 3600)  # nobody says anything from 9:34 to 9:50
+        self.stub(videos, sound_profile=lambda path, a, b: (self.db, quiet_middle))
+        out = videos.make_video("123", self.videos_out)
+        show = self.rendered[0]["show"]
+        self.assertEqual(len(self.fetched), 2)
+        self.assertEqual(len(show), 4)  # the opening, the first moment in two pieces, the second
+        first, second = show[1], show[2]
+        self.assertEqual(first["file"], second["file"])
+        self.assertEqual((first["fade_in"], first["fade_out"], second["fade_in"], second["fade_out"]),
+                         (True, False, False, True))
+        self.assertGreater(second["stream"] - (first["stream"] + first["frames"] / videos.FPS), 5.0)  # what was cut
+        self.assertAlmostEqual(second["at"] - first["at"], second["stream"] - first["stream"])
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            self.assertIn("s of quiet cut out of it", f.read())
+
+    def test_nothing_is_fetched_or_made_while_live_or_when_twitch_cannot_be_asked(self):
+        def no_answer():
+            raise OSError("no internet")
+        for answer in (lambda: True, no_answer):
+            self.stub(shorts, is_live=answer)
+            self.stub(videos, about=lambda video: self.fail("asked Twitch for the broadcast while live"))
+            with self.assertRaises(RuntimeError) as e:
+                videos.make_video("123", self.videos_out)
+            self.assertIn("Not while live", str(e.exception))
+            self.assertFalse(os.path.exists(self.videos_out))
+
+    def test_a_failed_render_leaves_no_video_txt_or_work_files(self):
+        def broken(show, sound_file, gain, out_file):
+            open(out_file, "wb").close()
+            raise RuntimeError("ffmpeg failed")
+        self.stub(videos, render=broken)
+        with self.assertRaises(RuntimeError):
+            videos.make_video("123", self.videos_out)
+        self.assertEqual(os.listdir(self.videos_out), [])
+        self.assertEqual(os.listdir(shorts.WORK), [])
+
+    def test_the_moments_looked_at_are_kept_beside_the_video_for_a_later_re_edit(self):
+        out = videos.make_video("123", self.videos_out)
+        with open(os.path.splitext(out)[0] + ".moments.json", encoding="utf-8") as f:
+            kept = json.load(f)
+        self.assertEqual(kept["video"], "123")
+        self.assertEqual([m["clips"] for m in kept["kept"]], [["a"], ["b"]])
+        self.assertEqual(kept["sound"]["lufs"], -14.0)
+        self.assertEqual([len(m["parts"]) for m in kept["kept"]], [1, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

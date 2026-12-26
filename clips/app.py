@@ -27,6 +27,7 @@ import shorts  # noqa: E402
 import compare  # noqa: E402
 import editor  # noqa: E402
 import style  # noqa: E402
+import voice  # noqa: E402
 import insights  # noqa: E402
 import serverlink  # noqa: E402
 import updates  # noqa: E402
@@ -42,6 +43,7 @@ DROPS = os.path.join(shorts.STATE, "drops.json")
 REEDITS = os.path.join(shorts.STATE, "reedits.json")
 IDS = None  # where the clip IDs are saved; None: in the state folder (shorts.ids_path)
 STYLE = None  # My style's file; None: style.json in the state folder
+SETTINGS = None  # what the Settings panel saves; None: settings.json in the state folder
 PREVIEW = "style preview"  # the folder in the shorts folder for My style's before and after; never judged
 WEBHOOK_SERVICE = "stream-clips-t3-drop"  # Windows Credential Manager entry holding the T3 task's link
 REEDIT_SERVICE = "stream-clips-t3-reedit"  # the same for the task that makes A/B versions from his notes
@@ -77,6 +79,7 @@ _asks = {}  # id -> a video file waiting for "remake it?"
 _jobs = {}  # id -> {"label", "state": running|done|failed|skipped, "line", "key", "step", "started"}
 _retry = {}  # job id -> what started it, so a failed one can be tried again from the window
 _style_preview = {}  # My style's latest before and after: {"name": preview file, "short": its short, "values"}
+_voice = {"rec": None}  # the recording under way while the person talks instead of typing; one at a time
 
 
 def _run(args):
@@ -99,6 +102,10 @@ def link_paths():
 
 def style_path():
     return STYLE or style.path_in(shorts.STATE)
+
+
+def settings_path():
+    return SETTINGS or os.path.join(shorts.STATE, "settings.json")
 
 
 def my_style_args(snapshot=None):
@@ -1359,6 +1366,101 @@ class Api:
             return {"ok": False, "error": f"Open it yourself: {path}"}
         return {"ok": True}
 
+    # ------------------------------------------------ Settings, and talking instead of typing
+    def settings(self):
+        """What the Settings panel shows: the microphones Windows offers now and the one chosen."""
+        offered = voice.mics()
+        mic = voice.chosen(settings_path())
+        found = voice.find(mic, offered)
+        return {"ok": True, "mics": offered or [], "mic": found or mic, "missing": bool(mic) and not found,
+                "problem": "" if offered is not None else "Clips can't list the microphones on this PC."}
+
+    def set_mic(self, mic_id):
+        mic = next((m for m in voice.mics() or [] if m["id"] == mic_id), None)
+        if not mic:
+            return {"ok": False, "error": "That microphone isn't plugged in any more. Pick another."}
+        with _lock:
+            voice.choose(settings_path(), mic)
+        return self.settings()
+
+    @staticmethod
+    def _voice_language():
+        language = style.read(style_path())["values"]["language"]
+        return None if language == "auto" else language
+
+    @staticmethod
+    def _live():
+        """Live, or Twitch can't be asked: the game and the stream keep the PC and the internet."""
+        if TRIAL:
+            return False
+        try:
+            return shorts.is_live()
+        except Exception:
+            return True
+
+    def voice_start(self):
+        """Starts listening to the chosen microphone. "choose": Settings has to be opened first."""
+        mic = voice.chosen(settings_path())
+        if not mic:
+            return {"ok": False, "choose": True, "error": "Pick the microphone to talk into first."}
+        found = voice.find(mic, voice.mics())
+        if not found:
+            return {"ok": False, "choose": True, "error": f"{mic['name']} isn't plugged in. Pick another microphone."}
+        with _lock:
+            old, _voice["rec"] = _voice["rec"], None
+        if old:
+            old.stop()
+        try:
+            rec = voice.Recording(found)
+        except (OSError, RuntimeError):
+            return {"ok": False, "error": "Clips can't record on this PC: its FFmpeg is missing."}
+        # Asked while the person talks, so nothing waits for Twitch. Until it answers: as if live.
+        rec.live = True
+        rec.asking = threading.Thread(target=lambda: setattr(rec, "live", self._live()), daemon=True)
+        rec.asking.start()
+        # The notes' speech model is a 480 MB download: never while live.
+        voice.get_ready(voice.model_name(self._voice_language()), shorts.MODELS, lambda: not self._live())
+        if not rec.wait_for_sound():
+            return {"ok": False, "choose": True, "error": rec.error}
+        with _lock:
+            _voice["rec"] = rec
+        return {"ok": True, "mic": found["name"]}
+
+    def voice_level(self):
+        """For the meter while listening: how loud the last tenth of a second was, and for how long."""
+        rec = _voice["rec"]
+        if not rec:
+            return {"on": False, "level": 0, "seconds": 0}
+        return {"on": rec.on, "level": round(rec.level, 3), "seconds": int(rec.seconds)}
+
+    def voice_stop(self, keep=True):
+        """Stops listening and gives the words that were said. keep=False throws the recording away."""
+        with _lock:
+            rec, _voice["rec"] = _voice["rec"], None
+        if not rec:
+            return {"ok": False, "error": "Clips wasn't listening. Press Talk and try again."}
+        sound = rec.stop()
+        if not keep:
+            return {"ok": True, "text": ""}
+        if rec.loudest < voice.SILENT:
+            return {"ok": False, "choose": True, "error": f"{rec.mic['name']} gave no sound at all. "
+                    "Check it is on, or pick another microphone in Settings."}
+        language = self._voice_language()
+        try:
+            with voice.gently(rec.live):
+                model = voice.model_for(voice.model_name(language), shorts.MODELS)
+                text = voice.words(sound, model, language, shorts.caption_names(self._names_path()))
+        except voice.NoModel:
+            return {"ok": False, "error": "Talking needs a speech model that isn't on this PC yet (a 480 MB download, "
+                    "once). Clips gets it when you are off stream and online. Try again then."}
+        except Exception as e:
+            shorts.log(f"voice: could not turn speech into text ({e.__class__.__name__}: {e})")
+            return {"ok": False, "error": "Clips couldn't turn that into text. Try again."}
+        if not text:
+            return {"ok": False, "error": "Clips heard no words. Talk a little closer or louder and try again. "
+                    "In Settings, Try it shows whether this microphone hears you."}
+        return {"ok": True, "text": text}
+
     def set_caption_font(self, name, font):
         return self._remake(name, "Changing caption font", font=font or "")
 
@@ -2002,8 +2104,9 @@ def bind_drop(window, api):
 def use_folder(out_dir):
     """Run against another shorts folder (for trying the app out): its scores live beside the shorts,
     so the real scores.json is never touched."""
-    global SCORES, OLD_SCORES, DROPS, REEDITS, IDS, TRIAL, STYLE
+    global SCORES, OLD_SCORES, DROPS, REEDITS, IDS, TRIAL, STYLE, SETTINGS
     TRIAL = True
+    SETTINGS = os.path.join(os.path.abspath(out_dir), "settings.json")
     STYLE = os.path.join(os.path.abspath(out_dir), "style.json")
     IDS = os.path.join(os.path.abspath(out_dir), "ids.json")
     DROPS = os.path.join(os.path.abspath(out_dir), "drops.json")
@@ -2056,6 +2159,7 @@ def main(title="Clips", window_size=(1380, 900), private=False, after_start=None
     api._window = window
 
     def closing():
+        api.voice_stop(keep=False)  # a recording under way ends with the window
         # A short sent less than a minute ago would otherwise wait until Clips is opened again. Sent
         # from its own thread, which Python waits for after the window has gone, so a T3 that doesn't
         # answer never holds the window open.

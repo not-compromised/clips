@@ -1,6 +1,7 @@
 """Tests for talking instead of typing: the microphones Clips offers, the one Settings keeps, what a
 recording hands back, which speech model a note gets, and what the window is told when it goes wrong.
 Same rules as test_clips.py: no internet, no FFmpeg, no speech model, no window, no microphone."""
+import contextlib
 import json
 import os
 import subprocess
@@ -173,10 +174,12 @@ class Words(unittest.TestCase):
 
     @unittest.skipUnless(shorts.WINDOWS, "the window, and so talking, is Windows only")
     def test_while_live_the_game_keeps_the_pc_and_offline_the_words_come_at_full_speed(self):
-        voice.words(self.sound, Model(Segment("Hello there.")))
-        self.assertEqual(self.levels, [])
-        voice.words(self.sound, Model(Segment("Hello there.")), gentle=True)
-        self.assertEqual(self.levels, [shorts.BELOW_NORMAL, voice.NORMAL])
+        with voice.gently(False):
+            self.assertEqual(self.levels, [])
+        with self.assertRaises(OSError), voice.gently(True):
+            self.assertEqual(self.levels, [shorts.BELOW_NORMAL])
+            raise OSError("the model broke")
+        self.assertEqual(self.levels, [shorts.BELOW_NORMAL, voice.NORMAL])  # put back, whatever happened
 
 
 class Models(unittest.TestCase):
@@ -218,8 +221,17 @@ class Models(unittest.TestCase):
         self.assertEqual(self.downloaded, [])
         self.assertEqual(voice.model_for("small.en", "models", load=self.load), f"the {shorts.WHISPER_MODEL} model")
         self.on_disk = {shorts.CAPTION_MODEL}
-        voice._models.clear()
         self.assertEqual(voice.model_for("small.en", "models", load=self.load), f"the {shorts.CAPTION_MODEL} model")
+
+    def test_a_big_caption_model_that_stood_in_is_never_kept_in_the_window(self):
+        # Found in review, 2026-12-26: it stayed loaded (1 GB and more) until Clips closed, while the person played.
+        self.on_disk = {shorts.WHISPER_MODEL}
+        self.ready(may_download=False)
+        voice.model_for("small.en", "models", load=self.load)
+        self.assertEqual(voice._models, {})
+        self.ready(may_download=True)
+        voice.model_for("small.en", "models", load=self.load)
+        self.assertEqual(list(voice._models), ["small.en"])
 
     def test_a_pc_with_no_speech_model_and_no_download_says_so(self):
         self.ready(may_download=False)
@@ -254,12 +266,13 @@ class Talking(Stubbed):
             self.models.append(name)
             self.may_download.append(may_download())
 
-        def words(sound, model, language="en", names=None, gentle=False):
-            self.gentle.append(gentle)
-            return self.said
+        @contextlib.contextmanager
+        def gently(live):
+            self.gentle.append(live)
+            yield
 
-        self.stub(voice, mics=lambda: self.offered, Recording=Heard, get_ready=get_ready,
-                  model_for=lambda name, *a, **k: name, words=words)
+        self.stub(voice, mics=lambda: self.offered, Recording=Heard, get_ready=get_ready, gently=gently,
+                  model_for=lambda name, *a, **k: name, words=lambda sound, model, language="en", names=None: self.said)
         self.stub(app, _voice={"rec": None}, SETTINGS=None)
         self.stub(shorts, is_live=lambda: False)
         self.stub(shorts, CAPTION_NAMES=os.path.join(self.tmp.name, "state", "caption names.txt"))

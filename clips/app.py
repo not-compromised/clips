@@ -1447,8 +1447,9 @@ class Api:
                     "Check it is on, or pick another microphone in Settings."}
         language = self._voice_language()
         try:
-            model = voice.model_for(voice.model_name(language), shorts.MODELS)
-            text = voice.words(sound, model, language, shorts.caption_names(self._names_path()), gentle=rec.live)
+            with voice.gently(rec.live):
+                model = voice.model_for(voice.model_name(language), shorts.MODELS)
+                text = voice.words(sound, model, language, shorts.caption_names(self._names_path()))
         except voice.NoModel:
             return {"ok": False, "error": "Talking needs a speech model that isn't on this PC yet (a 480 MB download, "
                     "once). Clips gets it when you are off stream and online. Try again then."}

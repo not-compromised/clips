@@ -6,6 +6,7 @@ of its own. Measured 2026-12-26 on the gaming PC, a 13 s spoken note, 4 threads:
 large-v3-turbo 7 s, large-v3 12.5 s. So notes get the small model (about 480 MB, downloaded once)
 and the caption models stay for captions. The same note took 4 s at below-normal priority and 12 s
 at the lowest, with nothing else running, so priority is lowered only while live."""
+import contextlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ SILENT = 0.0001          # a whole recording below this had no sound in it at al
                          # whose other end is down gives exact silence (2026-11-28), a real one in a
                          # quiet room about 0.001 (2026-12-26)
 NORMAL = 0x00000020      # NORMAL_PRIORITY_CLASS
-_models = {}             # name -> the loaded model, kept so the next note doesn't wait for it
+_models = {}             # the notes' own small model once loaded, kept so the next note doesn't wait
 _getting = {}            # name -> "loading" or "downloading", while get_ready's thread is at it
 _one_listen = threading.Lock()
 
@@ -244,18 +245,17 @@ def get_ready(name, models, may_download, load=_load):
 
 def model_for(name, models, load=_load):
     """The notes' model once it is on this PC. Until then the faster caption model, else the careful
-    one; a PC with neither waits for the download."""
+    one, loaded for this note only: they are big (1 GB and more), and the window never keeps one
+    while the person plays. A PC with neither waits for the download."""
     while _getting.get(name) == "loading":
         time.sleep(0.05)
     if name in _models:
         return _models[name]
     for other in (shorts.WHISPER_MODEL, shorts.CAPTION_MODEL):
-        if other not in _models:
-            try:
-                _models[other] = load(other, models)
-            except Exception:
-                continue
-        return _models[other]
+        try:
+            return load(other, models)
+        except Exception:
+            continue
     while name in _getting:
         time.sleep(0.2)
     if name in _models:
@@ -263,21 +263,27 @@ def model_for(name, models, load=_load):
     raise NoModel(name)
 
 
-def words(sound, model, language="en", names=None, gentle=False):
-    """What was said, as one piece of text. "" when nobody spoke. gentle: the person is live, so the
-    game keeps the PC (the rule for making shorts) and the words take a little longer."""
+@contextlib.contextmanager
+def gently(live):
+    """One note at a time. While live the game keeps the PC (the rule for making shorts): loading a
+    model and writing the words run at below-normal priority, and take a little longer."""
+    lower = live and shorts.WINDOWS
+    with _one_listen:
+        if lower:
+            shorts.set_priority(shorts.BELOW_NORMAL)
+        try:
+            yield
+        finally:
+            if lower:
+                shorts.set_priority(NORMAL)
+
+
+def words(sound, model, language="en", names=None):
+    """What was said, as one piece of text. "" when nobody spoke."""
     if sound.size < RATE // 4:
         return ""
     hints = {"hotwords": names} if names else {}
-    gentle = gentle and shorts.WINDOWS
-    with _one_listen:
-        if gentle:
-            shorts.set_priority(shorts.BELOW_NORMAL)
-        try:
-            segments, _ = model.transcribe(sound, language=language, beam_size=5, vad_filter=True,
-                                           condition_on_previous_text=False, **hints)
-            said = [s.text.strip() for s in segments if not shorts.doubtful(s, names or "")]
-        finally:
-            if gentle:
-                shorts.set_priority(NORMAL)
+    segments, _ = model.transcribe(sound, language=language, beam_size=5, vad_filter=True,
+                                   condition_on_previous_text=False, **hints)
+    said = [s.text.strip() for s in segments if not shorts.doubtful(s, names or "")]
     return re.sub(r"\s+", " ", " ".join(said)).strip()

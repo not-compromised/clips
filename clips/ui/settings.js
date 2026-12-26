@@ -76,9 +76,7 @@ const speak = (() => {
     if (box) {
       box.value = add(box.value);
       box.dispatchEvent(new Event("input", {bubbles: true}));  // saved the way typed words are
-      box.focus();
-      box.setSelectionRange(box.value.length, box.value.length);
-      box.scrollTop = box.scrollHeight;
+      box.scrollTop = box.scrollHeight;  // the keys stay with the judging: T talks again, the numbers still score
       return;
     }
     const it = S.items.find(i => i.key === into.key);
@@ -133,7 +131,7 @@ const settingsPanel = (() => {
           <small>${testing && state === "listening" ? "Say a sentence. The bar moves when this microphone hears you. Press Stop to see the words."
             : "Try it: say a sentence and watch the bar. If it stays still, this is not the microphone you are talking into."}</small>
           ${tried || ""}
-          <small>The first time, Clips downloads a small speech model (about 480 MB, once, never while you are live). Until it has it, your words take a few seconds longer.</small>
+          <small>The first time, Clips downloads a small speech model (about 480 MB, once, never while you are live). Until it has it, your words take about ten seconds longer.</small>
         </section>
       </div>`;
     if (testing && state === "listening") box.querySelector(".st-meter").style.setProperty("--level", Math.round(Math.min(1, (speak.now().level || 0) * 1.6) * 100) + "%");

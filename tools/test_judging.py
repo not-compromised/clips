@@ -352,11 +352,19 @@ class Voice(unittest.TestCase):
         self.assertIn("Stop", self.page.inner_text(".speak"))
         self.page.click(".speak")
         self.page.wait_for_function("document.querySelector('textarea.note').value === 'Good clip. Open on the crash.'")
-        self.assertTrue(self.page.evaluate("inNote()"))
         self.assertIn("Talk", self.page.inner_text(".speak"))
         self.page.evaluate("flush()")
         self.assertEqual(self.page.evaluate("saved.at(-1)"), ["one", "one.mp4", "Good clip. Open on the crash.", ""])
         self.assertEqual(self.page.evaluate("calls"), ["start", "stop"])
+        # Found in review, 2026-12-26: the note took the keyboard, so T typed a "t" and 7 typed a "7".
+        self.assertFalse(self.page.evaluate("inNote()"))
+        self.page.evaluate("pywebview.api.score = async (...args) => { saved.push(args); return {ok: true}; }")
+        self.page.keyboard.press("7")
+        self.page.keyboard.press("t")
+        self.page.wait_for_selector(".speak.on")
+        self.page.keyboard.press("t")
+        self.page.wait_for_function("document.querySelector('textarea.note').value === 'Good clip. Open on the crash. Open on the crash.'")
+        self.assertEqual(self.page.evaluate("S.items[0].scores.Moment"), 7)
 
     def test_escape_throws_the_words_away(self):
         self.page.click(".speak")

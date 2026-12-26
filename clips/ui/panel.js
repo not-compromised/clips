@@ -32,7 +32,7 @@ const noteBox = (note, hint) => `<div class="note-edit">
     <option>Fix the captions here</option>
     <option>Keep the reaction</option>
     <option value="custom">Write my own…</option>
-  </select></div>`;
+  </select>${speak.button()}</div>`;
 const changesList = info => ((info || {}).changes || "").split("; ").filter(c => c && c !== "none listed");
 
 // What the T3 task names a thread: "Clip: <big text, else the short's name>", for the file the request was for.

@@ -238,6 +238,7 @@ function put(id, html) {
 
 // The installed build carries its own notes, so they work offline after an automatic restart.
 const highlights = [
+  "Talk instead of typing: press Talk (T) beside a note and say what to change. Pick your microphone under the gear, top right.",
   "What's working, beside the three steps, shows whether your shorts are getting better and what you keep asking for.",
   "Try another cut compares a new edit with the original. Keep either one.",
   "In Activity, choose how much editing to do while live. Full quality stays on by default.",
@@ -1004,8 +1005,9 @@ $("choose").onclick = async () => window.dropped(await api().choose_files($("mkT
 
 // Keys, for judging without the mouse. Never while typing in a box.
 document.addEventListener("keydown", e => {
-  if ($("cuts")?.open || $("mystyle")?.open) return;
+  if ($("cuts")?.open || $("mystyle")?.open || $("settings")?.open) return;
   if (e.key === "Escape") {
+    if (speak.cancel()) return;  // Esc while Clips is listening throws those words away
     if (armed) { armed = null; renderShort(false); }  // Esc lets go of a pick waiting for its second press
     const inBox = document.activeElement && document.activeElement !== document.body;
     showActivity(false); if (inBox) document.activeElement.blur();
@@ -1039,6 +1041,8 @@ document.addEventListener("keydown", e => {
       menu.focus();
       menu.showPicker?.();
     }
+  } else if ((e.key === "t" || e.key === "T") && !e.repeat && $("panel").querySelector(".speak")) {
+    e.preventDefault(); speak.toggle();
   } else if ((e.key === "n" || e.key === "N") && rowsOpen(it) && !it.sent) {
     const note = $("panel").querySelector("textarea.note");
     if (note) { e.preventDefault(); note.focus(); note.setSelectionRange(note.value.length, note.value.length); }  // carry on at the end

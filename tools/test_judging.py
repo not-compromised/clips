@@ -313,6 +313,123 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clips"))
 import insights  # noqa: E402
 
 
+class Voice(unittest.TestCase):
+    """Talking instead of typing: the note's Talk button and the Settings panel, with a stand-in for
+    the microphone that hears one sentence."""
+
+    def setUp(self):
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        browser = pw.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1280, "height": 800})
+        self.page.goto((Path(__file__).resolve().parents[1] / "clips/ui/index.html").as_uri())
+        self.page.evaluate("""() => {
+          window.saved = []; window.calls = [];
+          window.mic = {id: "addr-2", name: "Headset mic"};
+          window.hears = {ok: true, text: "Open on the crash."};
+          const mics = [{id: "addr-1", name: "Wave Cast"}, {id: "addr-2", name: "Headset mic"}];
+          window.pywebview = {api: {
+            note: async (...args) => { saved.push(args); return {ok: true}; },
+            settings: async () => ({ok: true, mics, mic, missing: false, problem: ""}),
+            set_mic: async id => { calls.push("set_mic " + id); mic = mics.find(m => m.id === id); return {ok: true, mics, mic, missing: false, problem: ""}; },
+            voice_start: async () => { calls.push("start"); return mic ? {ok: true, mic: mic.name} : {ok: false, choose: true, error: "Pick the microphone to talk into first."}; },
+            voice_level: async () => ({on: true, level: 0.5, seconds: 7}),
+            voice_stop: async keep => { calls.push(keep ? "stop" : "throw away"); return keep ? hears : {ok: true, text: ""}; },
+            state: async () => S,
+          }};
+          window.refresh = async () => {};
+          const short = (key, note) => ({key, name: key + ".mp4", file: "", scores: {}, info: {}, note, version: 1, rounds: [], finalScores: {}, posted: {}});
+          sel = "one";
+          S = {categories: ["Moment","Hook","Framing","Captions","Title","Overall"], jobs: [], items: [short("one", "Good clip."), short("two", "")]};
+          renderShort(true);
+        }""")
+
+    def test_talk_adds_what_was_said_to_the_end_of_the_note_and_saves_it(self):
+        self.page.keyboard.press("t")
+        self.page.wait_for_selector(".speak.on")
+        self.page.wait_for_function("document.querySelector('.speak .secs').textContent === '0:07'")
+        self.assertIn("Stop", self.page.inner_text(".speak"))
+        self.page.click(".speak")
+        self.page.wait_for_function("document.querySelector('textarea.note').value === 'Good clip. Open on the crash.'")
+        self.assertTrue(self.page.evaluate("inNote()"))
+        self.assertIn("Talk", self.page.inner_text(".speak"))
+        self.page.evaluate("flush()")
+        self.assertEqual(self.page.evaluate("saved.at(-1)"), ["one", "one.mp4", "Good clip. Open on the crash.", ""])
+        self.assertEqual(self.page.evaluate("calls"), ["start", "stop"])
+
+    def test_escape_throws_the_words_away(self):
+        self.page.click(".speak")
+        self.page.wait_for_selector(".speak.on")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector(".speak:not(.on):not(.busy)")
+        self.page.evaluate("flush()")
+        self.assertEqual(self.page.input_value("textarea.note"), "Good clip.")
+        self.assertEqual(self.page.evaluate("[saved.length, calls.at(-1)]"), [0, "throw away"])
+
+    def test_words_said_for_one_short_never_land_on_another(self):
+        self.page.evaluate("""() => { const stop = pywebview.api.voice_stop;
+          pywebview.api.voice_stop = keep => new Promise(done => { window.release = () => done(stop(keep)); }); }""")
+        self.page.click(".speak")
+        self.page.wait_for_selector(".speak.on")
+        self.page.click(".speak")
+        self.page.wait_for_selector(".speak.busy")
+        self.page.evaluate("sel = 'two'; renderShort(true)")
+        self.assertTrue(self.page.is_disabled(".speak"))  # one recording at a time
+        self.page.evaluate("release()")
+        self.page.wait_for_function("saved.length === 1")
+        self.assertEqual(self.page.evaluate("saved[0]"), ["one", "one.mp4", "Good clip. Open on the crash.", ""])
+        self.assertEqual(self.page.input_value("textarea.note"), "")
+        self.assertTrue(self.page.is_enabled(".speak"))
+        self.page.evaluate("sel = 'one'; renderShort(true)")
+        self.assertEqual(self.page.input_value("textarea.note"), "Good clip. Open on the crash.")
+
+    def test_changing_short_while_listening_writes_the_words_where_they_were_said(self):
+        self.page.click(".speak")
+        self.page.wait_for_selector(".speak.on")
+        self.page.evaluate("sel = 'two'; renderShort(true)")
+        self.page.wait_for_function("saved.length === 1")
+        self.assertEqual(self.page.evaluate("saved[0]"), ["one", "one.mp4", "Good clip. Open on the crash.", ""])
+        self.assertEqual(self.page.input_value("textarea.note"), "")
+
+    def test_no_microphone_chosen_opens_settings_and_trying_one_shows_the_words(self):
+        self.page.evaluate("mic = null")
+        self.page.click(".speak")
+        self.page.wait_for_selector("#settings[open] #stMic")
+        self.assertIn("Pick the microphone", self.page.inner_text(".st-banner"))
+        self.assertTrue(self.page.is_disabled('[data-st="test"]'))
+        self.page.select_option("#stMic", label="Headset mic")
+        self.page.wait_for_selector('[data-st="test"]:enabled')
+        self.assertEqual(self.page.locator(".st-banner").count(), 0)
+        self.page.click('[data-st="test"]')
+        self.page.wait_for_selector(".st-meter.live")
+        self.page.click('[data-st="test"]')
+        self.page.wait_for_selector(".st-heard")
+        self.assertIn("Open on the crash.", self.page.inner_text(".st-heard"))
+        self.page.click('[data-st="close"]')
+        self.assertEqual(self.page.input_value("textarea.note"), "Good clip.")  # a try-out writes nothing on a short
+        self.assertEqual(self.page.evaluate("calls"), ["start", "set_mic addr-2", "start", "stop"])
+
+    def test_a_microphone_that_gave_no_sound_opens_settings_and_says_which(self):
+        self.page.evaluate('hears = {ok: false, choose: true, error: "Headset mic gave no sound at all. Check it is on, or pick another microphone in Settings."}')
+        self.page.click(".speak")
+        self.page.wait_for_selector(".speak.on")
+        self.page.click(".speak")
+        self.page.wait_for_selector("#settings[open] .st-banner")
+        self.assertIn("Headset mic gave no sound at all", self.page.inner_text(".st-banner"))
+        self.assertEqual(self.page.input_value("textarea.note"), "Good clip.")
+
+    def test_closing_settings_ends_a_try_out_and_the_gear_opens_it(self):
+        self.page.click("#settingsBtn")
+        self.page.wait_for_selector("#settings[open] #stMic")
+        self.assertEqual(self.page.input_value("#stMic"), "addr-2")
+        self.page.click('[data-st="test"]')
+        self.page.wait_for_selector(".st-meter.live")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_function("!document.getElementById('settings').open && calls.at(-1) === 'throw away'")
+        self.assertTrue(self.page.is_enabled(".speak"))
+
+
 def six(overall, **rows):
     sc = {r: overall for r in insights.ROWS}
     sc.update(rows)

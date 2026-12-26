@@ -9,6 +9,7 @@ The app was built for the Twitch channel inviserlive and copied here from that s
 ## Reviewing a short
 
 - On a first cut, open **More → Caption font** to compare samples. Choose **Apex** for angled lettering, **Mochi** for rounded letters, **Respawn** for pixels, or **Classic** for the original look. Choosing a different font remakes that short. New clips start with Classic.
+- Press **Talk** beside a note (or **T**), say what to change, and press it again: your words are added to the note. Pick the microphone under the gear in the top right corner; **Try it** there shows whether it hears you. Your voice is turned into text on your PC and is never sent anywhere.
 - Press **M** to pause and mark the current time in a note. Each side of an A/B comparison keeps its own notes and playback position.
 - On a first cut, pause at the moment you want viewers to see first. Choose **More → Open from here**. Clips remakes the short with a three-second teaser and keeps the original ending. **Remove teaser** restores the straight opening.
 - Clips looks for reactions, evens out speech and checks for missed lines even during a stream. It runs at the lowest priority while live. **No captions** flags a short or side where no speech was found.

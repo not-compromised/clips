@@ -358,7 +358,7 @@ class Voice(unittest.TestCase):
         self.assertEqual(self.page.evaluate("calls"), ["start", "stop"])
         # Found in review, 2026-12-26: the note took the keyboard, so T typed a "t" and 7 typed a "7".
         self.assertFalse(self.page.evaluate("inNote()"))
-        self.page.evaluate("pywebview.api.score = async (...args) => { saved.push(args); return {ok: true}; }")
+        self.page.evaluate("() => { pywebview.api.score = async (...args) => { saved.push(args); return {ok: true}; }; }")
         self.page.keyboard.press("7")
         self.page.keyboard.press("t")
         self.page.wait_for_selector(".speak.on")
@@ -431,6 +431,12 @@ class Voice(unittest.TestCase):
         self.page.click("#settingsBtn")
         self.page.wait_for_selector("#settings[open] #stMic")
         self.assertEqual(self.page.input_value("#stMic"), "addr-2")
+        # The judging keys rest while Settings is open, wherever in it the person last clicked.
+        self.page.evaluate("() => { pywebview.api.score = async (...args) => { saved.push(args); return {ok: true}; }; }")
+        self.page.click("#settings h3")
+        self.page.keyboard.press("7")
+        self.page.keyboard.press("t")
+        self.assertEqual(self.page.evaluate("[saved.length, calls.length, S.items[0].scores.Moment ?? null]"), [0, 0, None])
         self.page.click('[data-st="test"]')
         self.page.wait_for_selector(".st-meter.live")
         self.page.keyboard.press("Escape")

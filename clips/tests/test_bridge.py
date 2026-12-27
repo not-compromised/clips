@@ -48,6 +48,10 @@ class PageOnAnotherDevice(unittest.TestCase):
             self.assertEqual((206, b"\x00\x01\x02\x03", "bytes 256-259/2048"),
                              (r.status, r.read(), r.headers["Content-Range"]))
 
+    def test_a_phone_shows_the_whole_window(self):
+        with urllib.request.urlopen(self.page, timeout=20) as r:
+            self.assertIn('<meta name="viewport" content="width=900">', r.read().decode())
+
     def test_nothing_outside_the_shorts_folder_is_served(self):
         for path in ("media/../secret.mp4", "media/%2e%2e/secret.mp4", "media/..%2fsecret.mp4", "media/BIG%20JUMP.txt"):
             with self.subTest(path):

@@ -42,6 +42,8 @@ SHIM = r"""
 })();
 """
 
+WINDOW_MIN_WIDTH = 900  # as app.main() makes the window, so a phone shows all of it and can zoom in
+
 CTL = {"watcher": {"exists": True, "on": False, "next": "", "last": ""}, "clipboard": ""}
 FONT_CSS = """@font-face { font-family: "Segoe UI"; src: url("/fonts/selawk.ttf"); font-weight: 400; }
 @font-face { font-family: "Segoe UI"; src: url("/fonts/selawksb.ttf"); font-weight: 600; }
@@ -158,6 +160,7 @@ class Handler(app.VideoHandler):
             if self.fonts:
                 extra = '<link rel="stylesheet" href="/fonts.css">' + extra
             html = html.replace('<script src="app.js"></script>', extra + '<script src="app.js"></script>')
+            html = html.replace("width=device-width, initial-scale=1", f"width={WINDOW_MIN_WIDTH}")
             self.send(html.encode(), "text/html; charset=utf-8")
         elif path == "/bridge.js":
             self.send(SHIM.encode(), "text/javascript")

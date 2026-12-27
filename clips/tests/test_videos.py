@@ -784,7 +784,11 @@ class Making(Stubbed):
         kept = videos.read_moments(out)["kept"]
         self.assertEqual([m["start"] for m in kept], [two["start"]])
         self.assertAlmostEqual(kept[0]["parts"][-1][1], two["end"] - 4)
-        self.assertIn("which Twitch has muted since", videos.read_about(out)["left_out"])
+        left = videos.read_about(out)["left_out"]
+        self.assertIn(f"the moment at {videos.clock(one['start'])} of the stream, which Twitch has muted since", left)
+        self.assertIn(f"part of the moment at {videos.clock(two['start'])} of the stream, which Twitch has muted since", left)
+        with open(os.path.splitext(out)[0] + ".txt", encoding="utf-8") as f:
+            self.assertIn("4 s cut out of it, muted by Twitch or quiet", f.read())
         self.stub(videos, about=lambda video: dict(s, muted=[(0.0, 3600.0)]))
         with self.assertRaisesRegex(RuntimeError, "Twitch has muted every moment"):
             videos.make_video("123", moments=starts)

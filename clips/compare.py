@@ -102,7 +102,7 @@ def proxy(s, src, crop, directory):
 
 
 def analyze(s, src, info, directory, names_path, live=lambda: None):
-    """live: asks Twitch before each long step, which goes on at the lowest priority once the person is live."""
+    """live: asks Twitch before each long step, and raises once the person is live."""
     from faster_whisper.vad import get_speech_timestamps
 
     width, height, duration = s.probe(src)
@@ -127,8 +127,8 @@ def analyze(s, src, info, directory, names_path, live=lambda: None):
     heard = s.transcribe(src, audio[: int(duration * 16000)], audit=audit, names_path=names_path, language=tune["language"])
     heard = [dict(w, end=min(w["end"], duration)) for w in heard if w["start"] < duration - 0.05]
     audit["other"] = [w for w in audit.get("other", []) if w["start"] < duration - 0.05]
+    live()
     try:
-        live()
         screen = s.gametext.read_screen_text(src, require_engine=True, window=(0, duration)) if heard else []
         words, game = s.gametext.drop_game_lines(heard, screen)
     except Exception:
@@ -211,6 +211,13 @@ def save_preview(s, directory, video, options, seconds):
     return result
 
 
+def stop_if_live(s):
+    """Between the steps of a look that began offline. A check Twitch doesn't answer only lowers its priority,
+    so a hiccup doesn't cost what is done."""
+    if s.match_priority_to_stream() == "live":
+        raise ValueError("Try again when Twitch confirms you are offline.")
+
+
 def run(s, path, ident, request=None, trial=False):
     directory = folder(path)
     if ident != directory.name:
@@ -237,7 +244,7 @@ def run(s, path, ident, request=None, trial=False):
         else:
             start = time.monotonic()
             names = str(path.parent / "caption names.txt") if trial else s.CAPTION_NAMES
-            data = analyze(s, src, info, directory, names, **({} if trial else {"live": s.match_priority_to_stream}))
+            data = analyze(s, src, info, directory, names, **({} if trial else {"live": lambda: stop_if_live(s)}))
             data["fingerprint"] = fingerprint(src)
             data["seconds"] = round(time.monotonic() - start, 1)
             write(directory / "analysis.json", data)

@@ -530,8 +530,8 @@ def chosen(candidates, starts):
 
 
 def heard_still(kept, muted, least=1.0):
-    """(the moments without what Twitch has muted of them, the ones nothing is left of). Twitch may mute a
-    broadcast days after a video of it was made."""
+    """(the moments without what Twitch has muted of them, the ones nothing is left of). One that lost a part
+    says "muted". Twitch may mute a broadcast days after a video of it was made."""
     out, lost = [], []
     for m in kept:
         whole = [tuple(p) for p in m["parts"]]
@@ -540,6 +540,7 @@ def heard_still(kept, muted, least=1.0):
             parts = [q for x, y in parts for q in ((x, min(y, a)), (max(x, b), y)) if q[1] > q[0]]
         if parts != whole:
             parts = [(x, y) for x, y in parts if y - x >= least]
+            m = dict(m, muted=True)
         if parts:
             out.append(dict(m, parts=parts))
         else:
@@ -915,9 +916,10 @@ def description(stream, made, kept, teaser, sound, version=1):
         why = (f"{len(m['clips'])} clip{'s' if len(m['clips']) != 1 else ''} made of it" if m["clips"]
                else "raised voices, nobody clipped it")
         cut = m["end"] - m["start"] - shown(m)
+        said = (f", {cut:.0f} s cut out of it, muted by Twitch or quiet" if m.get("muted")
+                else f", {cut:.0f} s of quiet cut out of it" if len(m["parts"]) > 1 else "")
         rows.append(f"{clock(at)}  moment {i}: {clock(m['start'])}-{clock(m['end'])} of the stream "
-                    f"({shown(m):.0f} s{f', {cut:.0f} s of quiet cut out of it' if len(m['parts']) > 1 else ''}; "
-                    f"{why}; score {m['score']:.1f})")
+                    f"({shown(m):.0f} s{said}; {why}; score {m['score']:.1f})")
         at += shown(m)
     chapter = made["chapter"]
     lines = [f"Title: {stream['title']}", f"Game: {chapter['game'] or stream['game'] or 'not known'}",
@@ -933,6 +935,9 @@ def description(stream, made, kept, teaser, sound, version=1):
                               for c in others).rstrip(".") + ". A video is of one game.")
     if made.get("muted"):
         left.append("the moment at " + ", ".join(clock(m["start"]) for m in made["muted"])
+                    + " of the stream, which Twitch has muted since.")
+    if any(m.get("muted") for m in kept):
+        left.append("part of the moment at " + ", ".join(clock(m["start"]) for m in kept if m.get("muted"))
                     + " of the stream, which Twitch has muted since.")
     if left:
         lines.append("Left out: " + " Also ".join(left))

@@ -437,6 +437,26 @@ class Experiments(Stubbed):
             at = next(i for i, (what, _) in enumerate(order) if what == step)
             self.assertEqual(order[at - 1][0], "live?")
 
+    def test_a_look_that_began_offline_stops_when_the_stream_starts(self):
+        # It asked Twitch and went on whatever the answer: reading the screen, the zooms and a video, into the stream.
+        said, went_on = ["offline", "offline", "live"], []
+        src = str(self.directory / "source.mp4")
+        path = self.directory / "x.mp4"
+        path.write_bytes(b"video")
+        path.with_suffix(".txt").write_text("Title: x\n", encoding="utf-8")
+        open(src, "wb").close()
+        self.stub(shorts, match_priority_to_stream=lambda: said.pop(0), source_of=lambda info: src,
+                  probe=lambda s: (1920, 1080, 30), decode_audio=lambda s: np.ones(16000),
+                  transcribe=lambda *a, **kw: [word(2, "One")])
+        self.stub(shorts.camfind, has_live_captions=lambda p: False)
+        self.stub(shorts.gametext, read_screen_text=lambda *a, **kw: went_on.append("screen") or [])
+        with patch.object(compare, "proxy", lambda *a: went_on.append("video")):
+            with self.assertRaisesRegex(ValueError, "Try again when Twitch"):
+                compare.run(shorts, path, compare.folder(path).name)
+        self.assertEqual((went_on, said, os.path.exists(src)), ([], [], False))
+        self.stub(shorts, match_priority_to_stream=lambda: "unknown")
+        compare.stop_if_live(shorts)  # no answer is not a stream
+
     def test_different_profiles_leave_zoom_and_pacing_opt_in(self):
         self.assertIn("zoompan", shorts.gradual_zoom(1080, 608, (512, 275), [(2, 3)]))
         self.assertNotIn("zoompan", shorts.zoom_graph("a", "b", 1080, 608, (512, 275), [(2, 3)]))

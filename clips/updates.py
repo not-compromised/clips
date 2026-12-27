@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 
+import locks
 import shorts
 
 FEED = os.environ.get("CLIPS_UPDATE_FEED") or "https://github.com/not-compromised/clips"
@@ -118,32 +119,7 @@ def _lock_file():
     return open(os.path.join(shorts.STATE, "updating.lock"), "a+")
 
 
-def _try_lock(f):
-    try:
-        f.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError:
-        return False
-
-
-def _unlock(f):
-    try:
-        f.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_UN)
-    except OSError:
-        pass
-    f.close()
+_try_lock, _unlock = locks.try_lock, locks.unlock
 
 
 def _claim():

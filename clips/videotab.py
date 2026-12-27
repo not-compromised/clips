@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.parse
 
+import locks
 import shorts
 import videos
 
@@ -19,7 +20,7 @@ JUDGING = None  # where the videos' judging is kept; None: video-judging.json in
 TITLE_MOST = 100  # letters YouTube takes in a title
 SAID_WHY = ("Not while live", "You went live", "Twitch stopped answering", "That broadcast is still",
             "Twitch has no saved broadcast", "No moment worth", "There isn't enough room", "Another video is",
-            "Twitch gave none of", "The list of moments", "That video's moments", "Choose at least one moment")
+            "Twitch gave none of", "Twitch has muted every moment", "The list of moments", "That video's moments", "Choose at least one moment")
 GONE = {"ok": False, "gone": True, "error": "That video isn't in the folder any more."}
 
 TROUBLE_DAYS = 3  # how long the tab says that a stream's video didn't work by itself
@@ -38,6 +39,11 @@ def load_judging():
         return data if isinstance(data, dict) else {}
     except FileNotFoundError:
         return {}
+
+
+def judging_alone():
+    """Held from reading the judging to writing it, so two windows never write over each other's."""
+    return locks.only_one(os.path.join(shorts.STATE, "video-judging.lock"))
 
 
 def save_judging(data):
@@ -212,7 +218,10 @@ class VideoTab:
                 "text": said.get("text", text)})
         items.sort(key=lambda i: (i["info"]["date"], i["made"]), reverse=True)
         kept = videos.records()
-        making = kept.get("making") if shorts.checking(videos.lock_path()) else None
+        making = kept.get("making") if videos.being_made() else None
+        if kept.get("unreadable") and not problem:
+            problem = ("The list of which streams have their video can't be read, so no video is made by itself. "
+                       "Ask an agent in T3 to look at videos.json.")
         aside = os.path.join(where, shorts.ASIDE)
         put_away = [{"name": v[1], "title": v[2]["title"], "date": v[2]["date"]} for v in in_folder(aside).values()]
         since = (dt.datetime.now() - dt.timedelta(days=TROUBLE_DAYS)).isoformat()
@@ -238,12 +247,14 @@ class VideoTab:
 
     def video_auto(self, on):
         """Whether a stream gets its video by itself. Switched on, it starts with the streams from now on."""
-        with _lock:
-            data = videos.records()
+        def change(data):
             if on and not data["auto"]:
                 data["since"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
             data["auto"] = bool(on)
-            videos.save_records(data)
+        try:
+            videos.change_records(change)
+        except (OSError, ValueError):
+            return {"ok": False, "error": "That wasn't saved: the list of which streams have their video can't be read."}
         return {"ok": True}
 
     def make_video(self, video, title=""):
@@ -267,8 +278,7 @@ class VideoTab:
 
     def _make_video(self, video, label, args, replaces=None):
         key = "video:" + video
-        if self._busy(key) or (shorts.checking(videos.lock_path())
-                               and (videos.records().get("making") or {}).get("video") == video):
+        if self._busy(key) or (videos.being_made() and (videos.records().get("making") or {}).get("video") == video):
             return {"ok": False, "error": "That video is already being made."}
 
         def after(ready):  # one still held by the player goes later (put_away_older)
@@ -294,21 +304,24 @@ class VideoTab:
     def _judge(self, key, name, change, older=False):
         """One change to a video's judging. older: also of a version that has a newer one, for words typed while
         that one came."""
-        with _lock:
-            version = self._version(key, name, older)
-            if version is None:
-                return dict(GONE)
-            try:
-                data = load_judging()
-            except (OSError, ValueError):
-                return {"ok": False, "error": "The videos' scores can't be read, so this wasn't saved."}
-            entry = data.setdefault(key, {})
-            mine = entry.setdefault("versions", {}).setdefault(str(version), {})
-            problem = change(entry, mine, str(version))
-            if problem:
-                return {"ok": False, "error": problem}
-            entry["updated"] = dt.datetime.now().isoformat(timespec="seconds")
-            save_judging(data)
+        try:
+            with _lock, judging_alone():
+                version = self._version(key, name, older)
+                if version is None:
+                    return dict(GONE)
+                try:
+                    data = load_judging()
+                except (OSError, ValueError):
+                    return {"ok": False, "error": "The videos' scores can't be read, so this wasn't saved."}
+                entry = data.setdefault(key, {})
+                mine = entry.setdefault("versions", {}).setdefault(str(version), {})
+                problem = change(entry, mine, str(version))
+                if problem:
+                    return {"ok": False, "error": problem}
+                entry["updated"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_judging(data)
+        except locks.Held:
+            return {"ok": False, "error": "Another Clips window is saving. Try that again."}
         return {"ok": True}
 
     def video_score(self, key, name, row, value):

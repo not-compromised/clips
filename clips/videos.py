@@ -24,6 +24,7 @@ import time
 import numpy as np
 
 import emphasis
+import locks
 import shorts
 
 # The person, 2026-12-25: full-length videos for YouTube from the Twitch broadcasts, the way Clips makes
@@ -112,7 +113,9 @@ SETTLE = dt.timedelta(minutes=30)  # after a stream ends, before its video: Twit
                       # clips are made in that time
 RETRY_AFTER = dt.timedelta(hours=1)
 ASK_LIVE = 30         # seconds between asking Twitch whether the person went live while one is made
-UNSURE_MOST = 6       # times in a row Twitch may not answer that before the making stops
+ASK_AGAIN = 5         # and when it didn't answer: one lost answer is not the end of a video...
+UNSURE_MOST = 3       # ...and this many in a row are: a video is never made when it can't be told
+SOUND_LIMIT = 1800.0  # seconds fetching a stream's sound may take (a fifth of the stream when that is more)
 
 VIDEO_LINK = re.compile(r"^(?:(?:https?://)?(?:www\.|m\.)?twitch\.tv/videos/|v)?(\d+)(?:[?#].*)?$", re.I)
 
@@ -123,6 +126,11 @@ def folder():
 
 def records_path():
     return RECORDS or os.path.join(shorts.STATE, "videos.json")
+
+
+def guard_path():
+    """Held while a video is made. lock_path() only says which process makes it."""
+    return os.path.join(shorts.STATE, "video-guard.lock")
 
 
 def lock_path():
@@ -236,15 +244,23 @@ def main_chapter(stream, around=None):
 
 # ---------------------------------------------------------------- listening to the whole stream
 
-def fetch_sound(video):
-    """The broadcast's sound alone (about 100 MB an hour), into the work folder."""
+def fetch_sound(video, length=0.0):
+    """The broadcast's sound alone (about 100 MB an hour), into the work folder. length: the broadcast's, in
+    seconds, which says how long fetching it may take."""
     os.makedirs(shorts.WORK, exist_ok=True)
     out = os.path.join(shorts.WORK, f"{video}.sound.{os.getpid()}.mp4")
     if os.path.exists(out):
         os.remove(out)
-    shorts.run([shorts.tool("yt-dlp"), "--no-warnings", "--no-part", "-N", "4",
-                "--ffmpeg-location", os.path.dirname(shorts.tool("ffmpeg")),
-                "-f", "Audio_Only/bestaudio/worst", "-o", out, f"https://www.twitch.tv/videos/{video}"])
+    try:
+        shorts.run([shorts.tool("yt-dlp"), "--no-warnings", "--no-part", "-N", "4",
+                    "--ffmpeg-location", os.path.dirname(shorts.tool("ffmpeg")),
+                    "-f", "Audio_Only/bestaudio/worst", "-o", out, f"https://www.twitch.tv/videos/{video}"],
+                   limit=max(SOUND_LIMIT, length / 5))
+    except BaseException:
+        for name in os.listdir(shorts.WORK):  # and the pieces it was fetched in
+            if name.startswith(f"{video}.sound.{os.getpid()}."):
+                shorts.remove(os.path.join(shorts.WORK, name))
+        raise
     if not os.path.exists(out):
         raise RuntimeError("Twitch gave none of the broadcast's sound")
     return out
@@ -511,6 +527,24 @@ def chosen(candidates, starts):
     if not kept:
         raise RuntimeError("Choose at least one moment for the video.")
     return joined(kept, [m for m in candidates if m["parts"] and m not in kept])
+
+
+def heard_still(kept, muted, least=1.0):
+    """(the moments without what Twitch has muted of them, the ones nothing is left of). Twitch may mute a
+    broadcast days after a video of it was made."""
+    out, lost = [], []
+    for m in kept:
+        whole = [tuple(p) for p in m["parts"]]
+        parts = whole
+        for a, b in muted:
+            parts = [q for x, y in parts for q in ((x, min(y, a)), (max(x, b), y)) if q[1] > q[0]]
+        if parts != whole:
+            parts = [(x, y) for x, y in parts if y - x >= least]
+        if parts:
+            out.append(dict(m, parts=parts))
+        else:
+            lost.append(m)
+    return out, lost
 
 
 def is_in(moment, kept):
@@ -893,9 +927,15 @@ def description(stream, made, kept, teaser, sound, version=1):
              "Kept: " + ", ".join(f"{x:.3f}-{y:.3f}" for m in kept for x, y in m["parts"]),
              "Opening: " + (f"{teaser[0]:.3f}-{teaser[1]:.3f}" if teaser else "off")]
     others = [c for c in stream["chapters"] if c is not chapter]
+    left = []
     if others:
-        lines.append("Left out: " + ", ".join(f"{clock(c['end'] - c['start'])} of {c['game'] or 'another game'}"
-                                               for c in others).rstrip(".") + ". A video is of one game.")
+        left.append(", ".join(f"{clock(c['end'] - c['start'])} of {c['game'] or 'another game'}"
+                              for c in others).rstrip(".") + ". A video is of one game.")
+    if made.get("muted"):
+        left.append("the moment at " + ", ".join(clock(m["start"]) for m in made["muted"])
+                    + " of the stream, which Twitch has muted since.")
+    if left:
+        lines.append("Left out: " + " Also ".join(left))
     lines += [sound, "", "In it:"]
     if teaser:
         lines.append(f"{clock(0)}  opening: {TEASER:.0f} s of the best moment, from {clock(teaser[0])} of the stream")
@@ -904,11 +944,12 @@ def description(stream, made, kept, teaser, sound, version=1):
 
 def staying_offline(ask_every=ASK_LIVE, clock_now=time.monotonic):
     """What shorts.KEEP_GOING is while a video is made: every ask_every seconds it asks Twitch, and raises
-    WentLive once the person is live, or once Twitch has not answered UNSURE_MOST times in a row."""
+    WentLive once the person is live. When Twitch doesn't answer it is asked again within ASK_AGAIN seconds,
+    and UNSURE_MOST times in a row without an answer count as live, as everywhere."""
     last, unsure = [clock_now()], [0]
 
     def check():
-        if clock_now() - last[0] < ask_every:
+        if clock_now() - last[0] < (ASK_AGAIN if unsure[0] else ask_every):
             return
         last[0] = clock_now()
         try:
@@ -985,33 +1026,42 @@ def read_moments(path):
 
 def make_video(target, out_dir=None, minutes=None, opening=False, moments=None):
     """One video at a time: make_one_video with lock_path() held, stopped if the person goes live."""
-    os.makedirs(shorts.STATE, exist_ok=True)
-    lock = lock_path()
-    if shorts.checking(lock):
-        raise NotNow("Another video is being made. Try again when it's done.")
-    with open(lock, "w") as f:
-        f.write(str(os.getpid()))
-    shorts.KEEP_GOING = staying_offline()
+    lock, inside = lock_path(), False
     try:
-        return make_one_video(target, out_dir or folder(), minutes, opening, moments)
-    finally:
-        shorts.KEEP_GOING = None
-        shorts.remove(lock)
-        making()
+        with locks.only_one(guard_path(), wait=2.0):
+            inside = True
+            with open(lock, "w") as f:
+                f.write(str(os.getpid()))
+            shorts.KEEP_GOING = staying_offline()
+            try:
+                return make_one_video(target, out_dir or folder(), minutes, opening, moments)
+            finally:
+                shorts.KEEP_GOING = None
+                shorts.remove(lock)
+                making()
+    except locks.Held:
+        if inside:
+            raise
+        raise NotNow("Another video is being made. Try again when it's done.") from None
+
+
+def being_made():
+    """Whether a video is being made now, by this window, another or the watcher."""
+    return locks.held(guard_path())
 
 
 def making(video=None, title=""):
     """Tells the window which video is being made, also one it started itself before it was closed; None: none."""
-    data = records()
-    had = data.pop("making", None)
-    if video:
-        data["making"] = {"video": video, "title": title,
-                          "since": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
-    if video or had:
-        try:
-            save_records(data)
-        except OSError as e:  # only what the tab says: never what a video that is made, or one stopped, comes to
-            shorts.log(f"  could not note which video is being made ({e})")
+    def change(data):
+        had = data.pop("making", None)
+        if video:
+            data["making"] = {"video": video, "title": title,
+                              "since": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+        return bool(video or had)
+    try:
+        change_records(change)
+    except (OSError, ValueError) as e:  # only what the tab says: never what a video that is made, or stopped, comes to
+        shorts.log(f"  could not note which video is being made ({e})")
 
 
 def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
@@ -1054,7 +1104,7 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
     part, mixed = base + ".part.mp4", os.path.join(shorts.WORK, f"{video}.mixed.{os.getpid()}.f32")
     made_files = [part, mixed]
     try:
-        sound_file = fetch_sound(video)
+        sound_file = fetch_sound(video, stream["length"])
         made_files.append(sound_file)
         db, speech = sound_profile(sound_file, chapter["start"], chapter["end"])
         shorts.log(f"  listened to {clock(chapter['end'] - chapter['start'])} of {chapter['game'] or 'the stream'}")
@@ -1065,8 +1115,13 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
             return np.frombuffer(raw, np.float32)
 
         if looked_at:
-            made = {"keep": chosen(looked_at, moments), "teaser": None, "chapter": chapter, "target": None,
-                    "candidates": looked_at}
+            keep, lost = heard_still(chosen(looked_at, moments), stream.get("muted") or [])
+            for m in lost:
+                shorts.log(f"  left out the moment at {clock(m['start'])}: Twitch has muted it since")
+            if not keep:
+                raise RuntimeError("Twitch has muted every moment you chose. Choose others.")
+            made = {"keep": keep, "teaser": None, "chapter": chapter, "target": None, "candidates": looked_at,
+                    "muted": lost}
         else:
             made = plan(stream, db, speech, sound, minutes)
         kept, teaser = made["keep"], made["teaser"] if opening else None
@@ -1134,7 +1189,10 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
                        "candidates": made["candidates"]}, f, indent=1)
         os.replace(part, out_file)
         if os.path.abspath(out_dir) == os.path.abspath(folder()):
-            record(video, done=os.path.basename(out_file))
+            try:
+                record(video, done=os.path.basename(out_file))
+            except (OSError, ValueError) as e:  # the video is there: after_stream finds it
+                shorts.log(f"  could not note that the video is made ({e})")
         return out_file
     finally:
         for path in made_files:
@@ -1146,20 +1204,44 @@ def make_one_video(target, out_dir, minutes=None, opening=False, moments=None):
 
 # ---------------------------------------------------------------- after every stream
 
-def records():
+def read_records():
     """{"auto": whether a stream gets its video by itself, "since": when that began, "streams": {broadcast:
-    {"done": file | "skipped": why | "failed": why, "tries", "at"}}, "making": what the watcher is on}."""
-    try:
-        with open(records_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
-        data = {}
+    {"done": file | "skipped": why | "failed": why, "tries", "at"}}, "making": what the watcher is on}.
+    Raises when the file is there and can't be read: it is never taken for an empty one and written over."""
+    data = {}
+    for left in reversed(range(10)):
+        try:
+            with open(records_path(), encoding="utf-8") as f:
+                data = json.load(f)
+            break
+        except FileNotFoundError:
+            break
+        except PermissionError:  # Windows, while another Clips is writing it
+            if not left:
+                raise
+            time.sleep(0.1)
+    if not isinstance(data, dict) or not isinstance(data.get("streams", {}), dict):
+        raise ValueError("videos.json is damaged")
     data.setdefault("auto", True)
-    if not isinstance(data.get("streams"), dict):
-        data["streams"] = {}
+    data.setdefault("streams", {})
     return data
+
+
+def records():
+    """read_records for showing. One that can't be read shows as switched off, which it then is."""
+    try:
+        return read_records()
+    except (OSError, ValueError):
+        return {"auto": False, "streams": {}, "unreadable": True}
+
+
+def change_records(change):
+    """One change to the records, with every other Clips kept out from the reading to the writing. change(data)
+    returns False when there is nothing to save."""
+    with locks.only_one(os.path.join(shorts.STATE, "videos-records.lock")):
+        data = read_records()
+        if change(data) is not False:
+            save_records(data)
 
 
 def save_records(data):
@@ -1179,9 +1261,29 @@ def save_records(data):
 
 
 def record(video, **said):
-    data = records()
-    data["streams"][video] = dict(said, at=dt.datetime.now().isoformat(timespec="seconds"))
-    save_records(data)
+    def change(data):
+        data["streams"][video] = dict(said, at=dt.datetime.now().isoformat(timespec="seconds"))
+    change_records(change)
+
+
+def begin():
+    """The watcher's first run with this in it, live or not: streams that end from here on get their video. Set
+    only once offline, it left out the stream that was on when Clips updated."""
+    def change(data):
+        if data.get("since") or not data["auto"]:
+            return False
+        data["since"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    if not read_records().get("since"):
+        change_records(change)
+
+
+def here_already(video):
+    """The newest video of a broadcast in the folder, or set aside there; None without one."""
+    for where in (folder(), os.path.join(folder(), shorts.ASIDE)):
+        made = made_already(where, video)
+        if made:
+            return made[-1][1]
+    return None
 
 
 def due(broadcasts, data, now):
@@ -1206,16 +1308,17 @@ def after_stream():
     """The watcher, once the person is offline and the new shorts are made: the video of one stream that
     ended, if one is due. "live" when they went live meanwhile, else None. One a run: the next is 15 minutes
     later, after another look for new clips."""
-    data = records()
-    if not data["auto"]:
+    begin()
+    data = read_records()
+    if not data["auto"] or being_made():
         return None
-    now = dt.datetime.now().astimezone()
-    if not data.get("since"):  # the first run with this in it: from here on
-        data["since"] = now.isoformat(timespec="seconds")
-        save_records(data)
-    if shorts.checking(lock_path()):
-        return None
-    waiting = due(saved_broadcasts(), data, now)
+    waiting = []
+    for b in due(saved_broadcasts(), data, dt.datetime.now().astimezone()):
+        made = here_already(b["video"])
+        if made:  # made, but that could not be noted then
+            record(b["video"], done=made)
+        else:
+            waiting.append(b)
     if not waiting:
         return None
     b = waiting[0]

@@ -4,7 +4,9 @@ internet, no FFmpeg, no speech model, no window."""
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -15,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np  # noqa: E402
 
 import emphasis  # noqa: E402
+import locks  # noqa: E402
 import shorts  # noqa: E402
 import videos  # noqa: E402
 import videotab  # noqa: E402
@@ -50,6 +53,24 @@ def stream(length=3600.0, clips=(), chapters=None, muted=()):
     return {"video": "123", "title": "A stream", "length": length, "date": "2026-12-22", "game": "A game",
             "live": False, "muted": list(muted), "clips": list(clips),
             "chapters": chapters or [{"start": 0.0, "end": length, "game": "A game"}]}
+
+
+class AnotherClips:
+    """Another Clips process that holds a lock until told to let go, or is killed."""
+
+    def __init__(self, path):
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import locks\n"
+                  "with locks.only_one(sys.argv[2]):\n    print('in', flush=True); sys.stdin.readline()")
+        self.p = subprocess.Popen([sys.executable, "-B", "-c", script, HERE, path], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        self.p.stdout.readline()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.p.kill()
+        self.p.communicate()
 
 
 def silence(a, b):
@@ -602,7 +623,7 @@ class Making(Stubbed):
         s = stream(clips=[clip(600, "a"), clip(2000, "b")])
         s["title"] = "R.E.P.O. what: to expect?"
 
-        def fetch_sound(video):
+        def fetch_sound(video, length=0.0):
             path = os.path.join(shorts.WORK, "sound.mp4")
             os.makedirs(shorts.WORK, exist_ok=True)
             open(path, "wb").close()
@@ -737,15 +758,59 @@ class Making(Stubbed):
         self.assertIsNone(shorts.KEEP_GOING)  # a short made after it in the same run is not stopped by going live
 
     def test_only_one_video_is_made_at_a_time(self):
-        self.stub(shorts, checking=lambda lock=None: lock == videos.lock_path())
-        with self.assertRaises(videos.NotNow):
-            videos.make_video("123", self.videos_out)
+        # Two that looked at the same moment both began, and each cleared away the other's work.
+        with AnotherClips(videos.guard_path()):
+            self.assertTrue(videos.being_made())
+            with self.assertRaises(videos.NotNow):
+                videos.make_video("123", self.videos_out)
         self.assertEqual(self.fetched, [])
+
+    def test_one_that_was_killed_is_not_in_the_way_whatever_has_its_number_now(self):
+        with AnotherClips(videos.guard_path()):
+            with open(videos.lock_path(), "w") as f:
+                f.write(str(os.getppid()))  # a number that is in use, by something else
+        self.stub(shorts, checking=lambda lock=None: True)
+        self.assertFalse(videos.being_made())
+        self.assertTrue(os.path.isfile(videos.make_video("123", self.videos_out)))
+
+    def test_what_twitch_muted_since_is_not_in_the_next_version(self):
+        self.stub(videos, FOLDER=self.videos_out)
+        first = videos.make_video("123")
+        starts = [m["start"] for m in videos.read_moments(first)["candidates"]]
+        one, two = videos.read_moments(first)["kept"]
+        s = videos.about("123")
+        self.stub(videos, about=lambda video: dict(s, muted=[(one["start"] - 5, one["end"] + 5), (two["end"] - 4, two["end"])]))
+        out = videos.make_video("123", moments=starts)
+        kept = videos.read_moments(out)["kept"]
+        self.assertEqual([m["start"] for m in kept], [two["start"]])
+        self.assertAlmostEqual(kept[0]["parts"][-1][1], two["end"] - 4)
+        self.assertIn("which Twitch has muted since", videos.read_about(out)["left_out"])
+        self.stub(videos, about=lambda video: dict(s, muted=[(0.0, 3600.0)]))
+        with self.assertRaisesRegex(RuntimeError, "Twitch has muted every moment"):
+            videos.make_video("123", moments=starts)
+        self.assertTrue(videotab.SAID_WHY and "Twitch has muted every moment you chose. Choose others.".startswith(videotab.SAID_WHY))
+
+    def test_a_video_whose_making_could_not_be_noted_is_made_and_found_later(self):
+        self.stub(videos, FOLDER=self.videos_out)
+        real = videos.record
+
+        def refused(video, **said):
+            raise PermissionError(13, "in use")
+        self.stub(videos, record=refused)
+        out = videos.make_video("123")
+        self.assertTrue(os.path.isfile(out))
+        self.assertEqual(videos.records()["streams"], {})
+        videos.save_records({"auto": True, "since": "2026-01-01T00:00:00+00:00", "streams": {}})
+        ended = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+        self.stub(videos, record=real, make_video=lambda video: self.fail("made it again"),
+                  saved_broadcasts=lambda: [dict(stream(), ended=ended)])
+        self.assertIsNone(videos.after_stream())
+        self.assertEqual(videos.records()["streams"]["123"]["done"], os.path.basename(out))
 
     def test_while_it_is_made_every_tool_asks_whether_they_went_live_and_the_lock_says_who_makes_it(self):
         seen = {}
 
-        def sound(video):
+        def sound(video, length=0.0):
             with open(videos.lock_path()) as f:
                 seen.update(lock=f.read(), asks=shorts.KEEP_GOING, making=videos.records().get("making"))
             raise videos.WentLive("You went live")
@@ -928,12 +993,13 @@ class StoppingWhenLive(Stubbed):
             raise OSError("no internet")
         self.stub(shorts, is_live=no_answer)
         check = videos.staying_offline(ask_every=30, clock_now=lambda: now[0])
-        for _ in range(videos.UNSURE_MOST - 1):
-            now[0] += 31
-            check()
-        now[0] += 31
-        with self.assertRaises(videos.WentLive):
-            check()
+        now[0] = 31.0
+        check()
+        with self.assertRaises(videos.WentLive):  # asked again at once, not half a minute later: they may be live
+            for _ in range(videos.UNSURE_MOST - 1):
+                now[0] += videos.ASK_AGAIN
+                check()
+        self.assertLess(now[0], 45)
 
     def test_a_running_tool_is_stopped_with_what_it_started(self):
         started = time.time()
@@ -970,6 +1036,55 @@ def saved(video, hours_ago, length=3 * 3600.0, live=False):
     """One of Twitch's saved broadcasts that ended hours_ago before NOW."""
     return {"video": video, "title": f"Stream {video}", "length": length, "date": "2026-12-25", "game": "A game",
             "ended": NOW - dt.timedelta(hours=hours_ago), "live": live}
+
+
+class TheWholeStreamsSound(Stubbed):
+    def test_a_fetch_that_stalls_ends_and_leaves_no_pieces(self):
+        # It had no limit: one stalled connection, and no video and no check for clips ever again.
+        limits = []
+
+        def stalls(args, limit=None, **kw):
+            limits.append(limit)
+            for left in ("", "-Frag7", ".ytdl"):
+                open(args[args.index("-o") + 1] + left, "wb").close()
+            raise RuntimeError("yt-dlp was stopped: not done")
+        self.stub(shorts, run=stalls, tool=lambda name: name)
+        for length in (3600.0, 36000.0):
+            with self.assertRaises(RuntimeError):
+                videos.fetch_sound("123", length)
+        self.assertEqual(limits, [1800.0, 7200.0])
+        self.assertEqual(os.listdir(shorts.WORK), [])
+
+
+class TheRecords(Stubbed):
+    def setUp(self):
+        super().setUp()
+        self.stub(videos, RECORDS=None)
+
+    def test_a_file_that_cannot_be_read_is_never_written_over(self):
+        # Taken for an empty one, it switched the videos back on and forgot which streams had theirs.
+        os.makedirs(shorts.STATE, exist_ok=True)
+        with open(videos.records_path(), "w") as f:
+            f.write('{"auto": false, "streams": {"1": {"do')
+        videos.making("123", "A stream")
+        videos.making()
+        self.assertRaises(ValueError, videos.record, "123", done="x.mp4")
+        with open(videos.records_path()) as f:
+            self.assertEqual(f.read(), '{"auto": false, "streams": {"1": {"do')
+        self.assertFalse(videos.records()["auto"])
+        self.stub(videos, make_video=lambda video: self.fail("made one"), saved_broadcasts=lambda: self.fail("asked"))
+        self.assertIsNone(shorts.videos_after_stream())
+
+    def test_two_that_change_it_at_once_both_count(self):
+        def many(n):
+            for i in range(20):
+                videos.record(f"{n}{i:02}", done="x.mp4")
+        both = [threading.Thread(target=many, args=(n,)) for n in (1, 2, 3)]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join()
+        self.assertEqual(len(videos.records()["streams"]), 60)
 
 
 class AfterAStream(Stubbed):
@@ -1066,10 +1181,27 @@ class AfterAStream(Stubbed):
 
     def test_nothing_is_begun_while_another_video_is_being_made(self):
         self.begin()
-        self.stub(shorts, checking=lambda lock=None: lock == videos.lock_path())
         made = []
-        self.after(made.append, [self.soon("1")])
+        with AnotherClips(videos.guard_path()):
+            self.after(made.append, [self.soon("1")])
         self.assertEqual(made, [])
+        self.after(made.append, [self.soon("1")])
+        self.assertEqual(made, ["1"])
+
+    def test_the_stream_that_is_on_when_clips_updates_gets_its_video(self):
+        # Where it begins was set at the first check after the stream, so that stream had none.
+        live, seen = iter([True, False]), []
+
+        def ends(seconds):
+            seen.append(videos.records().get("since"))
+        self.stub(videos, saved_broadcasts=lambda: [], make_video=lambda video: None)
+        self.stub(shorts, watch_once=lambda days, quiet=False: None, is_live=lambda: next(live), switched_off=lambda: False)
+        self.assertTrue(shorts.watch(sleep=ends))
+        self.assertTrue(seen[0])
+        self.assertEqual(videos.records()["since"], seen[0])
+        self.stub(shorts, SERVER=True)
+        self.stub(videos, begin=lambda: self.fail("the server looked at videos"))
+        shorts.videos_from_now_on()
 
     def test_no_room_waits_and_does_not_use_up_a_try(self):
         self.begin(streams={"1": {"failed": "x", "tries": 1, "at": "2026-01-01T00:00:00"}})
@@ -1143,6 +1275,25 @@ class TheTab(Stubbed):
     def judge(self, name, **scores):
         for row in videotab.ROWS:
             self.assertTrue(self.api.video_score("123", name, row, scores.get(row, 7))["ok"])
+
+    def test_two_windows_that_save_at_once_both_count(self):
+        name = self.video()
+        with videotab.judging_alone():
+            other = threading.Thread(target=self.api.video_score, args=("123", name, "Sound", 9))
+            other.start()
+            time.sleep(0.2)
+            videotab.save_judging({"123": {"versions": {"1": {"scores": {"Pacing": 4}}}}})
+        other.join()
+        self.assertEqual(videotab.load_judging()["123"]["versions"]["1"]["scores"], {"Pacing": 4, "Sound": 9})
+
+    def test_the_tab_says_when_the_list_of_streams_cannot_be_read(self):
+        os.makedirs(shorts.STATE, exist_ok=True)
+        with open(videos.records_path(), "w") as f:
+            f.write("{")
+        self.assertIn("videos.json", self.api.videos()["problem"])
+        self.assertFalse(self.api.video_auto(True)["ok"])
+        with open(videos.records_path()) as f:
+            self.assertEqual(f.read(), "{")
 
     def test_a_video_shows_with_its_moments_and_what_to_paste(self):
         self.video()

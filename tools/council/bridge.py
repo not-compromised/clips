@@ -7,18 +7,21 @@ as Tailscale Serve, passes it on: videos and pictures come from the page's own a
 
 Serves clips/ui as it is, with one extra script that stands in for pywebview: every
 window.pywebview.api call is forwarded to app.Api() running in trial mode on the fixtures folder (the
-watcher, Twitch checks and T3 are off), and "pywebviewready" is fired once the page has loaded. Windows-
-only parts are stood in for: the scheduled task's state, the clipboard, Explorer, the file dialog, and
-the program that makes shorts (a make shows its steps over a few seconds and writes nothing).
+watcher, Twitch checks and T3 are off, and no connection is ever made), and "pywebviewready" is fired
+once the page has loaded. Windows-only parts are stood in for: the scheduled task's state, the
+clipboard, Explorer, the file dialog, the streams Twitch has saved, and the program that makes shorts (a
+make shows its steps over a few seconds and writes nothing).
 
 /ctl/<name> changes what the stand-ins say, for capturing each state: watcher, job, clear_jobs, ask,
 clipboard. Lives in tools/, so a release never ships it.
 """
 import argparse
+import datetime as dt
 import http.server
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -33,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app  # noqa: E402
 import fixtures  # noqa: E402
 import shorts  # noqa: E402
+import videos  # noqa: E402
 
 SHIM = r"""
 (() => {
@@ -52,7 +56,7 @@ FONT_CSS = """@font-face { font-family: "Segoe UI"; src: url("/fonts/selawk.ttf"
 """
 
 
-def fake_job(api, label, args, after=None, key=None):
+def fake_job(api, label, args, after=None, key=None, **_):
     """What a make looks like in the window, without making anything: the four steps over ~40 s."""
     job_id = "f" + uuid.uuid4().hex[:8]
     with app._lock:
@@ -69,7 +73,20 @@ def fake_job(api, label, args, after=None, key=None):
     return job_id
 
 
+def no_connection(address, *_, **__):
+    raise OSError(f"the page made for judging connects to nothing, so not to {address[0]}")
+
+
+def made_up_streams():
+    now = dt.datetime.now(dt.timezone.utc)
+    return [{"video": str(1000 + days), "title": f"Made-up stream: {game}", "length": 3600.0 * hours, "game": game,
+             "date": (now - dt.timedelta(days=days)).date().isoformat(), "ended": now - dt.timedelta(days=days), "live": False}
+            for days, hours, game in ((1, 3, "GTA VI"), (3, 2, "Rocket League"))]
+
+
 def setup(folder):
+    socket.create_connection = no_connection
+    videos.saved_broadcasts = made_up_streams
     app.use_folder(folder)
     shorts.STATE = os.path.join(folder, "state")
     shorts.LOG = os.path.join(shorts.STATE, "log.txt")

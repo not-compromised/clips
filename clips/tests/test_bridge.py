@@ -2,6 +2,7 @@
 a phone: its videos and pictures come from the page's own address, not from the machine it runs on."""
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,9 +35,12 @@ class PageOnAnotherDevice(unittest.TestCase):
         self.addCleanup(bridge.kill)
         self.page = bridge.stdout.readline().strip()
 
+    def ask(self, name, *args):
+        with urllib.request.urlopen(self.page + "api/" + name, data=json.dumps(args).encode(), timeout=20) as r:
+            return r.read().decode()
+
     def short(self):
-        with urllib.request.urlopen(self.page + "api/state", data=b"[]", timeout=20) as r:
-            text = r.read().decode()
+        text = self.ask("state")
         self.assertNotIn("127.0.0.1", text)
         return json.loads(text)["items"][0]
 
@@ -51,6 +55,27 @@ class PageOnAnotherDevice(unittest.TestCase):
     def test_a_phone_shows_the_whole_window(self):
         with urllib.request.urlopen(self.page, timeout=20) as r:
             self.assertIn('<meta name="viewport" content="width=900">', r.read().decode())
+
+    def test_the_videos_tab_lists_made_up_streams(self):
+        streams = json.loads(self.ask("saved_streams"))["streams"]
+        self.assertEqual(["Made-up stream: GTA VI", "Made-up stream: Rocket League"], [s["title"] for s in streams])
+
+    def test_nothing_pressed_in_the_page_reaches_another_program(self):
+        with socket.create_server(("127.0.0.1", 0)) as elsewhere:
+            elsewhere.settimeout(1)
+            line = f"clips-server http://127.0.0.1:{elsewhere.getsockname()[1]} " + "k" * 43
+            said = json.loads(self.ask("connect_server", line))
+            self.assertEqual((False, "Not connected: your server didn't answer: is it on and on your tailnet?."),
+                             (said["ok"], said["error"]))
+            with self.assertRaises(TimeoutError):
+                elsewhere.accept()
+
+    def test_try_another_cut_shows_its_steps(self):
+        name = "BIG JUMP.mp4"
+        seen = json.loads(self.ask("cut_preview", name))
+        started = json.loads(self.ask("cut_preview", name, "prepare", {"id": seen["id"]}))
+        self.assertEqual("Check captions and openings",
+                         json.loads(self.ask("state"))["jobs"][0]["label"] if started["ok"] else started["error"])
 
     def test_nothing_outside_the_shorts_folder_is_served(self):
         for path in ("media/../secret.mp4", "media/%2e%2e/secret.mp4", "media/..%2fsecret.mp4", "media/BIG%20JUMP.txt"):

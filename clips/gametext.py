@@ -39,14 +39,19 @@ class NoReader(RuntimeError):
     """No text reader on this computer: game voices can't be told apart."""
 
 
-def pictures(video):
-    """(seconds, the subtitle strip doubled in size) every STEP seconds of the video."""
+def pictures(video, window=None):
+    """(seconds, the subtitle strip doubled in size) every STEP seconds of the video, or of `window`
+    (start, end) seconds of it."""
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 60
     every = max(1, round(fps * STEP))
-    i = 0
+    i, last = 0, None
+    if window:
+        i = int(round(window[0] * fps / every)) * every  # on the same STEP grid as the whole video
+        last = window[1] * fps
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
     try:
-        while cap.grab():
+        while (last is None or i <= last) and cap.grab():
             if i % every == 0:
                 ok, frame = cap.retrieve()
                 if not ok:
@@ -143,12 +148,13 @@ class OnnxReader:
         return out
 
 
-def read_screen_text(video, require_engine=False):
-    """[(seconds, text)] of what is written where game subtitles sit. Empty if Windows can't read.
-    Off Windows, raises NoReader when there is no reader, so that is never silent."""
+def read_screen_text(video, require_engine=False, window=None):
+    """[(seconds, text)] of what is written where game subtitles sit, in all the video or `window`
+    (start, end) seconds of it. Empty if Windows can't read. Off Windows, raises NoReader when there is
+    no reader, so that is never silent."""
     if not WINDOWS:
         reader = OnnxReader()
-        return [(t, text) for t, large in pictures(video) for text in reader(large)]
+        return [(t, text) for t, large in pictures(video, window) for text in reader(large)]
 
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
@@ -171,7 +177,7 @@ def read_screen_text(video, require_engine=False):
 
     async def run():
         out = []
-        for t, large in pictures(video):
+        for t, large in pictures(video, window):
             # Read two ways, each kept on its own: as it is (good for faint text) and with only
             # the outlined letters (good over busy scenery).
             for picture in (large, outlined_text(large)):

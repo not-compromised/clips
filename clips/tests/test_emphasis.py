@@ -312,7 +312,8 @@ class OpeningAndSound(Stubbed):
     def test_a_short_made_while_live_keeps_its_teaser_zooms_and_levelling(self):
         asked = []
 
-        def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None, tune=None, still=None):
+        def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None, tune=None, still=None,
+                          hook_from=0.0):
             asked.append((hook, zoom, level))
             raise RuntimeError("planned")  # the short goes on plain; only what was asked for matters here
 

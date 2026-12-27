@@ -379,7 +379,7 @@ class Experiments(Stubbed):
     def test_full_analysis_uses_both_listens_and_preserves_failed_checks(self):
         from types import SimpleNamespace
 
-        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p: dict(crop=None, face=None))
+        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p, window=None: dict(crop=None, face=None))
         self.stub(shorts, probe=lambda s: (1920, 1080, 12), decode_audio=lambda s: np.ones(16000))
 
         def listen(*args, audit, **kw):
@@ -395,9 +395,70 @@ class Experiments(Stubbed):
             patch.object(editor, "inspect_picture", return_value=[]),
         ):
             data = compare.analyze(shorts, "source", {}, self.directory, str(self.directory / "names.txt"))
+            # Of a stream that is gone only the clip is looked at, and its footage is not asked for Twitch's subtitles.
+            self.stub(shorts.camfind, has_live_captions=lambda p: True)
+            line = ("Twitch broadcast 7 from 100.000 to 112.000 s; the clip is 3.000-10.000 s of it, "
+                    "this short keeps 1.000-11.000 s. This copy: " + shorts.FOOTAGE_GONE)
+            gone = compare.analyze(shorts, "source", {"footage": line}, self.directory, str(self.directory / "names.txt"))
+        self.assertEqual((gone["start"], gone["duration"]), (3.0, 10.0))
         self.assertIn("Game subtitles could not be checked.", data["warnings"])
         self.assertIn("Other listen", data["rows"][0]["issues"][0])
         self.assertIn("Possible missing speech", data["rows"][1]["issues"])
+
+    def test_only_what_the_cut_can_show_is_listened_to_and_twitch_is_asked_as_it_goes(self):
+        # A stream around a clip is 2.5 minutes: all of it was listened to, into a stream that had started since.
+        from types import SimpleNamespace
+
+        order = []
+        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p, window=None: dict(crop=None, face=None))
+        self.stub(shorts, probe=lambda s: (1920, 1080, 136), decode_audio=lambda s: np.ones(136 * 16000))
+        line = ("Twitch broadcast 7 from 100.000 to 236.000 s; the clip is 68.000-98.000 s of it, "
+                "this short keeps 60.000-101.500 s.")
+
+        def listen(src, audio, **kw):
+            order.append(("speech", len(audio) / 16000))
+            return [word(70, "One")]
+
+        def screen(src, require_engine=False, window=None):
+            order.append(("screen", window))
+            return []
+        with (
+            patch.dict(sys.modules, {"faster_whisper.vad": SimpleNamespace(get_speech_timestamps=lambda a: [])}),
+            patch.object(shorts, "transcribe", listen),
+            patch.object(shorts.gametext, "read_screen_text", screen),
+            patch.object(compare, "proxy", lambda *a: order.append(("video", None))),
+            patch.object(editor, "inspect_picture", return_value=[]),
+        ):
+            compare.analyze(shorts, "source", {"footage": line}, self.directory, str(self.directory / "names.txt"),
+                            live=lambda: order.append(("live?", None)))
+        self.assertEqual(order[0], ("speech", 101.5))
+        self.assertIn(("screen", (0, 101.5)), order)
+        for step in ("screen", "video"):
+            at = next(i for i, (what, _) in enumerate(order) if what == step)
+            self.assertEqual(order[at - 1][0], "live?")
+
+    def test_a_look_that_began_offline_stops_when_the_stream_starts(self):
+        # It asked Twitch and went on whatever the answer: reading the screen, the zooms and a video, into the stream.
+        from types import SimpleNamespace
+
+        said, went_on = ["offline", "offline", "live"], []
+        src = str(self.directory / "source.mp4")
+        path = self.directory / "x.mp4"
+        path.write_bytes(b"video")
+        path.with_suffix(".txt").write_text("Title: x\n", encoding="utf-8")
+        open(src, "wb").close()
+        self.stub(shorts, match_priority_to_stream=lambda: said.pop(0), source_of=lambda info: src,
+                  probe=lambda s: (1920, 1080, 30), decode_audio=lambda s: np.ones(16000),
+                  transcribe=lambda *a, **kw: [word(2, "One")])
+        self.stub(shorts.camfind, has_live_captions=lambda p: False)
+        self.stub(shorts.gametext, read_screen_text=lambda *a, **kw: went_on.append("screen") or [])
+        vad = {"faster_whisper": SimpleNamespace(), "faster_whisper.vad": SimpleNamespace(get_speech_timestamps=lambda a: [])}
+        with patch.dict(sys.modules, vad), patch.object(compare, "proxy", lambda *a: went_on.append("video")):
+            with self.assertRaisesRegex(ValueError, "Try again when Twitch"):
+                compare.run(shorts, path, compare.folder(path).name)
+        self.assertEqual((went_on, said, os.path.exists(src)), ([], [], False))
+        self.stub(shorts, match_priority_to_stream=lambda: "unknown")
+        compare.stop_if_live(shorts)  # no answer is not a stream
 
     def test_different_profiles_leave_zoom_and_pacing_opt_in(self):
         self.assertIn("zoompan", shorts.gradual_zoom(1080, 608, (512, 275), [(2, 3)]))

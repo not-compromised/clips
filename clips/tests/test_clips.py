@@ -17,6 +17,8 @@ import numpy as np  # noqa: E402
 
 import app  # noqa: E402
 import shorts  # noqa: E402
+import videos  # noqa: E402
+import videotab  # noqa: E402
 
 
 class Folder(unittest.TestCase):
@@ -35,6 +37,8 @@ class Folder(unittest.TestCase):
             (shorts, "LOCK", os.path.join(state, "running.lock")),
             (app, "SCORES", os.path.join(state, "scores.json")), (app, "OLD_SCORES", os.path.join(root, "old-scores.json")),
             (app, "NO_WINDOW", app.NO_WINDOW if os.name == "nt" else 0),
+            # app.use_folder sets these, and a test of it left them for every test after it.
+            (videos, "FOLDER", None), (videos, "RECORDS", None), (videotab, "JUDGING", None),
         ]:
             self.saved[(mod, name)] = getattr(mod, name)
             setattr(mod, name, value)

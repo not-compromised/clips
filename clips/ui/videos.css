@@ -1,0 +1,66 @@
+/* Videos: the tab for videos made of whole streams. The window's own colours, one meaning each (style.css). */
+.vids { display: none; min-height: 0; min-width: 0; gap: 16px; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+body.vid-on main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+body.vid-on .vids { display: grid; }
+body.vid-on .stage, body.vid-on .panel, body.vid-on .blank, body.vid-on .listhead, body.vid-on .list,
+body.vid-on .jobs, body.vid-on .listfoot { display: none !important; }
+body.vid-on aside { overflow: visible; }
+
+/* Beside the three steps the list is narrow: Videos and What's working share a row under them. On a page of
+   their own all five are in one row. */
+.tabbreak { flex: 1 0 100%; height: 0; }
+.tabs .tab.vidtab, .tabs .tab.wwtab { flex: 1 1 0; }
+body.vid-on .tabbreak, body.ww-on .tabbreak { display: none; }
+body.vid-on .tabs, body.ww-on .tabs { flex-direction: row; flex-wrap: nowrap; }
+body.vid-on .tabs .tab { flex: 1 1 0; }
+.vidtab .count:not(:empty) { margin-left: 3px; }
+
+.vids h2, .vids h3, .vids p, .vids ul { margin: 0; }
+.vids ul { list-style: none; padding: 0; }
+.vids .bad { color: var(--warn); font-size: 12px; }
+.vside { min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
+.vside > :empty { display: none; }
+.vside h3 { font-size: 13px; }
+.vauto { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.vauto b { display: block; font-size: 13px; }
+.vauto span { font-size: 12px; color: var(--muted); }
+.vauto span.bad { color: var(--warn); }
+.vauto .switch:disabled { opacity: .5; cursor: default; }
+.vjobs { display: grid; gap: 6px; }
+.vlist { display: grid; gap: 4px; }
+.vids .item .t, .vstreams .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.vids .item .under { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.vids .m { font-size: 12px; color: var(--muted); }
+.vthumb { flex: none; width: 96px; height: 54px; border-radius: 4px; background: #000 center / cover no-repeat; }
+.vstreams { display: grid; gap: 2px; margin-top: 6px !important; }
+.vstreams li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+#vFoot summary { cursor: pointer; font-size: 12px; min-height: 32px; display: flex; align-items: center; }
+#vFoot details .linkbtn { display: block; text-align: left; }
+
+.vmain { min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; padding-right: 4px; }
+.vleft, .vright { display: grid; gap: 12px; min-width: 0; }
+.vright { position: sticky; top: 0; }
+.vmain video { width: 100%; aspect-ratio: 16 / 9; max-height: 62vh; background: #000; border-radius: 10px; display: block; }
+.vhead { display: grid; gap: 6px; }
+.vhead h2 { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.vmain .box { display: grid; gap: 10px; }
+.vmain .box h3 { display: flex; justify-content: space-between; align-items: baseline; }
+.vmain .flabel { display: flex; justify-content: space-between; }
+.vnote { white-space: pre-wrap; font-size: 13px; overflow-wrap: anywhere; }
+.vmoments li { display: flex; gap: 10px; align-items: center; min-height: 40px; border-top: 1px solid var(--line); font-size: 13px; }
+.vmoments li:first-child { border-top: 0; }
+.vmoments label { display: grid; place-items: center; width: 32px; height: 32px; cursor: pointer; }
+.vmoments input { width: 18px; height: 18px; min-height: 0; accent-color: var(--yellow); }
+.vmoments .at { width: 84px; flex: none; text-align: left; font-variant-numeric: tabular-nums; padding: 4px 8px; }
+.vmoments .none { color: var(--muted); }
+.vmoments .grow { flex: 1; min-width: 0; color: var(--muted); }
+.vmoments a { color: var(--text); font-size: 12px; white-space: nowrap; }
+#vMoments summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; font-size: 13px; }
+.vremake { position: sticky; bottom: 0; background: var(--panel); padding: 8px 0 2px; border-top: 1px solid var(--line); }
+.vblank { align-self: center; justify-self: center; max-width: 46ch; text-align: center; color: var(--muted); display: grid; gap: 8px; }
+.vblank h2 { color: var(--text); font-size: 20px; }
+@media (max-width: 1240px) {
+  .vids { grid-template-columns: 272px minmax(0, 1fr); gap: 12px; }
+  .vmain { grid-template-columns: minmax(0, 1fr); }
+  .vright { position: static; }
+}

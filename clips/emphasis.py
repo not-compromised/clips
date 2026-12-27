@@ -66,9 +66,8 @@ def speech_spans(words, duration, gap=0.3):
     return [(a, b) for a, b in spans]
 
 
-def level_gains(db, words, duration):
-    """A gain in dB for every FRAME: each stretch of speech moved toward the clip's usual speaking
-    level; the gaps are never turned up (that would raise noise and game sound)."""
+def speech_levels(db, words, duration):
+    """[(first frame, frame after the last, level in dB)] for each stretch of speech, none longer than CHUNK."""
     n = len(db)
     chunks = []
     for a, b in speech_spans(words, duration):
@@ -78,13 +77,27 @@ def level_gains(db, words, duration):
             j = min(n, max(i + 1, int((a + (b - a) * (k + 1) / pieces) / FRAME)))
             if i < n:
                 chunks.append((i, j, float(np.percentile(db[i:j], 80))))
-    chunks = [c for c in chunks if c[2] > -55]  # a "word" over silence is not a level to follow
-    if not chunks:
-        return np.zeros(n)
+    return [c for c in chunks if c[2] > -55]  # a "word" over silence is not a level to follow
+
+
+def usual_level(chunks):
+    """The usual speaking level of speech_levels' stretches: half the talking is louder, half quieter."""
     lengths = np.array([j - i for i, j, _ in chunks], float)
     levels = np.array([c[2] for c in chunks])
     order = np.argsort(levels)
-    usual = float(levels[order][np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)])
+    return float(levels[order][np.searchsorted(np.cumsum(lengths[order]), lengths.sum() / 2)])
+
+
+def level_gains(db, words, duration, usual=None):
+    """A gain in dB for every FRAME: each stretch of speech moved toward the clip's usual speaking
+    level; the gaps are never turned up (that would raise noise and game sound). usual: the level to move
+    toward when it is not this sound's own (a video of many moments has one for all of them)."""
+    n = len(db)
+    chunks = speech_levels(db, words, duration)
+    if not chunks:
+        return np.zeros(n)
+    if usual is None:
+        usual = usual_level(chunks)
     gain = np.full(n, np.nan)
     for i, j, level in chunks:
         gain[i:j] = np.clip((usual - level) * EVEN, -MOST_DOWN, MOST_UP)
@@ -96,15 +109,19 @@ def level_gains(db, words, duration):
     return np.convolve(padded, np.ones(window) / window, mode="same")[window:-window]
 
 
-def level_audio(samples, words, rate=RATE):
-    """The sound (n, channels) with speech evened out."""
-    db = frame_db(samples, rate)
-    if not len(db):
-        return samples
-    gain = level_gains(db, words, len(samples) / rate)
+def with_gains(samples, gain, rate=RATE):
+    """The sound (n, channels) with a gain in dB for every FRAME put on it, sliding from one to the next."""
     at = (np.arange(len(gain)) + 0.5) * FRAME * rate
     factor = 10 ** (np.interp(np.arange(len(samples)), at, gain) / 20)
     return (samples * factor[:, None]).astype(np.float32)
+
+
+def level_audio(samples, words, rate=RATE, usual=None):
+    """The sound (n, channels) with speech evened out (toward `usual`, see level_gains)."""
+    db = frame_db(samples, rate)
+    if not len(db):
+        return samples
+    return with_gains(samples, level_gains(db, words, len(samples) / rate, usual), rate)
 
 
 def speech_spread(samples, words, rate=RATE):

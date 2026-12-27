@@ -10,6 +10,8 @@
     shorts.py words <video> <out.json>    the caption words the program would use, with times
     shorts.py style show | set <setting> <value> | reset | undo
                              My style: what every new short starts from (see style.py)
+    shorts.py video list | make <broadcast> --out <folder>
+                             a saved broadcast's best moments as one horizontal video (see videos.py)
 
 Finished shorts go to Videos\\shorts to post, each with a .txt beside it.
 Nothing is posted anywhere. See ..\\notes\\clips.md.
@@ -126,11 +128,16 @@ NICENESS = {BELOW_NORMAL: 10, LOWEST: 19}  # the same two levels off Windows
 def log(msg):
     os.makedirs(STATE, exist_ok=True)
     line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
-    print(line, flush=True)
     if os.path.exists(LOG) and os.path.getsize(LOG) > 1_000_000:
         os.replace(LOG, LOG + ".old")
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+    try:
+        print(line, flush=True)
+    except OSError:  # the Clips window that started this was closed: a video, minutes of work, goes on without it
+        if KEEP_GOING is None:
+            raise
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
 
 
 # Not brought in from the old copy: its locks, and the backup's log, which says what was backed up from
@@ -192,13 +199,54 @@ def tool(name):
     raise RuntimeError(f"{name} is not installed")
 
 
-def run(args, **kw):
+KEEP_GOING = None  # while a video is made: called as a tool starts and every few seconds it runs, and raises to stop it
+
+
+def run(args, limit=None, **kw):
+    """limit: seconds the tool may take, for one that fetches: a connection that stalls never ends it."""
     kw.setdefault("capture_output", True)
-    p = subprocess.run(args, creationflags=NO_WINDOW, **kw)
+    if KEEP_GOING:
+        KEEP_GOING()  # many short tools in a row are never running long enough to be asked about
+    p = (run_watched(args, KEEP_GOING, limit, **kw) if KEEP_GOING or limit
+         else subprocess.run(args, creationflags=NO_WINDOW, **kw))
     if p.returncode != 0:
         err = p.stderr.decode("utf-8", "replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
         raise RuntimeError(f"{os.path.basename(args[0])} failed: {err.strip()[-800:]}")
     return p
+
+
+def run_watched(args, keep_going=None, limit=None, capture_output=True, every=5, **kw):
+    """subprocess.run, asking keep_going every few seconds, for at most `limit` seconds. When it raises, or the
+    time is up, the tool is stopped with everything it started: ending yt-dlp alone leaves its FFmpeg running."""
+    pipe = subprocess.PIPE if capture_output else None
+    p = subprocess.Popen(args, stdout=pipe, stderr=pipe, creationflags=NO_WINDOW, start_new_session=not WINDOWS, **kw)
+    ends = time.monotonic() + limit if limit else None
+    try:
+        while True:
+            try:
+                out, err = p.communicate(timeout=min(every, max(0.0, ends - time.monotonic())) if ends else every)
+                return subprocess.CompletedProcess(args, p.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if ends and time.monotonic() >= ends:
+                    raise RuntimeError(f"{os.path.basename(args[0])} was stopped: not done after {limit:.0f} s") from None
+                if keep_going:
+                    keep_going()
+    except BaseException:
+        stop_tree(p)
+        raise
+
+
+def stop_tree(p):
+    """End a tool and what it started."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/pid", str(p.pid), "/t", "/f"], capture_output=True, creationflags=NO_WINDOW)
+    else:
+        try:
+            os.killpg(p.pid, 9)
+        except OSError:
+            pass
+    p.kill()
+    p.communicate()
 
 
 def set_priority(level):
@@ -296,7 +344,7 @@ def txt_info(text):
                        ("Version", "version"), ("Style", "style"), ("Made from", "made_from"),
                        ("Changes", "changes"), ("Caption font", "caption_font"), ("Look", "look"), ("Hook", "hook"), ("Opening", "opening"),
                        ("Timeline", "timeline"), ("Preview", "preview"), ("Edit profile", "profile"),
-                       ("Cuts", "cuts"), ("My style", "my_style")):
+                       ("Cuts", "cuts"), ("My style", "my_style"), ("Footage", "footage")):
         m = re.search(rf"^{key}: (.*)$", text, re.M)
         if m:
             info[field] = m.group(1).strip()
@@ -315,14 +363,18 @@ def txt_info(text):
 
 # ---------------------------------------------------------------- Twitch
 
-def gql(query):
+def gql(query, strict=False):
+    """strict: an answer with an error in it raises, for a question where "nothing there" decides something."""
     req = urllib.request.Request(
         "https://gql.twitch.tv/gql",
         data=json.dumps({"query": query}).encode(),
         headers={"Client-Id": GQL_CLIENT_ID, "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=20) as r:
-        return json.load(r)["data"]
+        answer = json.load(r)
+    if strict and answer.get("errors"):
+        raise RuntimeError(f"Twitch answered with an error: {str(answer['errors'])[:200]}")
+    return answer["data"]
 
 
 def is_live():
@@ -335,8 +387,8 @@ def last_stream_title():
 
 
 def clip_details(slug):
-    q = ('query{ clip(slug:"%s"){ title createdAt durationSeconds curator{ login } game{ name } } }'
-         % slug.replace('"', ""))
+    q = ('query{ clip(slug:"%s"){ title createdAt durationSeconds videoOffsetSeconds video{ id } '
+         'curator{ login } game{ name } } }' % slug.replace('"', ""))
     return gql(q)["clip"] or {}
 
 
@@ -415,6 +467,308 @@ def clip_slug(link):
     """The clip's id from a Twitch clip link, or None if the link isn't a clip."""
     m = CLIP_LINK.match((link or "").strip())
     return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------- more of the stream than the clip
+# The person, 2026-12-22: a Twitch clip is 30 s, but Twitch's editor can drag it out to a minute or
+# more; make every short from the longest footage there is, for its context, but leave nothing boring
+# in. The channel's past broadcasts are saved on Twitch, and each clip says which broadcast it is from
+# and where (videoOffsetSeconds: where the clip ends, about a second either way, on three clips measured
+# 2026-12-22). So the stream around the clip is fetched from its broadcast, which needs no login, and the
+# clip is found in it by its sound, which places it to the frame. Without a broadcast (not saved, gone
+# after Twitch's days, subscribers only, muted) the short is made from the clip alone, as before.
+# What of the footage a short keeps: plan_span.
+FOOTAGE_BEFORE = 60.0  # seconds of the stream fetched before the clip, for the lead-up
+FOOTAGE_AFTER = 30.0   # and after it, for the reaction the clip cut off
+FOOTAGE_SLACK = 8.0    # more either side, as Twitch's place for the clip is about a second off
+FOOTAGE_MATCH = 0.5    # how alike the clip and the stream must sound: 0.86-0.94 measured, wrong places 0.02-0.06
+FOOTAGE_WAIT = 90      # seconds after a clip is made before the watcher makes it: the stream after the
+                       # clip has to be on Twitch first (a live broadcast was about 7 s behind, 2026-12-22)
+FOOTAGE_PACE_LIVE = 4  # while live, footage is read at 4 times its own speed (about 3 MB/s, 2 min of it in about
+                       # 35 s instead of 6) so it never floods the connection the game and the stream share.
+                       # yt-dlp's --limit-rate does nothing for a stretch, which FFmpeg fetches (tried 2026-12-22)
+FOOTAGE_LINE = re.compile(r"Twitch broadcast (\d+) from (\d+(?:\.\d+)?) to (\d+(?:\.\d+)?) s; "
+                          r"the clip is (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s of it")
+FOOTAGE_KEPT = re.compile(r"this short keeps (\d+(?:\.\d+)?)-(\d+(?:\.\d+)?) s")
+FOOTAGE_LIMIT = 300.0  # seconds fetching a stretch may take (twice its length when that is more), then it is
+                       # stopped: a connection that stalled held the watcher's lock for good (review, 2026-12-25)
+FOOTAGE_HOLE = 0.5     # seconds without picture or sound in it that mean a piece never came. yt-dlp calls that a
+                       # success, and the short then started 10 s early with its captions out of step (same review)
+MUTED_LEAST = 3.0      # seconds of no sound at all that mean Twitch muted it: a mic and a game are never at zero
+FOOTAGE_LATER = ("The stream around this clip couldn't be fetched from Twitch just now, so nothing was changed. "
+                 "Try again in a few minutes.")
+FOOTAGE_LOST = ("Twitch no longer has the stream around this clip, or has muted it. This short shows some of it, "
+                "and a new one couldn't, so nothing was changed.")
+FOOTAGE_GONE = "the broadcast is gone from Twitch or muted now, so only the clip is in it: the rest is a still picture with no sound"
+
+
+def footage_text(place, kept=None):
+    """The .txt's Footage line: which stretch of which broadcast a short's source is, and where in it the
+    clip is. Remakes and re-edits fetch exactly that stretch again, so its times stay the same."""
+    text = (f"Twitch broadcast {place['video']} from {place['a']:.3f} to {place['b']:.3f} s; "
+            f"the clip is {place['cs']:.3f}-{place['ce']:.3f} s of it")
+    if kept:
+        before, after = max(0.0, place["cs"] - kept[0]), max(0.0, kept[1] - place["ce"])
+        text += (f", this short keeps {kept[0]:.3f}-{kept[1]:.3f} s "
+                 f"({before:.1f} s from before the clip, {after:.1f} s from after it)")
+    if place.get("gone"):
+        text += f". This copy: {FOOTAGE_GONE}"
+    return text
+
+
+def footage_of(info):
+    """Where a short's footage is, from its .txt (info["footage"]), or None for a short of a clip alone."""
+    m = FOOTAGE_LINE.search(info.get("footage") or "")
+    if not m:
+        return None
+    a, b, cs, ce = (float(v) for v in m.groups()[1:])
+    if not (0 <= a < b and 0 <= cs < ce <= b - a + 0.5):
+        return None
+    return {"video": m.group(1), "a": a, "b": b, "cs": cs, "ce": ce, "gone": FOOTAGE_GONE in info["footage"]}
+
+
+def footage_kept(info):
+    """(start, end) of the footage a first cut kept, or None."""
+    m = FOOTAGE_KEPT.search(info.get("footage") or "")
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def shows_around(info):
+    """Whether a short shows any of the stream around its clip."""
+    place, kept = footage_of(info), footage_kept(info)
+    return bool(place and kept and (kept[0] < place["cs"] - 0.5 or kept[1] > place["ce"] + 0.5))
+
+
+def footage_whole(info):
+    """What a version of a short keeps when its plan names nothing: what the first cut kept, and no more than
+    the clip when the rest is only a still picture. None for a short of a clip alone."""
+    place, kept = footage_of(info), footage_kept(info)
+    if place and place["gone"]:
+        a, b = kept or (place["cs"], place["ce"])
+        a, b = max(a, place["cs"]), min(b, place["ce"])
+        return (a, b) if b - a >= FINAL_MIN else (place["cs"], place["ce"])
+    return kept if place else None
+
+
+class Damaged(RuntimeError):
+    """A stretch of a broadcast came with a piece missing, twice."""
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def hole(video):
+    """The longest stretch of a file, in seconds, with no picture or no sound in it. From the times its
+    packets carry, so nothing is decoded."""
+    j = json.loads(run([tool("ffprobe"), "-v", "error", "-show_entries", "packet=codec_type,pts_time:format=duration",
+                        "-of", "json", video]).stdout)
+    end = float(j["format"]["duration"])
+    worst = 0.0
+    for kind in ("video", "audio"):
+        times = sorted(max(0.0, float(k["pts_time"])) for k in j.get("packets") or []
+                       if k.get("codec_type") == kind and k.get("pts_time") not in (None, "N/A"))
+        times = [0.0] + times + [end]
+        worst = max(worst, max(b - a for a, b in zip(times, times[1:])))
+    return worst
+
+
+def longest_silence(sound, rate=16000):
+    """The longest stretch, in seconds, with nothing in it at all: what Twitch leaves where it muted."""
+    step = rate // 10
+    n = len(sound) // step
+    if not n:
+        return 0.0
+    dead = np.abs(sound[:n * step]).reshape(n, step).max(axis=1) < 1e-4
+    longest = count = 0
+    for d in dead:
+        count = count + 1 if d else 0
+        longest = max(longest, count)
+    return longest / 10
+
+
+def broadcast_gone(video):
+    """Whether Twitch says it no longer has a broadcast. Raises when it can't be asked."""
+    return gql('query{ video(id:"%s"){ id } }' % video, strict=True)["video"] is None
+
+
+def download_stream(video, a, b, name):
+    """Seconds a to b of a saved Twitch broadcast, whole: with a piece missing it is fetched once more, and
+    refused if one is missing again (Damaged)."""
+    for _ in range(2):
+        out = download_stretch(video, a, b, name)
+        try:
+            missing = hole(out)
+        except Exception:
+            remove(out)
+            raise
+        if missing <= FOOTAGE_HOLE:
+            return out
+        remove(out)
+    raise Damaged(f"Twitch gave the broadcast with {missing:.1f} s missing")
+
+
+def download_stretch(video, a, b, name):
+    """Seconds a to b of a saved Twitch broadcast, the stream's own quality. Exact to the frame and the same
+    every time (checked 2026-12-22); a broadcast still being streamed gives what it has so far."""
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, f"{name}.stream.{os.getpid()}.mp4")
+    if os.path.exists(out):
+        os.remove(out)
+    try:
+        live = is_live()
+    except Exception:
+        live = True  # as everywhere: when Twitch can't be asked, as if live
+    try:
+        run([tool("yt-dlp"), "--no-warnings", "--no-part", "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
+             *(["--downloader-args", f"ffmpeg_i:-readrate {FOOTAGE_PACE_LIVE}"] if live else []),
+             "-f", "b[format_id!^=portrait]", "-S", "res,fps", "--download-sections", f"*{a:.3f}-{b:.3f}",
+             "-o", out, f"https://www.twitch.tv/videos/{video}"], limit=max(FOOTAGE_LIMIT, 2 * (b - a)))
+    except BaseException:
+        remove(out)
+        raise
+    if not os.path.exists(out):
+        raise RuntimeError("Twitch gave none of the broadcast")
+    return out
+
+
+def find_in(long_sound, short_sound, rate=16000, every=8):
+    """(seconds, likeness) where the short sound best fits in the long one: likeness 1 is the same sound."""
+    def low(x):  # 2 kHz is plenty to line up voices and game sound, and eight times less to work through
+        n = len(x) // every * every
+        return x[:n].reshape(-1, every).mean(axis=1).astype(np.float64)
+    big, small = low(long_sound), low(short_sound)
+    if not len(small) or len(small) > len(big):
+        return 0.0, 0.0
+    size = 1 << int(np.ceil(np.log2(len(big) + len(small))))
+    fit = np.fft.irfft(np.fft.rfft(big, size) * np.conj(np.fft.rfft(small, size)), size)[:len(big) - len(small) + 1]
+    at = int(np.argmax(fit))
+    there = big[at:at + len(small)]
+    likeness = float(np.dot(there, small) / (np.linalg.norm(there) * np.linalg.norm(small) + 1e-9))
+    return at * every / rate, likeness
+
+
+def frozen_around(clip, before, total, name):
+    """The clip where it sits in footage that is gone: a still of its first and last picture, with no
+    sound, before and after it, so a re-edit's times still point at the same moments."""
+    out = os.path.join(WORK, f"{name}.held.{os.getpid()}.mp4")
+    _, _, length = probe(clip)
+    after = max(0.0, total - before - length)
+    try:  # two channels: from one, FFmpeg 9.1 never finished the sound at some places (2026-12-25)
+        run([tool("ffmpeg"), "-v", "error", "-y", "-i", clip, "-vf",
+             f"tpad=start_mode=clone:start_duration={before:.3f}:stop_mode=clone:stop_duration={after:.3f}",
+             "-af", f"adelay={int(round(before * 1000))}:all=1,apad", "-t", f"{total:.3f}",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-c:a", "aac", "-ac", "2", "-b:a", "192k", out],
+            limit=FOOTAGE_LIMIT)
+    except BaseException:
+        remove(out)
+        raise
+    return out
+
+
+def fetch_again(url, slug, place, kept, whole):
+    """fetch_clip for a short made before: the same stretch of the broadcast. Only when that is gone from
+    Twitch, or muted since, is the clip held at its place in it; and with `whole` (the new short replaces one
+    that shows some of the stream around its clip) not even then. A fetch that failed for any other reason
+    fails the remake, so the short there is stays."""
+    src = None
+    try:
+        src = download_stream(place["video"], place["a"], place["b"], slug)
+        if abs(probe(src)[2] - (place["b"] - place["a"])) >= 1.0:
+            raise RuntimeError("it came back a different length")
+        a, b = kept or (place["cs"], place["ce"])
+        silent = longest_silence(decode_audio(src)[int(a * 16000):int(b * 16000)])
+    except Exception as e:
+        if src:
+            remove(src)
+        log(f"  the stream around the clip could not be fetched again ({str(e)[-200:]})")
+        try:
+            gone = broadcast_gone(place["video"])
+        except Exception as asked:
+            log(f"  and Twitch could not be asked whether it still has it ({str(asked)[-200:]})")
+            gone = False
+        if not gone:
+            raise RuntimeError(FOOTAGE_LATER)
+        src = None
+    if src and silent < MUTED_LEAST:
+        return src, place
+    log("  the stream around the clip is " + (f"silent for {silent:.0f} s now" if src else "gone from Twitch"))
+    clip = None
+    try:
+        clip = download(url, slug)
+        if src and longest_silence(decode_audio(clip)) >= silent - 1.0:
+            whole_stretch, src = src, None  # the clip is just as silent there: nothing was muted since
+            return whole_stretch, place
+        if whole:
+            raise RuntimeError(FOOTAGE_LOST)
+        return frozen_around(clip, place["cs"], place["b"] - place["a"], slug), dict(place, gone=True)
+    finally:
+        for path in (src, clip):
+            if path:
+                remove(path)
+
+
+def fetch_clip(slug, details=None, place=None, alone=False, kept=None, whole=False):
+    """The video a short of this clip is made from, and its place in the broadcast (None: the clip alone).
+
+    place: the Footage of a short made before (footage_of), fetched again exactly, so its times hold, with
+    what of it that short `kept` (fetch_again says what happens when it is gone). alone: the clip by itself,
+    for a short made before shorts had footage. Otherwise the stream around the clip is fetched and the
+    clip found in it; a clip with Twitch's subtitles is refused, as ever (decision 0009)."""
+    url = f"https://clips.twitch.tv/{slug}"
+    if alone:
+        return download(url, slug), None
+    if place:
+        return fetch_again(url, slug, place, kept, whole)
+    clip = download(url, slug)
+    try:
+        if camfind.has_live_captions(clip):
+            raise SkipClip("it has Twitch's subtitles in it")
+    except BaseException:
+        remove(clip)
+        raise
+    try:
+        details = details if details is not None else clip_details(slug)
+    except Exception as e:
+        log(f"  only the clip: Twitch could not be asked where it is in the stream ({str(e)[-200:]})")
+        return clip, None
+    video, end = (details.get("video") or {}).get("id"), details.get("videoOffsetSeconds")
+    if not video or end is None:
+        log("  only the clip: its stream was not saved on Twitch")
+        return clip, None
+    length = probe(clip)[2]
+    a = max(0.0, float(end) - length - FOOTAGE_BEFORE - FOOTAGE_SLACK)
+    try:
+        stream = download_stream(video, a, float(end) + FOOTAGE_AFTER + FOOTAGE_SLACK, slug)
+    except Exception as e:
+        log(f"  only the clip: the stream around it could not be fetched ({str(e)[-200:]})")
+        return clip, None
+    try:
+        got = probe(stream)[2]
+        heard, clip_heard = decode_audio(stream), decode_audio(clip)
+        at, likeness = find_in(heard, clip_heard)
+        there = heard[int(at * 16000):int(at * 16000) + len(clip_heard)]
+        if longest_silence(there) >= max(MUTED_LEAST, longest_silence(clip_heard) + 1.0):
+            log("  only the clip: Twitch muted part of it in the stream")  # half of it muted still sounded alike
+            remove(stream)
+            return clip, None
+        if likeness < FOOTAGE_MATCH or got > MAX_CLIP_SECONDS:
+            log(f"  only the clip: it could not be found in the stream around it (likeness {likeness:.2f})")
+            remove(stream)
+            return clip, None
+    except Exception as e:  # the clip alone is better than no short
+        log(f"  only the clip: it could not be looked for in the stream around it ({e.__class__.__name__}: {str(e)[-200:]})")
+        remove(stream)
+        return clip, None
+    remove(clip)
+    place = {"video": str(video), "a": round(a, 3), "b": round(a + got, 3),
+             "cs": round(at, 3), "ce": round(min(got, at + length), 3)}
+    log(f"  footage: {place['cs']:.1f} s of the stream before the clip and {got - place['ce']:.1f} s after it"
+        f" (likeness {likeness:.2f})")
+    return stream, place
 
 
 # ---------------------------------------------------------------- captions
@@ -663,13 +1017,18 @@ TRIM_MAX_SECONDS = 5.0  # never cut more than this
 MIN_LEFT = 10          # and always leave at least this much
 
 
-def motion_profile(video):
-    """How much the whole picture (game and cam) changes, every STEP seconds."""
+def motion_profile(video, window=None):
+    """How much the whole picture (game and cam) changes, every STEP seconds; with `window` (start, end),
+    measured only there and 0 before it, so the k-th value is still at k * STEP seconds."""
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 60
     every = max(1, round(fps * STEP))
-    out, prev, i = [], None, 0
-    while cap.grab():
+    out, prev, i, last = [], None, 0, None
+    if window:
+        skip = int(window[0] / STEP)
+        out, i, last = [0.0] * skip, skip * every, window[1] * fps
+        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+    while (last is None or i <= last) and cap.grab():
         if i % every == 0:
             ok, fr = cap.retrieve()
             if not ok:
@@ -707,6 +1066,94 @@ def plan_trim(audio, words, motion, duration, most=TRIM_MAX_SECONDS):
     if start < TRIM_MIN:
         return 0.0, duration
     return round(start, 2), duration
+
+
+CONTEXT_GAP = 1.5         # seconds with nothing said that end the aftermath. Chat about something else
+                          # after a reaction came 1.8 s after it (2026-12-22)
+CONTEXT_GAP_BEFORE = 2.5  # and that start the lead-up: longer, as the person wants every short to make sense
+                          # to a viewer who wasn't there (2026-12-22), and a setup has its pauses. Talk that
+                          # ends this close before the clip leads into it too (a setup, then quiet action)
+CONTEXT_LEAD = 0.4  # kept before the first word of the lead-up, and after the last of the aftermath
+SPAN_MOST = 90.0    # the most a short keeps: "drag it to like 60 seconds or a minute 30" (the person, 2026-12-22).
+                    # Talk that never stops could otherwise bring 40 s of lead-up to a 60 s clip (seen 2026-12-22)
+
+
+def speech_parts(audio):
+    """(start, end) seconds where someone talks in 16 kHz sound, by the speech detector speech-to-text uses.
+    Not the words' own times: speech-to-text stretches a word over the pause after it ("damn" lasting 2.4 s,
+    2026-12-22), so the pauses between sentences vanish from them."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    options = VadOptions(min_silence_duration_ms=300, speech_pad_ms=100)
+    return [(p["start"] / 16000, p["end"] / 16000) for p in get_speech_timestamps(audio, options)]
+
+
+def plan_span(audio, speech, motion, duration, clip, most=TRIM_MAX_SECONDS, trim=True):
+    """(start, end) of the footage a short keeps (fetch_clip): all of the clip, then the stream before it
+    while what is said runs on into the clip or ends just before it (its setup), back to the first
+    CONTEXT_GAP_BEFORE with nothing said, and after it while it carries on, up to the first CONTEXT_GAP with
+    nothing said, so a quiet stretch never comes along. A loud sound (a laugh, a
+    shout) right before or after the talk comes along with it, but never links two stretches of talk: in a
+    game, explosions between sentences would carry chat about something else along (found 2026-12-22). With
+    nothing running into the clip, its own dull start is trimmed as plan_trim does (`trim`).
+    speech: (start, end) of all the talking (speech_parts; the game's voices too), in footage seconds.
+    clip: (start, end) of the clip in it."""
+    cs, ce = clip
+    n = int(np.ceil(duration / STEP))
+    talking = np.zeros(n, bool)
+    for a, b in speech:
+        talking[max(0, int(a / STEP)):min(n, int(np.ceil(b / STEP)))] = True
+    loud = np.zeros(n, bool)
+    win = int(16000 * STEP)
+    if audio.size >= win:  # a laugh, a shout, a crash: louder than the stream usually is
+        db = np.array([20 * np.log10(np.sqrt(np.mean(audio[k * win:(k + 1) * win] ** 2)) + 1e-9)
+                       if k * win < audio.size else -120.0 for k in range(n)])
+        loud = (db > np.median(db) + 6) & (db > -40)
+    busy = talking | loud
+    gap, gap_before = int(round(CONTEXT_GAP / STEP)), int(round(CONTEXT_GAP_BEFORE / STEP))
+
+    def reach(k, way, stop, gap):
+        """From busy step k going `way` (-1 or 1): the last step of talk linked to it by gaps shorter than
+        `gap`, then on through a loud sound right after that, never past `stop`."""
+        inside = lambda j: 0 <= j < n and (j >= stop if way < 0 else j <= stop)  # noqa: E731
+        while inside(k + way) and loud[k + way] and not talking[k]:  # a sound into the talk
+            k += way
+        last, quiet = k, 0
+        j = k + way
+        while inside(j):
+            if talking[j]:
+                last, quiet = j, 0
+            else:
+                quiet += 1
+                if quiet >= gap:
+                    break
+            j += way
+        while inside(last + way) and loud[last + way]:  # a laugh or a shout as it ends
+            last += way
+        return last
+
+    first_in, last_in = int(cs / STEP), min(n, int(np.ceil(ce / STEP))) - 1
+    start, end = cs, ce
+    setup = [k for k in range(max(0, first_in - gap_before), min(n, first_in + 1)) if talking[k]]
+    opening = [k for k in range(first_in, min(n, first_in + gap_before)) if busy[k]]
+    if setup or opening:  # talk running into the clip, or ending just before it
+        k = reach(setup[-1] if setup else opening[0], -1, int(max(0.0, cs - FOOTAGE_BEFORE) / STEP), gap_before)
+        start = min(cs, max(0.0, cs - FOOTAGE_BEFORE, k * STEP - CONTEXT_LEAD))
+    closing = [k for k in range(last_in, max(-1, last_in - gap), -1) if busy[k]]
+    if closing:
+        k = reach(closing[0], 1, int(min(duration, ce + FOOTAGE_AFTER) / STEP) - 1, gap)
+        end = max(ce, min(duration, ce + FOOTAGE_AFTER, (k + 1) * STEP + CONTEXT_LEAD))
+    if start < min(cs, end - SPAN_MOST):  # too long: the lead-up gives way, from a sentence's start
+        starts = [a for a, _ in speech if end - SPAN_MOST <= a - CONTEXT_LEAD < cs]
+        start = min(starts) - CONTEXT_LEAD if starts else cs
+    if start >= cs - STEP and trim:  # no lead-up: the clip's own start, trimmed as ever
+        start = cs
+        inside = [{"start": a - cs, "end": b - cs} for a, b in speech if b > cs]
+        cut, _ = plan_trim(audio[int(cs * 16000):int(ce * 16000)], inside, (motion or [])[int(cs / STEP):],
+                           ce - cs, most)
+        start = cs + cut
+    elif start >= cs - STEP:
+        start = cs
+    return round(start, 3), round(end, 3)
 
 
 def clean_word(raw):
@@ -1214,16 +1661,9 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
             sound += ["-af", LEVEL_AUDIO]
     common = ["-filter_complex", graph, "-map", "[v]"] + sound + [
         "-r", "60", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
-    encoders = [
-        ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
-         "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
-        ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
-    ]
-    if not has_nvidia():
-        encoders = encoders[1:]
     tmp = out_file + ".part.mp4"
     last = None
-    for enc in encoders:
+    for enc in encoders():
         try:
             run([tool("ffmpeg"), "-v", "error", "-y"] + inputs + common + enc + [tmp], cwd=WORK)
             os.replace(tmp, out_file)
@@ -1238,6 +1678,17 @@ def render(src, ass_file, cam, out_file, start=0.0, end=None, level=False, plan=
 def has_nvidia():
     """Whether NVENC is worth a try: always on Windows (the gaming PC), elsewhere only with NVIDIA's driver."""
     return WINDOWS or os.path.exists("/dev/nvidiactl")
+
+
+def encoders():
+    """FFmpeg's picture settings to try in turn, for a short or a video: the graphics card first where
+    there is one, then the processor."""
+    both = [
+        ["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+         "-maxrate", "25M", "-bufsize", "50M", "-profile:v", "high", "-g", "120"],
+        ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high", "-g", "120"],
+    ]
+    return both if has_nvidia() else both[1:]
 
 
 def sound_track(src, start, end):
@@ -1306,9 +1757,10 @@ def sound_plan(even):
 
 
 def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level=True, hook_at=None, tune=None,
-                  still=None):
+                  still=None, hook_from=0.0):
     """Plan the opening, zooms, pauses cut and sound. words: the captions' words, timed from the kept
-    part's start. tune: My style's numbers. still: (16 kHz sound, motion_profile) of the whole clip, to
+    part's start. hook_from: the automatic teaser comes from here on (the clip itself, in a short with a
+    lead-up from the stream: the clip is where the moment is). tune: My style's numbers. still: (16 kHz sound, motion_profile) of the whole clip, to
     shorten still, quiet stretches when the style asks. Returns the plan render() follows, the captions
     on the short's own timeline, and its length."""
     tune = tune or style.engine()
@@ -1330,7 +1782,8 @@ def plan_emphasis(src, start, end, words, cam, face, hook=True, zoom=True, level
         if length + stop - teaser[0] > MAX_CLIP_SECONDS or teaser[0] < 0.5:
             raise ValueError("There isn't room for a teaser on this short.")
     else:
-        teaser = emphasis.pick_hook(found, words, length, seconds) if hook and tune["hook"] else None
+        teaser = (emphasis.pick_hook([m for m in found if m[0] >= hook_from], words, length, seconds)
+                  if hook and tune["hook"] else None)
     if teaser and length + teaser[1] - teaser[0] > MAX_CLIP_SECONDS:
         teaser = None  # keep the payoff, even at the length limit
     in_src = [dict(w, start=w["start"] + start, end=w["end"] + start) for w in words]
@@ -1379,13 +1832,14 @@ GAME_VOICES_KEPT = ("Game voices: NOT left out. This computer could not read the
                     "so the captions may have the game's lines in them.")
 
 
-def without_game_voices(video, words, notes=None):
+def without_game_voices(video, words, notes=None, window=None):
     """Captions carry only the person and people in their Discord or game chat (decision 0010).
-    Returns (people's words, the game's words). Without a reader, `notes` gets a line for the .txt."""
+    Returns (people's words, the game's words). Without a reader, `notes` gets a line for the .txt.
+    window: (start, end) seconds of the video the words are from, so only that part is read."""
     if not words:
         return words, []
     try:
-        screen = gametext.read_screen_text(video)
+        screen = gametext.read_screen_text(video, window=window) if window else gametext.read_screen_text(video)
     except Exception as e:  # without the reader, caption everything and say so
         if WINDOWS:
             log(f"  could not read the game's subtitles ({e.__class__.__name__}): game voices not left out")
@@ -1428,27 +1882,54 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
     width, height, duration = probe(src)
     if height > width:
         raise SkipClip("it's a vertical (portrait) copy. Use the normal wide clip, or paste the clip's link")
-    if camfind.has_live_captions(src):
+    place = footage_of(info)
+    if not place and camfind.has_live_captions(src):  # a clip in its footage was checked by itself (fetch_clip)
         raise SkipClip("it has Twitch's subtitles in it")
-    found = camfind.find_cam(src)
+    audio = decode_audio(src)
+    window = None
+    if place:
+        # More of the stream than the clip: what to keep is decided first, from the sound alone, and the
+        # heavy work (the cam, both listens, the game's subtitles) then looks at that part only. On the
+        # whole stream it took 2.5 times as long, and the cam was looked for in the minute before the clip.
+        cs, ce = place["cs"], place["ce"]
+        try:
+            speech = speech_parts(audio)
+        except Exception as e:
+            log(f"  could not find the talking by sound ({e.__class__.__name__}): the clip only, no lead-up or after")
+            speech = []
+        clip_motion = motion_profile(src, (cs, ce)) if trim else None
+        start, end = plan_span(audio, speech, clip_motion, duration, (cs, ce), tune["trim_max"], trim)
+        if place["gone"]:  # around the clip there is only a still picture
+            start, end = max(start, cs), min(end, ce)
+        window = (start, end)
+        trimmed = max(0.0, start - cs)
+        log(f"  kept: {max(0.0, cs - start):.1f} s of the stream before the clip, {end - ce:.1f} s after it"
+            + (f", {trimmed:.1f} s off the clip's start" if trimmed else ""))
+    found = camfind.find_cam(src, window=window) if window else camfind.find_cam(src)
     cam = found["crop"]
     log(f"  cam: {'face at %s, crop %s' % (tuple(int(v) for v in found['face']), cam) if cam else 'no face found, blurred-background layout'}")
-    audio = decode_audio(src)
     # The .txt records the opening that was asked for: a light pass leaves it out only for now.
     wanted_hook = hook
+    a = window[0] if window else 0.0
+    sound = audio[int(a * 16000):int(window[1] * 16000)] if window else audio
     if quick:
         hook = zoom = level = False
-        heard = transcribe(src, audio, model_name=WHISPER_MODEL, quick=True, language=tune["language"])
+        heard = transcribe(src, sound, model_name=WHISPER_MODEL, quick=True, language=tune["language"])
     else:
-        heard = transcribe(src, audio, language=tune["language"])
+        heard = transcribe(src, sound, language=tune["language"])
+    if a:
+        heard = [dict(w, start=w["start"] + a, end=w["end"] + a) for w in heard]
     notes = []
-    words, game_words = without_game_voices(src, heard, notes)
+    words, game_words = (without_game_voices(src, heard, notes, window=window) if window
+                         else without_game_voices(src, heard, notes))
     log(f"  captions: {len(words)} words" + (f", {len(game_words)} of the game's left out" if game_words else ""))
     # The game talking still counts as something happening, so the trim looks at everything heard.
-    motion = motion_profile(src) if trim else None
-    start, end = plan_trim(audio, heard, motion, duration, tune["trim_max"]) if trim else (0.0, duration)
-    if start > 0 or end < duration:
-        log(f"  trimmed: {start:.1f} s off the start, {max(0.0, duration - end):.1f} s off the end")
+    motion = (motion_profile(src, window) if window else motion_profile(src)) if trim else None
+    if not place:
+        start, end = plan_trim(audio, heard, motion, duration, tune["trim_max"]) if trim else (0.0, duration)
+        trimmed = start
+        if start > 0 or end < duration:
+            log(f"  trimmed: {start:.1f} s off the start, {max(0.0, duration - end):.1f} s off the end")
     # Captions follow the cut: times from the start of the short, words outside it dropped.
     kept = [dict(w, start=w["start"] - start, end=min(w["end"], end) - start)
             for w in words if w["end"] > start + 0.05 and w["start"] < end - 0.05]
@@ -1456,7 +1937,8 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         w["start"] = max(0.0, w["start"])
     try:
         plan, shown, total = plan_emphasis(src, start, end, kept, cam, found.get("face"),
-                                            hook, zoom, level, hook_at, tune, (audio, motion) if trim else None)
+                                            hook, zoom, level, hook_at, tune, (audio, motion) if trim else None,
+                                            max(0.0, place["cs"] - start) if place else 0.0)
         if plan["teaser"]:
             log(f"  hook: {plan['teaser'][0]:.1f}-{plan['teaser'][1]:.1f} s shown first")
         if plan["emphasis"]:
@@ -1498,7 +1980,10 @@ def make_short(src, title=None, info=None, out_dir=None, trim=True, hook=True, z
         lines.append(f"Source file: {info['source']}")
     if "from" in info:
         lines.append(f"Moment: {info['from']:.1f} s to {info['to']:.1f} s")
-    cut = [f"{start:.1f} s off the start" if start > 0 else "", f"{duration - end:.1f} s off the end" if end < duration else ""]
+    if place:
+        lines.append(f"Footage: {footage_text(place, (start, end))}")
+    cut = [f"{trimmed:.1f} s off the start" if trimmed > 0 else "",
+           f"{duration - end:.1f} s off the end" if end < duration and not place else ""]
     cut = " and ".join(c for c in cut if c)
     if not trim:
         lines.append("Trimmed: off (the whole clip is kept).")
@@ -1650,6 +2135,18 @@ def take_lock():
     return True
 
 
+def clear_old_work(hours=24):
+    """Stretches of a stream (about 100 MB each) left by a short that was cut off, a day or more ago."""
+    for name in os.listdir(WORK) if os.path.isdir(WORK) else []:
+        path = os.path.join(WORK, name)
+        if re.search(r"\.(?:stream|held)\.\d+\.", name):
+            try:
+                if time.time() - os.path.getmtime(path) > hours * 3600:
+                    os.remove(path)
+            except OSError:
+                pass
+
+
 def last_check(text):
     """One plain line about the last check, which the app shows."""
     os.makedirs(STATE, exist_ok=True)
@@ -1668,6 +2165,7 @@ def watch_once(days=7, quiet=False, ask=False):
             log("another check is still running; skipped")
         return
     try:
+        clear_old_work()
         if not SERVER:
             import serverlink
             if serverlink.on_server(quiet, ask) == "server":
@@ -1712,12 +2210,17 @@ def watch_once(days=7, quiet=False, ask=False):
                 return True
 
         todo = [c for c in clips if wanted(c, load_seen())]
+        # A clip made a moment ago waits for the stream after it to be on Twitch (FOOTAGE_WAIT).
+        fresh = [c for c in todo if 0 <= time.time() - (c.get("ts") or 0) < FOOTAGE_WAIT]  # not by a slow clock
+        todo = [c for c in todo if c not in fresh]
         if todo or not quiet:
-            log(f"{len(clips)} clips in the last {days} days, {len(todo)} to make")
+            log(f"{len(clips)} clips in the last {days} days, {len(todo)} to make"
+                + (f", {len(fresh)} made just now that wait for the stream after them" if fresh else ""))
         while_live = " (you were live: lowest priority)" if stream == "live" else ""
         if not todo:
-            last_check("no new clips" + (" (you're live: checking every minute)" if stream == "live" else ""))
-            return
+            last_check(("a new clip waits a minute for the stream after it" if fresh else "no new clips")
+                       + (" (you're live: checking every minute)" if stream == "live" else ""))
+            return bool(fresh)
         made = skipped = failed = 0
         titles = collections.Counter(c["title"].strip() for c in clips)
         try:
@@ -1753,7 +2256,9 @@ def watch_once(days=7, quiet=False, ask=False):
                 title = c["title"] if clip_is_named(c["title"], titles, stream_title) else None
                 log(f"making: {c['title']!r} ({c['slug']})")
                 making({"key": c["slug"], "title": c["title"], "since": dt.datetime.now().isoformat(timespec="seconds")})
-                src = download(c["url"], c["slug"])
+                src, place = fetch_clip(c["slug"], details)
+                if place:
+                    info["footage"] = footage_text(place)
                 try:
                     light = not SERVER and compare.light(STATE, now)
                     out = make_short(src, title, info, **({"quick": True} if light else {}))
@@ -1777,6 +2282,7 @@ def watch_once(days=7, quiet=False, ask=False):
         parts += [f"{skipped} skipped (Twitch's subtitles)"] if skipped else []
         parts += [f"{failed} failed"] if failed else []
         last_check(", ".join(parts) + while_live)
+        return bool(fresh)
     finally:
         making()
         try:
@@ -1796,14 +2302,41 @@ def switched_off():
     return p.returncode == 0 and '"Disabled"' in p.stdout
 
 
+def videos_from_now_on():
+    """At the watcher's start, also while live: which streams get a video by themselves (videos.begin)."""
+    if SERVER:
+        return
+    try:
+        import videos
+        videos.begin()
+    except Exception as e:  # the shorts never wait on it
+        log(f"the streams' videos could not be looked at: {e}")
+
+
+def videos_after_stream():
+    """Offline, with the new shorts made: the video of a stream that ended (videos.after_stream). "live" when
+    the person went live meanwhile, so the minute checks start again."""
+    if SERVER:
+        return None
+    try:
+        import videos
+        return videos.after_stream()
+    except Exception as e:  # the shorts never wait on it
+        log(f"the stream's video could not be looked at: {e}")
+        return None
+
+
 def watch(days=7, sleep=time.sleep):
     """What the scheduled run does every 15 minutes: one check, then, while live, another every
     minute until the stream ends, so a clip made on stream is a short within a few minutes. Only one
-    of these runs at a time (the task starts no second copy while one is running)."""
-    first, failed = True, False
+    of these runs at a time (the task starts no second copy while one is running). A clip made in the last
+    minute of a stream was too new for the last check: up to two more follow, a minute apart, for it."""
+    first, failed, more = True, False, 2
+    videos_from_now_on()
     while True:
+        waits = False
         try:
-            watch_once(days, quiet=not first)
+            waits = watch_once(days, quiet=not first)
             failed = False
         except Exception as e:
             log(f"check failed: {e}")
@@ -1812,12 +2345,16 @@ def watch(days=7, sleep=time.sleep):
             live = is_live()
         except Exception:
             live = False  # can't tell: the next scheduled run, at most 15 minutes away, tries again
-        if not live:
-            return not failed
+        if not live and not (waits and more):
+            if videos_after_stream() != "live":
+                return not failed
+            live = True
         if switched_off():
             log("watcher switched off: no more checks every minute")
             return not failed
-        if first:
+        if not live:
+            more -= 1
+        elif first:
             log("live: checking for new clips every minute until the stream ends")
         first = False
         sleep(LIVE_EVERY)
@@ -1833,7 +2370,9 @@ def cut_segment(video, start, end):
     return out
 
 
-def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, **extras):
+def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, footage=None, alone=False, **extras):
+    """footage: a remade short's Footage line, to make it from the same stretch of the stream; alone: make
+    it from the clip by itself, as a short made before shorts had footage was."""
     out_dir = out_dir or OUT_DIR
     if start is not None or end is not None:
         # A moment from a long video, picked by hand or by an agent: cut it out, make it as it is.
@@ -1862,10 +2401,14 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, 
         # or make it again later. A failure is marked as one, so the watcher retries it.
         real = os.path.normcase(os.path.abspath(out_dir)) == os.path.normcase(os.path.abspath(OUT_DIR))
         now = lambda: dt.datetime.now().isoformat(timespec="seconds")  # noqa: E731
+        had = load_seen().get(slug) or {}
         if real:
             mark_seen(slug, {"making": True, "at": now(), "by": "make"})
+        before = {"footage": footage}
         try:
-            src = download(target, slug)
+            src, place = fetch_clip(slug, details, footage_of(before), alone, footage_kept(before), shows_around(before))
+            if place:
+                info["footage"] = footage_text(place)
             try:
                 out = make_short(src, title, info, out_dir, trim, **extras)
             finally:
@@ -1875,8 +2418,8 @@ def make_one(target, title=None, out_dir=None, trim=True, start=None, end=None, 
                 mark_seen(slug, {"skipped": str(e), "at": now(), "by": "make"})
             raise
         except Exception as e:
-            if real:
-                mark_seen(slug, {"failed": str(e)[:500], "tries": 0, "at": now(), "by": "make"})
+            if real:  # a remake that failed leaves the short there was, and no reason for the watcher to make another
+                mark_seen(slug, had if had.get("done") else {"failed": str(e)[:500], "tries": 0, "at": now(), "by": "make"})
             raise
         if real:
             mark_seen(slug, {"done": out, "at": now(), "by": "make"})
@@ -1928,10 +2471,14 @@ def short_files(target, folder=None):
 
 
 def source_of(info, out=None):
-    """The clip or moment a short was made from, as a file in WORK (the caller removes it)."""
+    """The clip or moment a short was made from, as a file in WORK (the caller removes it). info's
+    Footage line says so when only the clip was left of its stream."""
     slug = clip_slug(info.get("url", ""))
     if slug:
-        src = download(f"https://clips.twitch.tv/{slug}", slug)
+        place, kept = footage_of(info), footage_kept(info)
+        src, got = fetch_clip(slug, place=place, alone=not place, kept=kept)
+        if got and got.get("gone"):  # what is made from it knows, and says so
+            info["footage"] = footage_text(got, kept)
     elif info.get("source") and os.path.isfile(info["source"]):
         m = re.match(r"([\d.]+) s to ([\d.]+) s", info.get("moment", ""))
         if m:
@@ -1948,9 +2495,10 @@ def source_of(info, out=None):
     return src
 
 
-def plan_pieces(plan, duration):
+def plan_pieces(plan, duration, whole=None):
     """The parts of the clip in the order they are shown: the hook, then what is kept. Checked, so a
-    plan that would make something broken is refused before anything is made."""
+    plan that would make something broken is refused before anything is made. whole: what a plan with
+    no `keep` keeps; for a short from the stream around its clip, what the first cut kept."""
     def piece(p, what):
         try:
             a, b = float(p[0]), float(p[1])
@@ -1960,7 +2508,7 @@ def plan_pieces(plan, duration):
         if b - a < PIECE_MIN:
             raise ValueError(f"{what} is too short or outside the clip ({p[0]}-{p[1]} s of {duration:.1f} s)")
         return [round(a, 3), round(b, 3)]
-    keep = [piece(p, "a kept part") for p in (plan.get("keep") or [[0, duration]])]
+    keep = [piece(p, "a kept part") for p in (plan.get("keep") or [list(whole or (0, duration))])]
     for x, y in zip(keep, keep[1:]):
         if y[0] < x[1] - 0.01:
             raise ValueError("the kept parts must be in order and must not overlap")
@@ -2030,9 +2578,15 @@ def plan_words(plan):
     return words
 
 
-def caption_words(src, language="en"):
-    """The words the program captions: everything heard, less what the game says (decision 0010)."""
-    return without_game_voices(src, transcribe(src, language=language))[0]
+def caption_words(src, language="en", window=None):
+    """The words the program captions: everything heard, less what the game says (decision 0010).
+    window: (start, end) seconds of src, so a long stretch of stream is heard only where it is used."""
+    if not window:
+        return without_game_voices(src, transcribe(src, language=language))[0]
+    a, b = window
+    heard = transcribe(src, decode_audio(src)[int(a * 16000):int(b * 16000)], language=language)
+    heard = [dict(w, start=w["start"] + a, end=w["end"] + a) for w in heard]
+    return without_game_voices(src, heard, window=window)[0]
 
 
 def write_words(video, out_path):
@@ -2263,19 +2817,32 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     width, height, duration = probe(src)
     if height > width:
         raise SkipClip("it's a vertical (portrait) copy")
-    if camfind.has_live_captions(src):
+    # Stream around a clip was let in only after the clip itself showed no Twitch subtitles.
+    if not footage_of(info) and camfind.has_live_captions(src):
         raise SkipClip("it has Twitch's subtitles in it")
-    pieces = plan_pieces(plan, duration)
+    # Without `keep`, a version of a short from the stream keeps what the first cut kept, not all of it.
+    pieces = plan_pieces(plan, duration, footage_whole(info))
+    place = footage_of(info)
+    if place and place["gone"] and any(a < place["cs"] - 0.5 or b > place["ce"] + 0.5 for a, b in pieces):
+        raise ValueError(f"The stream around this clip is gone from Twitch or muted now. Only {place['cs']:.1f}-"
+                         f"{place['ce']:.1f} s of the source is left and the rest is a still picture with no sound, "
+                         "so `keep` and `hook` must be inside that.")
     title = plan_title(plan, info)
     # A new version keeps the style its short was made with; the plan's own choices win over it.
     revision, values = style.of_short(info)
     tune = style.engine(values)
     font = plan.get("caption_font") or caption_font(info)
     chosen = plan_look(plan, info, made_from)
-    found = camfind.find_cam(src)
+    # From the stream around a clip: the cam where this version's parts are, not a minute before them.
+    shown_part = (min(a for a, _ in pieces), max(b for _, b in pieces)) if footage_of(info) else None
+    found = camfind.find_cam(src, window=shown_part) if shown_part else camfind.find_cam(src)
     cam, face = found["crop"], found.get("face")
     log(f"  cam: {'crop %s' % (cam,) if cam else 'no face found, blurred-background layout'}")
-    words = plan_words(plan) if plan.get("words") is not None else caption_words(src, tune["language"])
+    if plan.get("words") is not None:
+        words = plan_words(plan)
+    else:
+        words = (caption_words(src, tune["language"], window=shown_part) if shown_part
+                 else caption_words(src, tune["language"]))
     shown = words_through(words, pieces)
     total = sum(b - a for a, b in pieces)
     log(f"  captions: version {version}{label} of {len(pieces)} part{'s' if len(pieces) != 1 else ''}, "
@@ -2284,7 +2851,9 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
     moments = plan_emphasis_list(plan, duration)
     if moments is None:
         try:
-            moments = [(a, b, kind) for a, b, _, kind in find_emphasis(src, 0.0, duration, words, cam, tune)] if face else []
+            a0, b0 = shown_part or (0.0, duration)
+            near = [dict(w, start=w["start"] - a0, end=w["end"] - a0) for w in words if a0 <= w["start"] < b0]
+            moments = [(a, b, kind) for a, b, _, kind in find_emphasis(src, a0, b0, near, cam, tune)] if face else []
         except Exception as e:  # a version without them is better than none
             log(f"  could not look for big moments ({e.__class__.__name__}: {e})")
             moments = []
@@ -2328,6 +2897,10 @@ def make_version(src, plan, info, made_from, version, label="", out_dir=None):
             lines.append(f"Source file: {info['source']}")
         if info.get("moment"):
             lines.append(f"Moment: {info['moment']}")
+        place = footage_of(info)
+        if place:  # the next version is made from the same stretch of the stream
+            # with what this version keeps, so its own re-edit starts from it as from a first cut
+            lines.append(f"Footage: {footage_text(place, (min(a for a, _ in kept), max(b for _, b in kept)))}")
         lines += [
             "Trimmed: off (this version keeps the parts its edit plan chose).",
             f"Version: {version} {label}".rstrip(), f"Caption font: {font}", f"Look: {look_text(chosen)}",
@@ -2376,7 +2949,7 @@ def make_version_of(target, plan_path, version, label="", out_dir=None):
     info = read_txt(txt)
     with open(plan_path, encoding="utf-8") as f:
         plan = json.load(f)
-    plan_pieces(plan, MAX_CLIP_SECONDS)  # a plan with a mistake in it is refused before any download
+    plan_pieces(plan, MAX_CLIP_SECONDS, footage_whole(info))  # a plan with a mistake in it is refused before any download
     check_plan(plan, info, version, label)
     src = source_of(info)
     try:
@@ -2436,6 +3009,9 @@ def main():
     m.add_argument("--offline-only", action="store_true", help="refuse while live (a preview of My style)")
     m.add_argument("--look", help='the title look and colours, as "Slam, purple-gold"; picked for the clip if left out')
     m.add_argument("--no-trim", action="store_true", help="keep the whole clip")
+    where = m.add_mutually_exclusive_group()
+    where.add_argument("--footage", help='a remade short\'s "Footage:" line: make it from that same stretch of the stream')
+    where.add_argument("--clip-only", action="store_true", help="make it from the Twitch clip alone, not the stream around it")
     opening = m.add_mutually_exclusive_group()
     opening.add_argument("--hook-at", type=float, help="start a teaser here in the source, in seconds")
     opening.add_argument("--no-hook", action="store_true", help="don't show the strongest moment first")
@@ -2475,6 +3051,11 @@ def main():
     if sys.argv[1:2] == ["server"]:
         import server
         sys.exit(server.cli(sys.argv[2:]))
+    sub.add_parser("video", help="a stream's best moments as one video: video list | make <broadcast> --out <folder>",
+                   add_help=False)
+    if sys.argv[1:2] == ["video"]:
+        import videos
+        sys.exit(videos.cli(sys.argv[2:]))
     a = ap.parse_args()
     if a.cmd == "watch":
         if a.once:
@@ -2535,7 +3116,8 @@ def main():
                 off["hook_at"] = a.hook_at
             if a.my_style is not None:
                 off["made_with"] = style.of_short({"my_style": a.my_style})
-            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, font=a.caption_font, look=parse_look(a.look), **off)
+            out = make_one(a.target, a.title, a.out, not a.no_trim, a.start, a.end, a.footage, a.clip_only,
+                           font=a.caption_font, look=parse_look(a.look), **off)
         except SkipClip as e:
             log(f"  skipped: {e}")
             sys.exit(3)

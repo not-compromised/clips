@@ -101,26 +101,35 @@ def proxy(s, src, crop, directory):
     temp.replace(directory / "source.mp4")
 
 
-def analyze(s, src, info, directory, names_path):
+def analyze(s, src, info, directory, names_path, live=lambda: None):
+    """live: asks Twitch before each long step, and raises once the person is live."""
     from faster_whisper.vad import get_speech_timestamps
 
     width, height, duration = s.probe(src)
     if height > width or not s.FINAL_MIN <= duration <= s.MAX_CLIP_SECONDS + 0.05:
         raise ValueError("Choose a horizontal source between 5 and 180 seconds.")
-    if s.camfind.has_live_captions(src):
+    if not s.footage_of(info) and s.camfind.has_live_captions(src):  # as in make_short: the clip was checked by itself
         raise s.SkipClip("it has Twitch's subtitles in it")
     duration = min(180, round(duration, 3))
     start = float(info.get("timeline", "0 0").split()[0])
     if not 0 <= start <= duration - s.FINAL_MIN:
         start = 0
+    kept = s.footage_whole(info)  # a short from the stream around its clip ends where its first cut ended
+    if kept and s.footage_of(info)["gone"]:
+        start = max(start, kept[0])
+    if kept and start + s.FINAL_MIN <= kept[1] < duration:
+        duration = round(kept[1], 3)
     warnings = []
     audit = {"warnings": warnings}
     audio = s.decode_audio(src)
     s.log("  captions: checking both listens")
     tune = s.style.engine(s.style.of_short(info)[1])
-    heard = s.transcribe(src, audio, audit=audit, names_path=names_path, language=tune["language"])
+    heard = s.transcribe(src, audio[: int(duration * 16000)], audit=audit, names_path=names_path, language=tune["language"])
+    heard = [dict(w, end=min(w["end"], duration)) for w in heard if w["start"] < duration - 0.05]
+    audit["other"] = [w for w in audit.get("other", []) if w["start"] < duration - 0.05]
+    live()
     try:
-        screen = s.gametext.read_screen_text(src, require_engine=True) if heard else []
+        screen = s.gametext.read_screen_text(src, require_engine=True, window=(0, duration)) if heard else []
         words, game = s.gametext.drop_game_lines(heard, screen)
     except Exception:
         words, game = heard, []
@@ -134,14 +143,17 @@ def analyze(s, src, info, directory, names_path):
     except Exception:
         speech = []
         warnings.append("Could not check for missing speech.")
+    speech = [(a, min(b, duration)) for a, b in speech if a < duration]
     names = (s.caption_names(names_path) or "").split(", ")
     rows = editor.caption_review(words, audit.get("other", []), speech, game, names)
     for row in rows:
         if row["raw"] and row["end"] <= row["start"]:
             row["end"] = min(duration, round(row["start"] + 0.12, 3))
-    found = s.camfind.find_cam(src)
+    # From the stream around a clip: the cam where the cut is, not a minute before it.
+    found = s.camfind.find_cam(src, window=(start, duration)) if kept else s.camfind.find_cam(src)
     crop = found["crop"] if found.get("face") else None
     moments = []
+    live()
     if crop:
         try:
             moments = [
@@ -153,6 +165,7 @@ def analyze(s, src, info, directory, names_path):
             warnings.append("Could not check all automatic zooms.")
     else:
         warnings.append("No face found. Keeping the full picture without zooms.")
+    live()
     proxy(s, src, crop, directory)
     pauses = editor.inspect_picture(directory / "source.mp4", heard, audio, moments, bool(crop), start, duration)
     result = editor.suggestions(words, moments, start, duration)
@@ -198,6 +211,13 @@ def save_preview(s, directory, video, options, seconds):
     return result
 
 
+def stop_if_live(s):
+    """Between the steps of a look that began offline. A check Twitch doesn't answer only lowers its priority,
+    so a hiccup doesn't cost what is done."""
+    if s.match_priority_to_stream() == "live":
+        raise ValueError("Try again when Twitch confirms you are offline.")
+
+
 def run(s, path, ident, request=None, trial=False):
     directory = folder(path)
     if ident != directory.name:
@@ -224,7 +244,7 @@ def run(s, path, ident, request=None, trial=False):
         else:
             start = time.monotonic()
             names = str(path.parent / "caption names.txt") if trial else s.CAPTION_NAMES
-            data = analyze(s, src, info, directory, names)
+            data = analyze(s, src, info, directory, names, **({} if trial else {"live": lambda: stop_if_live(s)}))
             data["fingerprint"] = fingerprint(src)
             data["seconds"] = round(time.monotonic() - start, 1)
             write(directory / "analysis.json", data)

@@ -2,6 +2,9 @@
 
     python tools/council/bridge.py <fixtures folder> [--port 8765] [--fonts <folder with selawk*.ttf>]
 
+It listens on this machine only, and works from another device when something private in front of it, such
+as Tailscale Serve, passes it on: videos and pictures come from the page's own address, under /media/.
+
 Serves clips/ui as it is, with one extra script that stands in for pywebview: every
 window.pywebview.api call is forwarded to app.Api() running in trial mode on the fixtures folder (the
 watcher, Twitch checks and T3 are off), and "pywebviewready" is fired once the page has loaded. Windows-
@@ -134,12 +137,9 @@ def ctl(name, body):
     return {"ok": True, "clipboard": CTL["clipboard"]}
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(app.VideoHandler):
     api = None
     fonts = None
-
-    def log_message(self, *args):
-        pass
 
     def send(self, data, kind, code=200):
         self.send_response(code)
@@ -169,6 +169,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.endswith((".js", ".css")) and os.path.isfile(os.path.join(UI, os.path.basename(path))):
             with open(os.path.join(UI, os.path.basename(path)), "rb") as f:
                 self.send(f.read(), "text/javascript" if path.endswith(".js") else "text/css")
+        elif path.startswith("/media/"):
+            self.path = self.path[len("/media"):]
+            super().do_GET()
         else:
             self.send(b"", "text/plain", 404)
 
@@ -186,7 +189,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send(b"", "text/plain", 404)
             return
-        self.send(json.dumps(result).encode(), "application/json")
+        text = json.dumps(result).replace(f"http://127.0.0.1:{app.VIDEO_PORT}/", "/media/")
+        self.send(text.encode(), "application/json")
 
 
 def main():
@@ -199,7 +203,7 @@ def main():
     Handler.api = app.Api()
     Handler.fonts = a.fonts
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"http://127.0.0.1:{a.port}/", flush=True)
+    print(f"http://127.0.0.1:{srv.server_address[1]}/", flush=True)
     srv.serve_forever()
 
 

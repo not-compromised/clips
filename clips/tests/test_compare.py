@@ -439,6 +439,8 @@ class Experiments(Stubbed):
 
     def test_a_look_that_began_offline_stops_when_the_stream_starts(self):
         # It asked Twitch and went on whatever the answer: reading the screen, the zooms and a video, into the stream.
+        from types import SimpleNamespace
+
         said, went_on = ["offline", "offline", "live"], []
         src = str(self.directory / "source.mp4")
         path = self.directory / "x.mp4"
@@ -450,7 +452,8 @@ class Experiments(Stubbed):
                   transcribe=lambda *a, **kw: [word(2, "One")])
         self.stub(shorts.camfind, has_live_captions=lambda p: False)
         self.stub(shorts.gametext, read_screen_text=lambda *a, **kw: went_on.append("screen") or [])
-        with patch.object(compare, "proxy", lambda *a: went_on.append("video")):
+        vad = {"faster_whisper": SimpleNamespace(), "faster_whisper.vad": SimpleNamespace(get_speech_timestamps=lambda a: [])}
+        with patch.dict(sys.modules, vad), patch.object(compare, "proxy", lambda *a: went_on.append("video")):
             with self.assertRaisesRegex(ValueError, "Try again when Twitch"):
                 compare.run(shorts, path, compare.folder(path).name)
         self.assertEqual((went_on, said, os.path.exists(src)), ([], [], False))

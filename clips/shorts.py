@@ -753,17 +753,17 @@ def fetch_clip(slug, details=None, place=None, alone=False, kept=None, whole=Fal
         there = heard[int(at * 16000):int(at * 16000) + len(clip_heard)]
         if longest_silence(there) >= max(MUTED_LEAST, longest_silence(clip_heard) + 1.0):
             log("  only the clip: Twitch muted part of it in the stream")  # half of it muted still sounded alike
-            os.remove(stream)
+            remove(stream)
             return clip, None
         if likeness < FOOTAGE_MATCH or got > MAX_CLIP_SECONDS:
             log(f"  only the clip: it could not be found in the stream around it (likeness {likeness:.2f})")
-            os.remove(stream)
+            remove(stream)
             return clip, None
     except Exception as e:  # the clip alone is better than no short
         log(f"  only the clip: it could not be looked for in the stream around it ({e.__class__.__name__}: {str(e)[-200:]})")
-        os.remove(stream)
+        remove(stream)
         return clip, None
-    os.remove(clip)
+    remove(clip)
     place = {"video": str(video), "a": round(a, 3), "b": round(a + got, 3),
              "cs": round(at, 3), "ce": round(min(got, at + length), 3)}
     log(f"  footage: {place['cs']:.1f} s of the stream before the clip and {got - place['ce']:.1f} s after it"
@@ -2135,6 +2135,18 @@ def take_lock():
     return True
 
 
+def clear_old_work(hours=24):
+    """Stretches of a stream (about 100 MB each) left by a short that was cut off, a day or more ago."""
+    for name in os.listdir(WORK) if os.path.isdir(WORK) else []:
+        path = os.path.join(WORK, name)
+        if re.search(r"\.(?:stream|held)\.\d+\.", name):
+            try:
+                if time.time() - os.path.getmtime(path) > hours * 3600:
+                    os.remove(path)
+            except OSError:
+                pass
+
+
 def last_check(text):
     """One plain line about the last check, which the app shows."""
     os.makedirs(STATE, exist_ok=True)
@@ -2153,6 +2165,7 @@ def watch_once(days=7, quiet=False, ask=False):
             log("another check is still running; skipped")
         return
     try:
+        clear_old_work()
         if not SERVER:
             import serverlink
             if serverlink.on_server(quiet, ask) == "server":
@@ -2289,6 +2302,17 @@ def switched_off():
     return p.returncode == 0 and '"Disabled"' in p.stdout
 
 
+def videos_from_now_on():
+    """At the watcher's start, also while live: which streams get a video by themselves (videos.begin)."""
+    if SERVER:
+        return
+    try:
+        import videos
+        videos.begin()
+    except Exception as e:  # the shorts never wait on it
+        log(f"the streams' videos could not be looked at: {e}")
+
+
 def videos_after_stream():
     """Offline, with the new shorts made: the video of a stream that ended (videos.after_stream). "live" when
     the person went live meanwhile, so the minute checks start again."""
@@ -2308,6 +2332,7 @@ def watch(days=7, sleep=time.sleep):
     of these runs at a time (the task starts no second copy while one is running). A clip made in the last
     minute of a stream was too new for the last check: up to two more follow, a minute apart, for it."""
     first, failed, more = True, False, 2
+    videos_from_now_on()
     while True:
         waits = False
         try:

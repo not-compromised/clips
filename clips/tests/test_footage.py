@@ -419,6 +419,23 @@ class MakingAShortFromFootage(Stubbed):
         self.assertTrue(saved["timeline"].startswith(f"{start:.3f} "))  # "Open from here" counts from here
 
 
+class WhatACutOffShortLeft(Stubbed):
+    def test_old_stretches_of_a_stream_go_and_nothing_else(self):
+        # About 100 MB each, left for good when the PC or the server stopped partway.
+        os.makedirs(shorts.WORK, exist_ok=True)
+        old = time.time() - 25 * 3600
+        for name, at in (("Abc-123.stream.12.mp4", old), ("Abc-123.held.12.mp4", old), ("Abc-123.stream.99.mp4", time.time()),
+                         ("99.3.stream.12.mp4", old), ("drop.12.mp4", old)):
+            path = os.path.join(shorts.WORK, name)
+            open(path, "wb").close()
+            os.utime(path, (at, at))
+        self.stub(shorts, SERVER=True, match_priority_to_stream=lambda: "offline", recent_clips=lambda days: [])
+        import server
+        self.stub(server, waiting_for_pc=lambda place: "")
+        shorts.watch_once()
+        self.assertEqual(sorted(os.listdir(shorts.WORK)), ["Abc-123.stream.99.mp4", "drop.12.mp4"])
+
+
 class OnlyTheKeptPartIsWorkedOn(Stubbed):
     """Review finding, 2026-12-22: speech-to-text, the cam and the game's subtitles ran on all 2.5 minutes of
     the stream (157 s against 62 s for the clip), and the cam was looked for in the minute before the clip."""

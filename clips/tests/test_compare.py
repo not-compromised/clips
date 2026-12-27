@@ -405,6 +405,38 @@ class Experiments(Stubbed):
         self.assertIn("Other listen", data["rows"][0]["issues"][0])
         self.assertIn("Possible missing speech", data["rows"][1]["issues"])
 
+    def test_only_what_the_cut_can_show_is_listened_to_and_twitch_is_asked_as_it_goes(self):
+        # A stream around a clip is 2.5 minutes: all of it was listened to, into a stream that had started since.
+        from types import SimpleNamespace
+
+        order = []
+        self.stub(shorts.camfind, has_live_captions=lambda p: False, find_cam=lambda p, window=None: dict(crop=None, face=None))
+        self.stub(shorts, probe=lambda s: (1920, 1080, 136), decode_audio=lambda s: np.ones(136 * 16000))
+        line = ("Twitch broadcast 7 from 100.000 to 236.000 s; the clip is 68.000-98.000 s of it, "
+                "this short keeps 60.000-101.500 s.")
+
+        def listen(src, audio, **kw):
+            order.append(("speech", len(audio) / 16000))
+            return [word(70, "One")]
+
+        def screen(src, require_engine=False, window=None):
+            order.append(("screen", window))
+            return []
+        with (
+            patch.dict(sys.modules, {"faster_whisper.vad": SimpleNamespace(get_speech_timestamps=lambda a: [])}),
+            patch.object(shorts, "transcribe", listen),
+            patch.object(shorts.gametext, "read_screen_text", screen),
+            patch.object(compare, "proxy", lambda *a: order.append(("video", None))),
+            patch.object(editor, "inspect_picture", return_value=[]),
+        ):
+            compare.analyze(shorts, "source", {"footage": line}, self.directory, str(self.directory / "names.txt"),
+                            live=lambda: order.append(("live?", None)))
+        self.assertEqual(order[0], ("speech", 101.5))
+        self.assertIn(("screen", (0, 101.5)), order)
+        for step in ("screen", "video"):
+            at = next(i for i, (what, _) in enumerate(order) if what == step)
+            self.assertEqual(order[at - 1][0], "live?")
+
     def test_different_profiles_leave_zoom_and_pacing_opt_in(self):
         self.assertIn("zoompan", shorts.gradual_zoom(1080, 608, (512, 275), [(2, 3)]))
         self.assertNotIn("zoompan", shorts.zoom_graph("a", "b", 1080, 608, (512, 275), [(2, 3)]))

@@ -2,20 +2,26 @@
 
     python tools/council/bridge.py <fixtures folder> [--port 8765] [--fonts <folder with selawk*.ttf>]
 
+It listens on this machine only, and works from another device when something private in front of it, such
+as Tailscale Serve, passes it on: videos and pictures come from the page's own address, under /media/.
+
 Serves clips/ui as it is, with one extra script that stands in for pywebview: every
 window.pywebview.api call is forwarded to app.Api() running in trial mode on the fixtures folder (the
-watcher, Twitch checks and T3 are off), and "pywebviewready" is fired once the page has loaded. Windows-
-only parts are stood in for: the scheduled task's state, the clipboard, Explorer, the file dialog, and
-the program that makes shorts (a make shows its steps over a few seconds and writes nothing).
+watcher, Twitch checks and T3 are off, and no connection is ever made), and "pywebviewready" is fired
+once the page has loaded. Windows-only parts are stood in for: the scheduled task's state, the
+clipboard, Explorer, the file dialog, the streams Twitch has saved, and the program that makes shorts (a
+make shows its steps over a few seconds and writes nothing).
 
 /ctl/<name> changes what the stand-ins say, for capturing each state: watcher, job, clear_jobs, ask,
 clipboard. Lives in tools/, so a release never ships it.
 """
 import argparse
+import datetime as dt
 import http.server
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -30,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app  # noqa: E402
 import fixtures  # noqa: E402
 import shorts  # noqa: E402
+import videos  # noqa: E402
 
 SHIM = r"""
 (() => {
@@ -39,6 +46,8 @@ SHIM = r"""
 })();
 """
 
+WINDOW_MIN_WIDTH = 900  # as app.main() makes the window, so a phone shows all of it and can zoom in
+
 CTL = {"watcher": {"exists": True, "on": False, "next": "", "last": ""}, "clipboard": ""}
 FONT_CSS = """@font-face { font-family: "Segoe UI"; src: url("/fonts/selawk.ttf"); font-weight: 400; }
 @font-face { font-family: "Segoe UI"; src: url("/fonts/selawksb.ttf"); font-weight: 600; }
@@ -47,7 +56,7 @@ FONT_CSS = """@font-face { font-family: "Segoe UI"; src: url("/fonts/selawk.ttf"
 """
 
 
-def fake_job(api, label, args, after=None, key=None):
+def fake_job(api, label, args, after=None, key=None, **_):
     """What a make looks like in the window, without making anything: the four steps over ~40 s."""
     job_id = "f" + uuid.uuid4().hex[:8]
     with app._lock:
@@ -64,7 +73,20 @@ def fake_job(api, label, args, after=None, key=None):
     return job_id
 
 
+def no_connection(address, *_, **__):
+    raise OSError(f"the page made for judging connects to nothing, so not to {address[0]}")
+
+
+def made_up_streams():
+    now = dt.datetime.now(dt.timezone.utc)
+    return [{"video": str(1000 + days), "title": f"Made-up stream: {game}", "length": 3600.0 * hours, "game": game,
+             "date": (now - dt.timedelta(days=days)).date().isoformat(), "ended": now - dt.timedelta(days=days), "live": False}
+            for days, hours, game in ((1, 3, "GTA VI"), (3, 2, "Rocket League"))]
+
+
 def setup(folder):
+    socket.create_connection = no_connection
+    videos.saved_broadcasts = made_up_streams
     app.use_folder(folder)
     shorts.STATE = os.path.join(folder, "state")
     shorts.LOG = os.path.join(shorts.STATE, "log.txt")
@@ -134,12 +156,9 @@ def ctl(name, body):
     return {"ok": True, "clipboard": CTL["clipboard"]}
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(app.VideoHandler):
     api = None
     fonts = None
-
-    def log_message(self, *args):
-        pass
 
     def send(self, data, kind, code=200):
         self.send_response(code)
@@ -158,6 +177,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.fonts:
                 extra = '<link rel="stylesheet" href="/fonts.css">' + extra
             html = html.replace('<script src="app.js"></script>', extra + '<script src="app.js"></script>')
+            html = html.replace("width=device-width, initial-scale=1", f"width={WINDOW_MIN_WIDTH}")
             self.send(html.encode(), "text/html; charset=utf-8")
         elif path == "/bridge.js":
             self.send(SHIM.encode(), "text/javascript")
@@ -169,6 +189,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path.endswith((".js", ".css")) and os.path.isfile(os.path.join(UI, os.path.basename(path))):
             with open(os.path.join(UI, os.path.basename(path)), "rb") as f:
                 self.send(f.read(), "text/javascript" if path.endswith(".js") else "text/css")
+        elif path.startswith("/media/"):
+            self.path = self.path[len("/media"):]
+            super().do_GET()
         else:
             self.send(b"", "text/plain", 404)
 
@@ -186,7 +209,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send(b"", "text/plain", 404)
             return
-        self.send(json.dumps(result).encode(), "application/json")
+        text = json.dumps(result).replace(f"http://127.0.0.1:{app.VIDEO_PORT}/", "/media/")
+        self.send(text.encode(), "application/json")
 
 
 def main():
@@ -199,7 +223,7 @@ def main():
     Handler.api = app.Api()
     Handler.fonts = a.fonts
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"http://127.0.0.1:{a.port}/", flush=True)
+    print(f"http://127.0.0.1:{srv.server_address[1]}/", flush=True)
     srv.serve_forever()
 
 
